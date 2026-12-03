@@ -159,6 +159,8 @@ class RoleController extends Controller
             'create'                => 'إضافة',
             'update'                => 'تعديل',
             'delete'                => 'حذف',
+            'draft'                 => 'فاتورة مبدئية',
+            'confirm'               => 'اعتماد نهائي',
             'print'                 => 'طباعة',
             'approve'               => 'اعتماد',
             'post'                  => 'ترحيل',

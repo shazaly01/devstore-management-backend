@@ -29,12 +29,11 @@ class PurchasePolicy
     public function create(User $user): bool
     {
         return $user->hasPermissionTo('purchase.draft')
-            || $user->hasPermissionTo('purchase.confirm')
-            || $user->hasPermissionTo('purchase.create');
+            || $user->hasPermissionTo('purchase.confirm');
     }
 
     /**
-     * صلاحية الحفظ في وضع المسودة
+     * صلاحية الحفظ في وضع المسودة فقط
      */
     public function createDraft(User $user): bool
     {
@@ -42,12 +41,11 @@ class PurchasePolicy
     }
 
     /**
-     * صلاحية إنشاء فاتورة مؤكدة ومرحّلة مباشرة
+     * صلاحية إنشاء فاتورة مؤكدة ومرحّلة مباشرة (مقصورة حصراً على purchase.confirm)
      */
     public function createConfirmed(User $user): bool
     {
-        return $user->hasPermissionTo('purchase.confirm')
-            || $user->hasPermissionTo('purchase.create');
+        return $user->hasPermissionTo('purchase.confirm');
     }
 
     /**
