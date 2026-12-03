@@ -24,18 +24,57 @@ class PurchasePolicy
     }
 
     /**
-     * تحديد من يستطيع إنشاء فاتورة أو مرتجع جديد
+     * تحديد من يستطيع إنشاء فاتورة (سواء كمسودة أو مرحلة مباشرة)
      */
     public function create(User $user): bool
     {
-        return $user->hasPermissionTo('purchase.create');
+        return $user->hasPermissionTo('purchase.draft')
+            || $user->hasPermissionTo('purchase.confirm')
+            || $user->hasPermissionTo('purchase.create');
     }
 
     /**
-     * تحديد من يستطيع تعديل الفاتورة فوراً بناءً على صلاحيته
+     * صلاحية الحفظ في وضع المسودة
+     */
+    public function createDraft(User $user): bool
+    {
+        return $user->hasPermissionTo('purchase.draft');
+    }
+
+    /**
+     * صلاحية إنشاء فاتورة مؤكدة ومرحّلة مباشرة
+     */
+    public function createConfirmed(User $user): bool
+    {
+        return $user->hasPermissionTo('purchase.confirm')
+            || $user->hasPermissionTo('purchase.create');
+    }
+
+    /**
+     * صلاحية اعتماد وترحيل فاتورة موجودة في وضع المسودة
+     */
+    public function confirm(User $user, Purchase $purchase): bool
+    {
+        if (!$purchase->isDraft()) {
+            return false;
+        }
+
+        return $user->hasPermissionTo('purchase.confirm');
+    }
+
+    /**
+     * تحديد من يستطيع تعديل الفاتورة:
+     * - المسودة: يمكن تعديلها بصلاحية المسودة أو الاعتماد أو التعديل.
+     * - المؤكدة: يقتصر تعديلها على من يملك صلاحية التعديل (المدير).
      */
     public function update(User $user, Purchase $purchase): bool
     {
+        if ($purchase->isDraft()) {
+            return $user->hasPermissionTo('purchase.draft')
+                || $user->hasPermissionTo('purchase.confirm')
+                || $user->hasPermissionTo('purchase.update');
+        }
+
         return $user->hasPermissionTo('purchase.update');
     }
 

@@ -9,8 +9,6 @@ use App\Models\Supplier;
 use App\Models\Store;
 use App\Models\Item;
 use App\Models\ItemUnit;
-use App\Models\ItemUnitPrice;
-use App\Models\ItemStock;
 use App\Models\Treasury;
 use App\Models\Bank;
 use App\Services\StockMovementService;
@@ -38,7 +36,7 @@ class PurchaseService
     }
 
     /**
-     * معالجة وحفظ فاتورة مشتريات أو مرتجع جديدة بالكامل مع دعم التكلفة بالعملة الأجنبية
+     * معالجة وحفظ فاتورة مشتريات أو مرتجع جديدة (مسودة أو مرحلة مباشرة) مع دعم التكلفة الأجنبية وأقل هامش ربح
      */
     public function createPurchase(array $data, int $userId): Purchase
     {
@@ -46,10 +44,27 @@ class PurchaseService
         $this->licenseService->ensureActiveLicense();
 
         return DB::transaction(function () use ($data, $userId) {
+            $status = $data['status'] ?? Purchase::STATUS_CONFIRMED;
+            $updatePricing = array_key_exists('update_pricing', $data)
+                ? (bool) $data['update_pricing']
+                : true;
 
-            $purchaseData = array_merge($data, ['user_id' => $userId]);
-            $items = $purchaseData['items'];
-            unset($purchaseData['items']);
+            $items = $data['items'];
+            unset($data['items']);
+
+            $purchaseData = array_merge($data, [
+                'user_id'        => $userId,
+                'status'         => $status,
+                'update_pricing' => $updatePricing,
+            ]);
+
+            if ($status === Purchase::STATUS_CONFIRMED) {
+                $purchaseData['confirmed_by'] = $userId;
+                $purchaseData['confirmed_at'] = now();
+            } else {
+                $purchaseData['confirmed_by'] = null;
+                $purchaseData['confirmed_at'] = null;
+            }
 
             $purchase = Purchase::create($purchaseData);
 
@@ -60,86 +75,97 @@ class PurchaseService
                     ->where('id', $item['item_unit_id'])
                     ->firstOrFail();
 
-                $purchaseItem = $purchase->items()->create([
-                    'item_id'           => $item['item_id'],
-                    'item_unit_id'      => $itemUnit->id,
-                    'quantity'          => $item['quantity'],
-                    'unit_cost'         => $item['unit_cost'],
-                    'foreign_unit_cost' => $item['foreign_unit_cost'] ?? null,
-                    'profit_margin'     => $item['profit_margin'] ?? 0.00,
-                    'selling_price'     => $item['selling_price'] ?? null,
-                    'expiry_date'       => $item['expiry_date'] ?? null,
-                    'subtotal'          => $item['subtotal'],
-                    'discount_amount'   => $item['discount_amount'] ?? 0.00,
-                    'grand_total'       => $item['grand_total'],
+                $purchase->items()->create([
+                    'item_id'               => $item['item_id'],
+                    'item_unit_id'          => $itemUnit->id,
+                    'quantity'              => $item['quantity'],
+                    'unit_cost'             => $item['unit_cost'],
+                    'foreign_unit_cost'     => $item['foreign_unit_cost'] ?? null,
+                    'profit_margin'         => $item['profit_margin'] ?? 0.00,
+                    'min_margin_percentage' => array_key_exists('min_margin_percentage', $item) && $item['min_margin_percentage'] !== ''
+                        ? $item['min_margin_percentage']
+                        : null,
+                    'selling_price'         => $item['selling_price'] ?? null,
+                    'expiry_date'           => $item['expiry_date'] ?? null,
+                    'subtotal'              => $item['subtotal'],
+                    'discount_amount'       => $item['discount_amount'] ?? 0.00,
+                    'grand_total'           => $item['grand_total'],
                 ]);
-
-                $qty = $purchase->invoice_type === 'purchase' ? $item['quantity'] : -$item['quantity'];
-                $unitName = $itemUnit->unit->name ?? 'حبة';
-                $unitFactor = (float) $itemUnit->conversion_factor;
-
-                // 1. محرك اعتماد سعر آخر شراء وتحديث كرت الصنف والعملة وكافة مصفوفة الوحدات والأسعار
-                if ($purchase->invoice_type === 'purchase') {
-                    $itemModel = Item::find($item['item_id']);
-                    if ($itemModel) {
-                        $this->syncItemCostsAndPrices($purchase, $itemModel, $itemUnit, $item, $unitFactor);
-                    }
-                }
-
-                // 2. تسجيل الحركة المخزنية وتحديث الـ Cache بمعرف المصفوفة
-                $this->stockService->recordMovement(
-                    $item['item_id'],
-                    $purchase->store_id,
-                    $itemUnit->id,
-                    $purchase->invoice_type === 'purchase' ? 'purchase' : 'adjustment',
-                    $purchase->invoice_number,
-                    $unitName,
-                    $qty,
-                    $unitFactor,
-                    $item['unit_cost'],
-                    $purchase->notes
-                );
             }
 
-            // توليد القيد المالي وربط الـ ID الناتج بالفاتورة
-            $journalEntry = $this->generateJournalEntry($purchase);
-            $purchase->update(['journal_entry_id' => $journalEntry->id]);
+            // تنفيذ الأثر المخزني والمالي وتحديث الأسعار فقط إذا كانت الفاتورة مؤكدة
+            if ($purchase->isConfirmed()) {
+                $this->applyConfirmedEffects($purchase, $updatePricing);
+            }
 
             return $purchase->load([
                 'items.purchase',
                 'items.item.stocks',
                 'items.item.units.unit',
                 'items.itemUnit.unit',
-                'currency'
+                'currency',
+                'store',
+                'treasury',
+                'bank',
+                'supplier',
+                'user',
+                'confirmer',
             ]);
         });
     }
 
     /**
-     * معالجة تعديل وتحديث فاتورة قائمة بشكل فوري وآمن مع دعم التكلفة الأجنبية
+     * معالجة تعديل وتحديث فاتورة قائمة (سواء كانت مسودة أو مؤكدة أو تحويل مسودة إلى مؤكدة)
      */
-    public function updatePurchase(Purchase $purchase, array $data): Purchase
+    public function updatePurchase(Purchase $purchase, array $data, ?int $actorUserId = null): Purchase
     {
         // فحص صلاحية الترخيص ومنع التعديل أثناء وضع القراءة فقط
         $this->licenseService->ensureActiveLicense();
 
-        return DB::transaction(function () use ($purchase, $data) {
+        return DB::transaction(function () use ($purchase, $data, $actorUserId) {
+            $wasConfirmed = $purchase->isConfirmed();
+            $targetStatus = $data['status'] ?? ($purchase->status ?: Purchase::STATUS_CONFIRMED);
 
-            $this->stockService->clearDocumentMovements($purchase->invoice_number);
+            if ($wasConfirmed && $targetStatus === Purchase::STATUS_DRAFT) {
+                throw new Exception('لا يمكن إعادة فاتورة مؤكدة ومرحّلة إلى وضع المسودة.');
+            }
 
-            // الاعتماد على الرابط المباشر لحذف القيد القديم ومنع تعارض القيود الفريدة بسبب الـ SoftDeletes
-            if ($purchase->journal_entry_id) {
-                $oldEntry = JournalEntry::find($purchase->journal_entry_id);
-                if ($oldEntry) {
-                    $this->journalService->deleteEntry($oldEntry);
-                    $oldEntry->forceDelete();
+            $updatePricing = array_key_exists('update_pricing', $data)
+                ? (bool) $data['update_pricing']
+                : (bool) ($purchase->update_pricing ?? false);
+
+            // في حال كانت الفاتورة مؤكدة مسبقاً، نعكس أثرها المخزني والمالي القديم قبل إعادة الترحيل
+            if ($wasConfirmed) {
+                $this->stockService->clearDocumentMovements($purchase->invoice_number);
+
+                if ($purchase->journal_entry_id) {
+                    $oldEntry = JournalEntry::find($purchase->journal_entry_id);
+                    if ($oldEntry) {
+                        $this->journalService->deleteEntry($oldEntry);
+                        $oldEntry->forceDelete();
+                    }
                 }
             }
 
             $items = $data['items'];
             unset($data['items']);
-            $purchase->update($data);
 
+            $updateData = array_merge($data, [
+                'status'         => $targetStatus,
+                'update_pricing' => $updatePricing,
+            ]);
+
+            if ($wasConfirmed) {
+                $updateData['journal_entry_id'] = null;
+            }
+
+            // توثيق بيانات الاعتماد عند تحويل المسودة إلى فاتورة مؤكدة
+            if (!$wasConfirmed && $targetStatus === Purchase::STATUS_CONFIRMED) {
+                $updateData['confirmed_by'] = $actorUserId ?? Auth::id();
+                $updateData['confirmed_at'] = now();
+            }
+
+            $purchase->update($updateData);
             $purchase->items()->delete();
 
             foreach ($items as $item) {
@@ -149,63 +175,123 @@ class PurchaseService
                     ->where('id', $item['item_unit_id'])
                     ->firstOrFail();
 
-                $purchaseItem = $purchase->items()->create([
-                    'item_id'           => $item['item_id'],
-                    'item_unit_id'      => $itemUnit->id,
-                    'quantity'          => $item['quantity'],
-                    'unit_cost'         => $item['unit_cost'],
-                    'foreign_unit_cost' => $item['foreign_unit_cost'] ?? null,
-                    'profit_margin'     => $item['profit_margin'] ?? 0.00,
-                    'selling_price'     => $item['selling_price'] ?? null,
-                    'expiry_date'       => $item['expiry_date'] ?? null,
-                    'subtotal'          => $item['subtotal'],
-                    'discount_amount'   => $item['discount_amount'] ?? 0.00,
-                    'grand_total'       => $item['grand_total'],
+                $purchase->items()->create([
+                    'item_id'               => $item['item_id'],
+                    'item_unit_id'          => $itemUnit->id,
+                    'quantity'              => $item['quantity'],
+                    'unit_cost'             => $item['unit_cost'],
+                    'foreign_unit_cost'     => $item['foreign_unit_cost'] ?? null,
+                    'profit_margin'         => $item['profit_margin'] ?? 0.00,
+                    'min_margin_percentage' => array_key_exists('min_margin_percentage', $item) && $item['min_margin_percentage'] !== ''
+                        ? $item['min_margin_percentage']
+                        : null,
+                    'selling_price'         => $item['selling_price'] ?? null,
+                    'expiry_date'           => $item['expiry_date'] ?? null,
+                    'subtotal'              => $item['subtotal'],
+                    'discount_amount'       => $item['discount_amount'] ?? 0.00,
+                    'grand_total'           => $item['grand_total'],
                 ]);
-
-                $qty = $purchase->invoice_type === 'purchase' ? $item['quantity'] : -$item['quantity'];
-                $unitName = $itemUnit->unit->name ?? 'حبة';
-                $unitFactor = (float) $itemUnit->conversion_factor;
-
-                // 1. محرك اعتماد سعر آخر شراء وتحديث كرت الصنف والعملة وكافة مصفوفة الوحدات والأسعار
-                if ($purchase->invoice_type === 'purchase') {
-                    $itemModel = Item::find($item['item_id']);
-                    if ($itemModel) {
-                        $this->syncItemCostsAndPrices($purchase, $itemModel, $itemUnit, $item, $unitFactor);
-                    }
-                }
-
-                // 2. تسجيل الحركة الجديدة
-                $this->stockService->recordMovement(
-                    $item['item_id'],
-                    $purchase->store_id,
-                    $itemUnit->id,
-                    $purchase->invoice_type === 'purchase' ? 'purchase' : 'adjustment',
-                    $purchase->invoice_number,
-                    $unitName,
-                    $qty,
-                    $unitFactor,
-                    $item['unit_cost'],
-                    $purchase->notes
-                );
             }
 
-            // إعادة توليد القيد وتحديث الفاتورة بالمعرف الجديد للربط المالي الصارم
-            $newEntry = $this->generateJournalEntry($purchase);
-            $purchase->update(['journal_entry_id' => $newEntry->id]);
+            // تنفيذ الأثر المخزني والمالي وتحديث الأسعار فقط إذا أصبحت الفاتورة في حالة مؤكدة
+            if ($purchase->isConfirmed()) {
+                $this->applyConfirmedEffects($purchase, $updatePricing);
+            }
 
             return $purchase->load([
                 'items.purchase',
                 'items.item.stocks',
                 'items.item.units.unit',
                 'items.itemUnit.unit',
-                'currency'
+                'currency',
+                'store',
+                'treasury',
+                'bank',
+                'supplier',
+                'user',
+                'confirmer',
             ]);
         });
     }
 
     /**
-     * حذف أرشيفي للفاتورة وعكس الأثر اللوجستي والمالي بالكامل
+     * اعتماد وترحيل فاتورة موجودة في وضع المسودة مباشرة (من القائمة أو من شاشة الفاتورة)
+     */
+    public function confirmPurchase(Purchase $purchase, int $userId, ?bool $updatePricingOverride = null): Purchase
+    {
+        // فحص صلاحية الترخيص ومنع الترحيل أثناء وضع القراءة فقط
+        $this->licenseService->ensureActiveLicense();
+
+        return DB::transaction(function () use ($purchase, $userId, $updatePricingOverride) {
+            /** @var Purchase $lockedPurchase */
+            $lockedPurchase = Purchase::with('items')
+                ->lockForUpdate()
+                ->findOrFail($purchase->id);
+
+            if ($lockedPurchase->isConfirmed()) {
+                throw new Exception('هذه الفاتورة مؤكدة ومرحّلة مسبقاً.');
+            }
+
+            if ($lockedPurchase->items->isEmpty()) {
+                throw new Exception('لا يمكن تأكيد فاتورة لا تحتوي على أي أصناف.');
+            }
+
+            // تدقيق سلامة الكميات وهوامش الربح قبل الاعتماد النهائي
+            foreach ($lockedPurchase->items as $index => $item) {
+                $rowNumber = $index + 1;
+
+                if ((float) $item->quantity <= 0) {
+                    throw new Exception("السطر رقم ({$rowNumber}): لا يمكن اعتماد كمية صفر أو أقل.");
+                }
+
+                if (
+                    $lockedPurchase->invoice_type === 'purchase'
+                    && (float) $item->unit_cost > 0
+                    && $item->min_margin_percentage !== null
+                    && (float) $item->min_margin_percentage > 0
+                ) {
+                    $minMargin = round((float) $item->min_margin_percentage, 2);
+                    $profitMargin = round((float) ($item->profit_margin ?? 0), 2);
+
+                    if ($profitMargin < $minMargin) {
+                        throw new Exception(
+                            "السطر رقم ({$rowNumber}): نسبة الربح ({$profitMargin}%) أقل من الحد الأدنى المسموح به ({$minMargin}%)."
+                        );
+                    }
+                }
+            }
+
+            $shouldUpdatePricing = $updatePricingOverride !== null
+                ? $updatePricingOverride
+                : (bool) ($lockedPurchase->update_pricing ?? true);
+
+            $lockedPurchase->update([
+                'status'         => Purchase::STATUS_CONFIRMED,
+                'update_pricing' => $shouldUpdatePricing,
+                'confirmed_by'   => $userId,
+                'confirmed_at'   => now(),
+            ]);
+
+            $this->applyConfirmedEffects($lockedPurchase, $shouldUpdatePricing);
+
+            return $lockedPurchase->load([
+                'items.purchase',
+                'items.item.stocks',
+                'items.item.units.unit',
+                'items.itemUnit.unit',
+                'currency',
+                'store',
+                'treasury',
+                'bank',
+                'supplier',
+                'user',
+                'confirmer',
+            ]);
+        });
+    }
+
+    /**
+     * حذف أرشيفي للفاتورة وعكس الأثر اللوجستي والمالي بالكامل (للفواتير المؤكدة فقط)
      */
     public function deletePurchase(Purchase $purchase): void
     {
@@ -213,12 +299,14 @@ class PurchaseService
         $this->licenseService->ensureActiveLicense();
 
         DB::transaction(function () use ($purchase) {
-            $this->stockService->clearDocumentMovements($purchase->invoice_number);
+            if ($purchase->isConfirmed()) {
+                $this->stockService->clearDocumentMovements($purchase->invoice_number);
 
-            if ($purchase->journal_entry_id) {
-                $oldEntry = JournalEntry::find($purchase->journal_entry_id);
-                if ($oldEntry) {
-                    $this->journalService->deleteEntry($oldEntry);
+                if ($purchase->journal_entry_id) {
+                    $oldEntry = JournalEntry::find($purchase->journal_entry_id);
+                    if ($oldEntry) {
+                        $this->journalService->deleteEntry($oldEntry);
+                    }
                 }
             }
 
@@ -227,11 +315,73 @@ class PurchaseService
     }
 
     /**
-     * مزامنة تكاليف الوحدات وسعر الصنف والعملة والتكلفة الأجنبية وفق معيار سعر آخر شراء
+     * تطبيق الآثار المخزنية والمالية وتحديث التسعير للفاتورة المؤكدة
+     */
+    protected function applyConfirmedEffects(Purchase $purchase, bool $shouldUpdatePricing): void
+    {
+        $purchaseItems = $purchase->items()->with(['item', 'itemUnit.unit'])->get();
+
+        foreach ($purchaseItems as $purchaseItem) {
+            $itemUnit = $purchaseItem->itemUnit ?? ItemUnit::with('unit')
+                ->where('item_id', $purchaseItem->item_id)
+                ->where('id', $purchaseItem->item_unit_id)
+                ->firstOrFail();
+
+            $qty = $purchase->invoice_type === 'purchase'
+                ? (float) $purchaseItem->quantity
+                : -(float) $purchaseItem->quantity;
+            $unitName = $itemUnit->unit->name ?? 'حبة';
+            $unitFactor = (float) $itemUnit->conversion_factor;
+
+            // 1. محرك اعتماد سعر آخر شراء وتحديث كرت الصنف والعملة والهوامش والأسعار (بشرط تفعيل خيار update_pricing)
+            if ($shouldUpdatePricing && $purchase->invoice_type === 'purchase') {
+                $itemModel = $purchaseItem->item ?? Item::find($purchaseItem->item_id);
+                if ($itemModel) {
+                    $this->syncItemCostsAndPrices(
+                        $purchase,
+                        $itemModel,
+                        $itemUnit,
+                        [
+                            'unit_cost'             => $purchaseItem->unit_cost,
+                            'foreign_unit_cost'     => $purchaseItem->foreign_unit_cost,
+                            'profit_margin'         => $purchaseItem->profit_margin,
+                            'min_margin_percentage' => $purchaseItem->min_margin_percentage,
+                            'selling_price'         => $purchaseItem->selling_price,
+                            'expiry_date'           => $purchaseItem->expiry_date
+                                ? Carbon::parse($purchaseItem->expiry_date)->format('Y-m-d')
+                                : null,
+                        ],
+                        $unitFactor
+                    );
+                }
+            }
+
+            // 2. تسجيل الحركة المخزنية وتحديث الـ Cache بمعرف المصفوفة
+            $this->stockService->recordMovement(
+                $purchaseItem->item_id,
+                $purchase->store_id,
+                $itemUnit->id,
+                $purchase->invoice_type === 'purchase' ? 'purchase' : 'adjustment',
+                $purchase->invoice_number,
+                $unitName,
+                $qty,
+                $unitFactor,
+                (float) $purchaseItem->unit_cost,
+                $purchase->notes
+            );
+        }
+
+        // توليد القيد المالي وربط الـ ID الناتج بالفاتورة
+        $journalEntry = $this->generateJournalEntry($purchase);
+        $purchase->update(['journal_entry_id' => $journalEntry->id]);
+    }
+
+    /**
+     * مزامنة تكاليف الوحدات وسعر الصنف والعملة وأقل هامش ربح والتكلفة الأجنبية وفق معيار سعر آخر شراء
      */
     protected function syncItemCostsAndPrices(Purchase $purchase, Item $itemModel, ItemUnit $purchasedUnit, array $itemData, float $unitFactor): void
     {
-        // 1. تحديث بيانات كرت الصنف الأساسي (العملة المرجعية للشراء، هامش الربح، وتاريخ الصلاحية)
+        // 1. تحديث بيانات كرت الصنف الأساسي (العملة المرجعية للشراء، هامش الربح، أقل هامش ربح، وتاريخ الصلاحية)
         $itemUpdateData = [];
 
         if ($purchase->currency_id) {
@@ -240,6 +390,14 @@ class PurchaseService
 
         if (isset($itemData['profit_margin']) && !is_null($itemData['profit_margin'])) {
             $itemUpdateData['profit_margin'] = (float) $itemData['profit_margin'];
+        }
+
+        if (
+            array_key_exists('min_margin_percentage', $itemData)
+            && !is_null($itemData['min_margin_percentage'])
+            && $itemData['min_margin_percentage'] !== ''
+        ) {
+            $itemUpdateData['min_margin_percentage'] = (float) $itemData['min_margin_percentage'];
         }
 
         if (isset($itemData['expiry_date']) && !empty($itemData['expiry_date'])) {
@@ -426,7 +584,7 @@ class PurchaseService
             'type'         => 'journal',
             'notes'        => $purchase->notes ?? 'قيد تلقائي ناتج عن نظام اللوجستيات والمشتريات المطور',
             'user_id'      => $purchase->user_id,
-            'lines'        => $lines
+            'lines'        => $lines,
         ]);
     }
 }

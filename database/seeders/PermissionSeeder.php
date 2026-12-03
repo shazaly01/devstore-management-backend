@@ -62,8 +62,8 @@ class PermissionSeeder extends Seeder
             // إدارة دليل الأصناف والخدمات
             'item.view', 'item.create', 'item.update', 'item.delete',
 
-            // موديول فواتير المشتريات ومردوداتها
-            'purchase.view', 'purchase.create', 'purchase.update', 'purchase.delete',
+            // موديول فواتير المشتريات ومردوداتها (مع فصل صلاحية المسودة والاعتماد)
+            'purchase.view', 'purchase.create', 'purchase.draft', 'purchase.confirm', 'purchase.update', 'purchase.delete',
 
             // موديول فواتير المبيعات ومردوداتها ملاءمة خامات الورشة
             'sale.view', 'sale.create', 'sale.update', 'sale.delete', 'sale.swap_raw_materials',

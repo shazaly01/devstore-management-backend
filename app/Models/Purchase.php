@@ -12,8 +12,13 @@ class Purchase extends Model
 {
     use HasFactory, SoftDeletes;
 
+    public const STATUS_DRAFT = 'draft';
+    public const STATUS_CONFIRMED = 'confirmed';
+
     protected $fillable = [
         'invoice_type',
+        'status',           // حالة الفاتورة: draft (مسودة) أو confirmed (مؤكدة)
+        'update_pricing',   // التحكم في تحديث أسعار وهوامش الأصناف في الدليل
         'invoice_sequence',
         'invoice_number',
         'parent_id',
@@ -24,6 +29,8 @@ class Purchase extends Model
         'currency_id',      // الارتباط بالعملة المعتمدة للفاتورة
         'exchange_rate',    // سعر صرف العملة مقابل الجنيه وقت الفاتورة
         'user_id',
+        'confirmed_by',     // الموظف الذي اعتمد الفاتورة
+        'confirmed_at',     // توقيت اعتماد الفاتورة
         'journal_entry_id', // لربط الفاتورة بقيدها المالي الناتج في اليومية العامة
         'invoice_date',
         'payment_type',
@@ -35,9 +42,12 @@ class Purchase extends Model
     ];
 
     protected $casts = [
+        'update_pricing'   => 'boolean',
         'invoice_sequence' => 'integer',
         'currency_id'      => 'integer',
         'exchange_rate'    => 'float',
+        'confirmed_by'     => 'integer',
+        'confirmed_at'     => 'datetime',
         'invoice_date'     => 'datetime',
         'subtotal'         => 'float',
         'discount_amount'  => 'float',
@@ -53,6 +63,10 @@ class Purchase extends Model
         parent::boot();
 
         static::creating(function ($purchase) {
+            if (empty($purchase->status)) {
+                $purchase->status = self::STATUS_CONFIRMED;
+            }
+
             // 1. الحصول على أعلى قيمة مسلسلة من الفواتير غير المحذوفة فقط
             $lastSequence = self::where('invoice_type', $purchase->invoice_type)
                 ->whereNull('deleted_at')
@@ -74,6 +88,22 @@ class Purchase extends Model
             $prefix = $purchase->invoice_type === 'purchase' ? 'PUR-' : 'PR-';
             $purchase->invoice_number = $prefix . str_pad($nextSequence, 4, '0', STR_PAD_LEFT);
         });
+    }
+
+    /**
+     * التحقق مما إذا كانت الفاتورة في وضع المسودة
+     */
+    public function isDraft(): bool
+    {
+        return $this->status === self::STATUS_DRAFT;
+    }
+
+    /**
+     * التحقق مما إذا كانت الفاتورة مؤكدة ومرحّلة
+     */
+    public function isConfirmed(): bool
+    {
+        return $this->status === self::STATUS_CONFIRMED;
     }
 
     /**
@@ -146,6 +176,14 @@ class Purchase extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
+    }
+
+    /**
+     * ارتباط الفاتورة بالموظف الذي قام باعتمادها وتأكيدها
+     */
+    public function confirmer(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'confirmed_by');
     }
 
     /**

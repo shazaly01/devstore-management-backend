@@ -9,6 +9,7 @@ use App\Http\Requests\Purchase\StorePurchaseRequest;
 use App\Http\Requests\Purchase\UpdatePurchaseRequest;
 use App\Http\Resources\Api\PurchaseResource;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Exception;
 
@@ -23,20 +24,65 @@ class PurchaseController extends Controller
     }
 
     /**
-     * استعراض قائمة فواتير المشتريات والمرتجع مع التحميل المسبق للعلاقات لتوحيد هيكل الرد
+     * استعراض قائمة فواتير المشتريات والمرتجع مع دعم الفلترة والتحميل المسبق للعلاقات
      */
-    public function index(): AnonymousResourceCollection
+    public function index(Request $request): AnonymousResourceCollection
     {
-        // التعديل المعماري: شحن الفاتورة عبر علاقة العبور الآمن المحدثة items.itemUnit.unit حماية من الـ N+1
-        $purchases = Purchase::with(['store', 'supplier', 'user', 'items.item', 'items.itemUnit.unit'])
+        $query = Purchase::with([
+            'store',
+            'treasury',
+            'bank',
+            'currency',
+            'supplier',
+            'user',
+            'confirmer',
+            'items.purchase',
+            'items.item.stocks',
+            'items.item.units.unit',
+            'items.itemUnit.unit',
+        ]);
+
+        if ($request->filled('search')) {
+            $search = trim((string) $request->input('search'));
+            $query->where(function ($q) use ($search) {
+                $q->where('invoice_number', 'like', "%{$search}%")
+                    ->orWhere('notes', 'like', "%{$search}%")
+                    ->orWhereHas('supplier', function ($supplierQuery) use ($search) {
+                        $supplierQuery->where('name', 'like', "%{$search}%");
+                    });
+
+                if (is_numeric($search)) {
+                    $q->orWhere('id', (int) $search);
+                }
+            });
+        }
+
+        if ($request->filled('invoice_type')) {
+            $query->where('invoice_type', $request->input('invoice_type'));
+        }
+
+        if ($request->filled('status')) {
+            $query->where('status', $request->input('status'));
+        }
+
+        if ($request->filled('store_id')) {
+            $query->where('store_id', $request->input('store_id'));
+        }
+
+        if ($request->filled('supplier_id')) {
+            $query->where('supplier_id', $request->input('supplier_id'));
+        }
+
+        $purchases = $query
             ->latest('invoice_date')
+            ->latest('id')
             ->paginate(15);
 
         return PurchaseResource::collection($purchases);
     }
 
     /**
-     * حفظ مستند مشتريات أو مرتجع جديد وتحديث المخازن والقيود المالية فوراً
+     * حفظ مستند مشتريات أو مرتجع جديد (مسودة أو ترحيل مباشر)
      */
     public function store(StorePurchaseRequest $request): JsonResponse
     {
@@ -46,89 +92,142 @@ class PurchaseController extends Controller
                 $request->user()->id
             );
 
-            // [تعديل تكميلي]: شحن العلاقات السيادية للفاتورة لخدمة الـ Resource ومنع الـ N+1
-            $purchase->load(['store', 'supplier', 'user']);
+            $purchase->load(['store', 'treasury', 'bank', 'currency', 'supplier', 'user', 'confirmer']);
+
+            $message = $purchase->isDraft()
+                ? 'تم حفظ فاتورة المشتريات في وضع المسودة بنجاح.'
+                : 'تم حفظ مستند المشتريات وتحديث المخازن والقيود بنجاح.';
 
             return response()->json([
                 'success' => true,
-                'message' => 'تم حفظ مستند المشتريات وتحديث المخازن والقيود بنجاح.',
-                'data'    => new PurchaseResource($purchase)
+                'message' => $message,
+                'data'    => new PurchaseResource($purchase),
             ], 201);
-
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'فشلت عملية حفظ الفاتورة: ' . $e->getMessage()
+                'message' => 'فشلت عملية حفظ الفاتورة: ' . $e->getMessage(),
             ], 500);
         }
     }
 
     /**
-     * عرض تفاصيل فاتورة مشتريات معينة مع كافة سطورها وعلاقتها الشجرية والمالية
+     * عرض تفاصيل فاتورة مشتريات معينة مع كافة سطورها وعلاقاتها الشجرية والمالية (للتعديل والطباعة)
      */
     public function show(Purchase $purchase): JsonResponse
     {
-        // التعديل المعماري البنيوي: شحن علاقة الوحدات الكاملة للصنف لمنع ثغرة اختفاء الأصناف في الفرونت إيند
         $purchase->load([
-            'items.purchase',          // تأمين مرجع الفاتورة الأم لكل سطر لحماية store_id
-            'items.item.stocks',       // شحن الأرصدة اللحظية للمخازن فوراً
+            'items.purchase',
+            'items.item.stocks',
             'items.item.units.unit',
             'items.itemUnit.unit',
             'store',
+            'treasury',
+            'bank',
+            'currency',
             'supplier',
             'parentInvoice',
             'journalEntry',
-            'user'
+            'user',
+            'confirmer',
         ]);
 
         return response()->json([
             'success' => true,
-            'data'    => new PurchaseResource($purchase)
+            'data'    => new PurchaseResource($purchase),
         ]);
     }
 
     /**
-     * تعديل وتحديث فاتورة المشتريات القائمة وعكس الأثر المخزني والمالي تلقائياً
+     * تعديل وتحديث فاتورة المشتريات القائمة (مسودة أو مؤكدة) وعكس/تحديث الأثر المخزني والمالي وفق حالتها
      */
     public function update(UpdatePurchaseRequest $request, Purchase $purchase): JsonResponse
     {
         try {
-            $updatedPurchase = $this->purchaseService->updatePurchase($purchase, $request->validated());
+            $updatedPurchase = $this->purchaseService->updatePurchase(
+                $purchase,
+                $request->validated(),
+                $request->user()->id
+            );
 
-            // [تعديل تكميلي]: إعادة ترطيب كائن الفاتورة بالعلاقات التحليلية بعد التحديث لسلامة الـ Resource
-            $updatedPurchase->load(['store', 'supplier', 'user']);
+            $updatedPurchase->load(['store', 'treasury', 'bank', 'currency', 'supplier', 'user', 'confirmer']);
+
+            $message = $updatedPurchase->isDraft()
+                ? 'تم تحديث مسودة المشتريات بنجاح.'
+                : 'تم تحديث الفاتورة وإعادة موازنة المخازن والقيود بنجاح.';
 
             return response()->json([
                 'success' => true,
-                'message' => 'تم تحديث الفاتورة وإعادة موازنة المخازن والقيود بنجاح.',
-                'data'    => new PurchaseResource($updatedPurchase)
+                'message' => $message,
+                'data'    => new PurchaseResource($updatedPurchase),
             ]);
-
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'فشلت عملية التحديث: ' . $e->getMessage()
+                'message' => 'فشلت عملية التحديث: ' . $e->getMessage(),
             ], 500);
         }
     }
 
     /**
-     * الحذف الأرشيفي للفاتورة وعكس كافة حركاتها المخزنية والمالية من دفاتر اليومية
+     * اعتماد وترحيل فاتورة موجودة في وضع المسودة بصلاحية مستقلة (purchase.confirm)
+     */
+    public function confirm(Request $request, Purchase $purchase): JsonResponse
+    {
+        $this->authorize('confirm', $purchase);
+
+        $validated = $request->validate([
+            'update_pricing' => ['nullable', 'boolean'],
+        ]);
+
+        $updatePricing = array_key_exists('update_pricing', $validated) && $validated['update_pricing'] !== null
+            ? (bool) $validated['update_pricing']
+            : null;
+
+        try {
+            $confirmedPurchase = $this->purchaseService->confirmPurchase(
+                $purchase,
+                $request->user()->id,
+                $updatePricing
+            );
+
+            $confirmedPurchase->load(['store', 'treasury', 'bank', 'currency', 'supplier', 'user', 'confirmer']);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'تم اعتماد وترحيل فاتورة المشتريات وتحديث المخازن والقيود بنجاح.',
+                'data'    => new PurchaseResource($confirmedPurchase),
+            ]);
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'فشلت عملية اعتماد الفاتورة: ' . $e->getMessage(),
+            ], 422);
+        }
+    }
+
+    /**
+     * الحذف الأرشيفي للفاتورة وعكس كافة حركاتها المخزنية والمالية من دفاتر اليومية (إن كانت مؤكدة)
      */
     public function destroy(Purchase $purchase): JsonResponse
     {
         try {
+            $wasDraft = $purchase->isDraft();
+
             $this->purchaseService->deletePurchase($purchase);
+
+            $message = $wasDraft
+                ? 'تم حذف مسودة المشتريات بنجاح.'
+                : 'تم حذف مستند المشتريات وعكس كافة حركاته المخزنية والمالية بنجاح.';
 
             return response()->json([
                 'success' => true,
-                'message' => 'تم حذف مستند المشتريات وعكس كافة حركاته المخزنية والمالية بنجاح.'
+                'message' => $message,
             ]);
-
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'فشلت عملية الحذف: ' . $e->getMessage()
+                'message' => 'فشلت عملية الحذف: ' . $e->getMessage(),
             ], 500);
         }
     }

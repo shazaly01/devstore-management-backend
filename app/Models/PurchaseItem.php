@@ -19,6 +19,7 @@ class PurchaseItem extends Model
         'foreign_unit_cost',
         'selling_price',
         'profit_margin',
+        'min_margin_percentage',
         'expiry_date',
         'subtotal',
         'discount_amount',
@@ -26,18 +27,19 @@ class PurchaseItem extends Model
     ];
 
     protected $casts = [
-        'purchase_id'       => 'integer',
-        'item_id'           => 'integer',
-        'item_unit_id'      => 'integer',
-        'quantity'          => 'float',
-        'unit_cost'         => 'float',
-        'foreign_unit_cost' => 'float',
-        'selling_price'     => 'float',
-        'profit_margin'     => 'float',
-        'expiry_date'       => 'date',
-        'subtotal'          => 'float',
-        'discount_amount'   => 'float',
-        'grand_total'       => 'float',
+        'purchase_id'           => 'integer',
+        'item_id'               => 'integer',
+        'item_unit_id'          => 'integer',
+        'quantity'              => 'float',
+        'unit_cost'             => 'float',
+        'foreign_unit_cost'     => 'float',
+        'selling_price'         => 'float',
+        'profit_margin'         => 'float',
+        'min_margin_percentage' => 'float',
+        'expiry_date'           => 'date',
+        'subtotal'              => 'float',
+        'discount_amount'       => 'float',
+        'grand_total'           => 'float',
     ];
 
     /**

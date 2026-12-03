@@ -161,7 +161,7 @@ Route::middleware('auth:sanctum')->group(function () {
     // -------------------------------------------------------------
     // --- موديول التسعير المتقدم وأسعار الصرف (Pricing & Currencies) ---
     // -------------------------------------------------------------
-    
+
     // مسارات إدارة أسعار الصرف
     Route::prefix('exchange-rates')->group(function () {
         Route::get('/', [ExchangeRateController::class, 'index']);
@@ -184,7 +184,8 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // -------------------------------------------------------------
 
-    // مسارات موديول المشتريات ومردوداتها المدمج (تغطي الإضافة، التعديل الفوري، الحذف، والاستعراض)
+    // مسارات موديول المشتريات ومردوداتها المدمج (مع مسار اعتماد المسودة المستقل)
+    Route::post('purchases/{purchase}/confirm', [PurchaseController::class, 'confirm'])->name('purchases.confirm');
     Route::apiResource('purchases', PurchaseController::class);
 
     // مسارات موديول المبيعات ومرتجع الكاشير المدمج (تغطي الإضافة، التعديل الفوري، الحذف، والاستعراض)
