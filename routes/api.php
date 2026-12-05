@@ -32,6 +32,7 @@ use App\Http\Controllers\Api\EmployeeController;
 // --- استيراد متحكمات قسم التقارير الموحد المحدثة ---
 use App\Http\Controllers\Api\Reports\InventoryReportController;
 use App\Http\Controllers\Api\Reports\FinancialReportController;
+use App\Http\Controllers\Api\Reports\SalesReportController;
 use App\Http\Controllers\Api\OpeningStockController;
 use App\Http\Controllers\Api\TechnicianSaleController;
 use App\Http\Controllers\Api\MaterialConsumptionController;
@@ -227,6 +228,12 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('financial/trial-balance', [FinancialReportController::class, 'trialBalance']);
         Route::get('financial/income-statement', [FinancialReportController::class, 'incomeStatement']);
         Route::get('financial/balance-sheet', [FinancialReportController::class, 'balanceSheet']);
+
+        // جـ. تقارير المبيعات وتحليل الأصناف والخدمات
+        Route::get('sales/items-search', [SalesReportController::class, 'searchItems'])
+            ->middleware('can:report.financial');
+        Route::get('sales/items-summary', [SalesReportController::class, 'itemsSummary'])
+            ->middleware('can:report.financial');
 
     });
 
