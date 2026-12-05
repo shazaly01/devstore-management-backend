@@ -26,9 +26,6 @@ class ItemController extends Controller
     }
 
     /**
-     * جلب قائمة الأصناف بناءً على محركات الفلترة والبحث المتقدم بالباركود
-     */
-   /**
      * جلب قائمة الأصناف بناءً على محركات الفلترة والبحث المتقدم مدمجاً بها المخزون اللحظي
      */
     public function index(Request $request): AnonymousResourceCollection
@@ -42,7 +39,12 @@ class ItemController extends Controller
             'store_id.required' => 'عفواً، يجب تحديد المخزن أولاً قبل البدء بالبحث عن الأصناف.'
         ]);
 
-      $filters = $request->only(['search', 'item_type', 'category_id', 'is_active', 'all']);
+        $filters = $request->only(['search', 'item_type', 'category_id', 'is_active', 'all']);
+
+        // تفعيل فلترة الأصناف المتوفرة فقط حصراً في شاشة البيع عند تفعيل ضبط المخزون لحساب المستخدم
+        if ($request->boolean('for_sale') && (bool) $request->user()?->stock_control) {
+            $filters['only_in_stock'] = true;
+        }
 
         // استدعاء محرك البحث المطور من طبقة الخدمة وحقن المخزون اللحظي مباشرة
         $items = $this->itemService->searchWithStock($filters, (int) $request->store_id);
@@ -66,7 +68,7 @@ class ItemController extends Controller
         ], 201);
     }
 
-   /**
+    /**
      * عرض تفاصيل الصنف بالكامل شجرياً مع مصفوفات الوحدات والباركودات والمكونات التجميعية
      */
     public function show(Item $item): ItemResource
@@ -82,6 +84,7 @@ class ItemController extends Controller
             'components.childItem' // [الإضافة الحالية]: شحن المكونات لضمان ظهورها في شاشة التعديل بالفرونت إند
         ]));
     }
+
     /**
      * تحديث ومزامنة بيانات الصنف ومصفوفاته اللانهائية
      */
@@ -116,8 +119,6 @@ class ItemController extends Controller
         ], 200);
     }
 
-
-
     /**
      * تحديث فوري عالي الأداء لكميات الأصناف المفتوحة بالشبكة عند تغيير المخزن
      */
@@ -134,8 +135,6 @@ class ItemController extends Controller
         // إعادة مصفوفة خفيفة وموحدة الهيكلية عبر نفس الـ Resource
         return ItemResource::collection($updatedStocks);
     }
-
-
 
     /**
      * تحديث حد الطلب للصنف داخل مخزن محدد وتفويض العملية لطبقة الخدمة

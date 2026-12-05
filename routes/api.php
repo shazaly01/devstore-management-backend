@@ -189,6 +189,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('purchases', PurchaseController::class);
 
     // مسارات موديول المبيعات ومرتجع الكاشير المدمج (تغطي الإضافة، التعديل الفوري، الحذف، والاستعراض)
+    Route::get('sales/daily-summary', [SaleController::class, 'dailySummary'])->name('sales.daily_summary');
     Route::apiResource('sales', SaleController::class);
 
     Route::prefix('technician')->name('technician.')->group(function () {

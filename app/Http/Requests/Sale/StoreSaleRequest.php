@@ -65,6 +65,7 @@ class StoreSaleRequest extends FormRequest
             'tax_amount'         => ['nullable', 'numeric', 'min:0'],
             'grand_total'        => ['required', 'numeric', 'min:0'],
             'notes'              => ['nullable', 'string', 'max:1000'],
+            'customer_name_text' => ['nullable', 'string', 'max:255'],
 
             // --- قواعد مصفوفة السطور ---
             'items'                    => ['required', 'array', 'min:1'],
@@ -72,18 +73,19 @@ class StoreSaleRequest extends FormRequest
             'items.*.item_unit_id'     => ['required', 'exists:item_units,id'],
             'items.*.quantity'         => ['required', 'numeric', 'gt:0'],
             'items.*.unit_price'       => ['required', 'numeric', 'min:0'],
-            'items.*.subtotal'          => ['required', 'numeric', 'min:0'],
+            'items.*.subtotal'         => ['required', 'numeric', 'min:0'],
             'items.*.discount_amount'  => ['nullable', 'numeric', 'min:0'],
             'items.*.grand_total'      => ['required', 'numeric', 'min:0'],
         ];
     }
 
     /**
-     * التحقق المتقدم لمراقبة كميات المرتجع ومجموع مبالغ الدفع.
+     * التحقق المتقدم لمراقبة صلاحية الخصم وكميات المرتجع ومجموع مبالغ الدفع.
      */
     public function withValidator($validator): void
     {
         $validator->after(function ($validator) {
+            $this->validateDiscountPermission($validator);
             $this->validatePaymentSplit($validator);
 
             $items = $this->input('items', []);
@@ -164,6 +166,36 @@ class StoreSaleRequest extends FormRequest
     }
 
     /**
+     * التحقق من صلاحية منح الخصم على الفاتورة ومنع الخصم على مستوى السطور.
+     */
+    protected function validateDiscountPermission($validator): void
+    {
+        $user = $this->user();
+        $canDiscount = $user && $user->can('sale.discount');
+
+        $discountInput = $this->input('discount_amount');
+        if (is_numeric($discountInput) && (float) $discountInput > 0 && !$canDiscount) {
+            $validator->errors()->add(
+                'discount_amount',
+                'عفواً، لا تملك صلاحية منح خصم في فواتير المبيعات.'
+            );
+        }
+
+        $items = $this->input('items', []);
+        if (is_array($items)) {
+            foreach ($items as $index => $item) {
+                $lineDiscount = $item['discount_amount'] ?? 0;
+                if (is_numeric($lineDiscount) && (float) $lineDiscount > 0) {
+                    $validator->errors()->add(
+                        "items.{$index}.discount_amount",
+                        'عفواً، الخصم مسموح على إجمالي الفاتورة فقط وليس على مستوى الصنف.'
+                    );
+                }
+            }
+        }
+    }
+
+    /**
      * يحدد ما إذا كان الطلب يرسل مبالغ منفصلة لفاتورة بيع.
      */
     protected function usesSplitPaymentAmounts(): bool
@@ -233,6 +265,7 @@ class StoreSaleRequest extends FormRequest
             'customer_name_text'      => 'اسم العميل الخارجي (النصي)',
             'invoice_date'            => 'تاريخ الفاتورة',
             'payment_type'            => 'طريقة الدفع',
+            'discount_amount'         => 'الخصم الممنوح',
             'grand_total'             => 'الصافي النهائي للمبيعات',
             'items'                   => 'عناصر الفاتورة',
             'items.*.item_id'         => 'الصنف المباع',

@@ -211,6 +211,8 @@ class ItemService
      */
     public function searchWithStock(array $filters, ?int $storeId)
     {
+        $onlyInStock = filter_var($filters['only_in_stock'] ?? false, FILTER_VALIDATE_BOOLEAN);
+
         $query = Item::with([
             'units.unit',
             'units.barcodes',
@@ -229,6 +231,32 @@ class ItemService
             $query->withSum(['stocks as current_stock' => function ($q) use ($storeId) {
                 $q->where('store_id', $storeId);
             }], 'current_quantity');
+        })
+        ->when($onlyInStock && $storeId, function ($query) use ($storeId) {
+            $query->where(function ($stockQuery) use ($storeId) {
+                // 1. الأصناف العادية: يتوفر لها رصيد أكبر من صفر في المخزن المحدد
+                $stockQuery->where(function ($regularQuery) use ($storeId) {
+                    $regularQuery->where(function ($typeQuery) {
+                        $typeQuery->where('is_composite', false)
+                                  ->orWhereNull('is_composite');
+                    })
+                    ->whereHas('stocks', function ($q) use ($storeId) {
+                        $q->where('store_id', $storeId)
+                          ->where('current_quantity', '>', 0);
+                    });
+                })
+                // 2. الأصناف التجميعية: تتوفر لها مكونات وكل مكوناتها برصيد أكبر من صفر في نفس المخزن
+                ->orWhere(function ($compositeQuery) use ($storeId) {
+                    $compositeQuery->where('is_composite', true)
+                        ->whereHas('components')
+                        ->whereDoesntHave('components', function ($compQuery) use ($storeId) {
+                            $compQuery->whereDoesntHave('childItem.stocks', function ($sQuery) use ($storeId) {
+                                $sQuery->where('store_id', $storeId)
+                                       ->where('current_quantity', '>', 0);
+                            });
+                        });
+                });
+            });
         })
         ->when(isset($filters['search']), function ($query) use ($filters) {
             $query->where(function ($subQuery) use ($filters) {

@@ -39,6 +39,32 @@ class SaleController extends Controller
     }
 
     /**
+     * جلب ملخص مبيعات المستخدم الحالي لليوم مفصلاً بين الكاش والبنك والآجل والمرتجعات
+     */
+    public function dailySummary(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        if (!$user || ($user->cannot('create', Sale::class) && $user->cannot('viewAny', Sale::class))) {
+            abort(403, 'عفواً، لا تملك صلاحية استعراض ملخص مبيعات اليوم.');
+        }
+
+        $validated = $request->validate([
+            'date' => ['nullable', 'date'],
+        ]);
+
+        $summary = $this->saleService->getUserDailySummary(
+            $user->id,
+            $validated['date'] ?? null
+        );
+
+        return response()->json([
+            'success' => true,
+            'data'    => $summary,
+        ]);
+    }
+
+    /**
      * حفظ فاتورة مبيعات كاشير أو مستند مرتجع جديد وتحديث المخازن والقيود فوراً
      */
     public function store(StoreSaleRequest $request): JsonResponse

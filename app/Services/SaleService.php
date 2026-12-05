@@ -79,6 +79,81 @@ class SaleService
     }
 
     /**
+     * جلب ملخص مبيعات ومرتجعات المستخدم الحالي لتاريخ محدد (افتراضياً اليوم)
+     * مفصلاً بدقة بين النقدي والبنكي والآجل وفق نفس منطق القيود المحاسبية.
+     */
+    public function getUserDailySummary(int $userId, ?string $date = null): array
+    {
+        $targetDate = $date
+            ? Carbon::parse($date)->toDateString()
+            : Carbon::today()->toDateString();
+
+        $records = Sale::query()
+            ->select(['id', 'invoice_type', 'payment_type', 'cash_amount', 'bank_amount', 'grand_total'])
+            ->where('user_id', $userId)
+            ->whereDate('invoice_date', $targetDate)
+            ->get();
+
+        $salesCash = 0.0;
+        $salesBank = 0.0;
+        $salesCredit = 0.0;
+        $salesTotal = 0.0;
+        $salesCount = 0;
+
+        $returnsCash = 0.0;
+        $returnsBank = 0.0;
+        $returnsCredit = 0.0;
+        $returnsTotal = 0.0;
+        $returnsCount = 0;
+
+        foreach ($records as $record) {
+            $invoiceTotal = round((float) $record->grand_total, 2);
+
+            if ($record->invoice_type === 'sale') {
+                $salesCount++;
+                $salesTotal += $invoiceTotal;
+
+                if ($record->cash_amount !== null || $record->bank_amount !== null) {
+                    $cashAmount = round((float) ($record->cash_amount ?? 0), 2);
+                    $bankAmount = round((float) ($record->bank_amount ?? 0), 2);
+                    $creditAmount = round(max(0.0, $invoiceTotal - $cashAmount - $bankAmount), 2);
+                } else {
+                    $cashAmount = $record->payment_type === 'cash' ? $invoiceTotal : 0.0;
+                    $bankAmount = $record->payment_type === 'card' ? $invoiceTotal : 0.0;
+                    $creditAmount = $record->payment_type === 'credit' ? $invoiceTotal : 0.0;
+                }
+
+                $salesCash += $cashAmount;
+                $salesBank += $bankAmount;
+                $salesCredit += $creditAmount;
+            } elseif ($record->invoice_type === 'return') {
+                $returnsCount++;
+                $returnsTotal += $invoiceTotal;
+
+                if ($record->payment_type === 'cash') {
+                    $returnsCash += $invoiceTotal;
+                } elseif ($record->payment_type === 'card') {
+                    $returnsBank += $invoiceTotal;
+                } else {
+                    $returnsCredit += $invoiceTotal;
+                }
+            }
+        }
+
+        return [
+            'date'          => $targetDate,
+            'sales_count'   => $salesCount,
+            'returns_count' => $returnsCount,
+            'cash_total'    => round($salesCash - $returnsCash, 2),
+            'bank_total'    => round($salesBank - $returnsBank, 2),
+            'credit_total'  => round($salesCredit - $returnsCredit, 2),
+            'sales_total'   => round($salesTotal, 2),
+            'returns_total' => round($returnsTotal, 2),
+            'net_total'     => round($salesTotal - $returnsTotal, 2),
+        ];
+    }
+
+    /**
      * معالجة وحفظ فاتورة مبيعات أو مرتجع جديدة بالكامل وتفكيك الأصناف التجميعية مخزنياً
      */
     public function createSale(array $data, int $userId): Sale
