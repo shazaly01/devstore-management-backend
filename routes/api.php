@@ -64,6 +64,9 @@ Route::post('/login', [AuthController::class, 'login']);
 Route::post('/whatsapp/webhook', [WhatsAppWebhookController::class, 'handle'])
     ->middleware(\App\Http\Middleware\ValidateWhatsAppSender::class);
 
+// --- مسار عرض شعار الشركة العام للفواتير والتقارير ---
+Route::get('/settings/logo', [SettingController::class, 'logo'])->name('settings.logo');
+
 // --- مسارات إدارة واستعلام الترخيص ---
 Route::prefix('license')->group(function () {
     Route::get('/status', [LicenseController::class, 'status']);
@@ -91,6 +94,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/', [SettingController::class, 'index'])->name('index');
         Route::get('/runtime', [SettingController::class, 'runtime'])->name('runtime');
         Route::put('/', [SettingController::class, 'update'])->name('update');
+        Route::post('/logo', [SettingController::class, 'uploadLogo'])->name('logo.upload');
+        Route::delete('/logo', [SettingController::class, 'deleteLogo'])->name('logo.delete');
         Route::get('/{key}', [SettingController::class, 'show'])->name('show');
     });
 

@@ -25,6 +25,14 @@ class SettingSeeder extends Seeder
                 'description' => 'الاسم التجاري الذي يظهر في الفواتير والترويسة والتقارير.',
             ],
             [
+                'key' => 'company_logo',
+                'value' => null,
+                'group' => 'general',
+                'type' => 'image',
+                'label' => 'شعار المنشأة / الشركة',
+                'description' => 'الشعار الرسمي للمنشأة الذي يظهر في ترويسة الفواتير والتقارير المطبوعة (PNG, JPG, WEBP).',
+            ],
+            [
                 'key' => 'company_phones',
                 'value' => ['0123456789'],
                 'group' => 'general',

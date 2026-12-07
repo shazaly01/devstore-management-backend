@@ -4,15 +4,18 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Setting\UpdateSettingsRequest;
+use App\Http\Requests\Setting\UploadCompanyLogoRequest;
 use App\Http\Resources\Api\SettingResource;
 use App\Models\ItemBatch;
 use App\Models\ItemStock;
 use App\Models\Setting;
+use App\Services\CompanyLogoService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class SettingController extends Controller
 {
@@ -39,19 +42,74 @@ class SettingController extends Controller
     }
 
     /**
-     * جلب إعدادات التشغيل العامة غير الحساسة اللازمة للشاشات التشغيلية (المشتريات، المبيعات، الجرد، السدادات)
+     * جلب إعدادات التشغيل العامة غير الحساسة اللازمة للشاشات التشغيلية والطباعة
      * متاحة لجميع المستخدمين المسجلين عبر auth:sanctum دون اشتراط صلاحية setting.view.
      */
     public function runtime(): JsonResponse
     {
         return response()->json([
             'data' => [
+                'company_name'                            => Setting::get('company_name'),
+                'company_logo'                            => Setting::get('company_logo'),
                 'inventory_enable_batches'                => (bool) Setting::get('inventory_enable_batches', false),
                 'inventory_expiry_warning_days'           => (int) Setting::get('inventory_expiry_warning_days', 90),
                 'inventory_block_expired_sale'            => (bool) Setting::get('inventory_block_expired_sale', true),
                 'sales_enable_installments'               => (bool) Setting::get('sales_enable_installments', false),
                 'sales_installment_default_interval_days' => (int) Setting::get('sales_installment_default_interval_days', 7),
             ],
+        ]);
+    }
+
+    /**
+     * بث ملف شعار الشركة مباشرة من التخزين الآمن دون الحاجة لروابط رمزية (Symlinks).
+     */
+    public function logo(CompanyLogoService $logoService): BinaryFileResponse
+    {
+        $absolutePath = $logoService->getAbsolutePath();
+
+        if ($absolutePath === null) {
+            abort(404, 'شعار الشركة غير متوفر حالياً.');
+        }
+
+        return response()->file($absolutePath, [
+            'Content-Type' => 'image/png',
+            'Cache-Control' => 'public, max-age=31536000, immutable',
+        ]);
+    }
+
+    /**
+     * رفع ومعالجة شعار الشركة وتحديث سجل الإعدادات.
+     */
+    public function uploadLogo(UploadCompanyLogoRequest $request, CompanyLogoService $logoService): JsonResponse
+    {
+        Gate::authorize('update', Setting::class);
+
+        $logoService->upload($request->file('logo'));
+
+        $allSettings = Setting::orderBy('group')->orderBy('id')->get();
+
+        return response()->json([
+            'message' => 'تم رفع وتحديث شعار الشركة بنجاح.',
+            'data' => SettingResource::collection($allSettings),
+            'grouped' => SettingResource::collection($allSettings)->groupBy('group'),
+        ]);
+    }
+
+    /**
+     * حذف شعار الشركة الحالي وإعادة الإعداد إلى القيمة الافتراضية.
+     */
+    public function deleteLogo(CompanyLogoService $logoService): JsonResponse
+    {
+        Gate::authorize('update', Setting::class);
+
+        $logoService->delete();
+
+        $allSettings = Setting::orderBy('group')->orderBy('id')->get();
+
+        return response()->json([
+            'message' => 'تم حذف شعار الشركة بنجاح.',
+            'data' => SettingResource::collection($allSettings),
+            'grouped' => SettingResource::collection($allSettings)->groupBy('group'),
         ]);
     }
 
@@ -88,13 +146,15 @@ class SettingController extends Controller
 
             if (array_is_list($settingsInput)) {
                 foreach ($settingsInput as $item) {
-                    if (isset($item['key'])) {
+                    if (isset($item['key']) && $item['key'] !== 'company_logo') {
                         Setting::set($item['key'], $item['value'] ?? null);
                     }
                 }
             } else {
                 foreach ($settingsInput as $key => $value) {
-                    Setting::set($key, $value);
+                    if ($key !== 'company_logo') {
+                        Setting::set($key, $value);
+                    }
                 }
             }
         });
