@@ -56,6 +56,22 @@ class VoucherResource extends JsonResource
             'user_name'          => $this->user->full_name ?? $this->user->name ?? null,
             'journal_entry_id'   => $this->journal_entry_id,
             'journal_entry_no'   => $this->journalEntry->entry_number ?? null,
+
+            // الأقساط التي تم تحصيلها أو تسويتها بموجب هذا السند (تُعرض فقط عند تحميل العلاقة)
+            'installment_payments' => $this->whenLoaded('installmentPayments', function () {
+                return $this->installmentPayments->map(function ($payment) {
+                    return [
+                        'id'                  => $payment->id,
+                        'sale_installment_id' => $payment->sale_installment_id,
+                        'installment_label'   => $payment->installment->label ?? null,
+                        'due_date'            => $payment->installment?->due_date?->format('Y-m-d'),
+                        'sale_id'             => $payment->sale_id,
+                        'invoice_number'      => $payment->sale->invoice_number ?? null,
+                        'amount'              => (float) $payment->amount,
+                        'payment_date'        => $payment->payment_date?->format('Y-m-d'),
+                    ];
+                })->values();
+            }),
         ];
     }
 }

@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 
 class Customer extends Model
@@ -43,6 +44,32 @@ class Customer extends Model
     public function priceList(): BelongsTo
     {
         return $this->belongsTo(PriceList::class, 'price_list_id');
+    }
+
+    /**
+     * فواتير المبيعات والمرتجعات الخاصة بهذا العميل
+     */
+    public function sales(): HasMany
+    {
+        return $this->hasMany(Sale::class, 'customer_id');
+    }
+
+    /**
+     * جدول الأقساط والدفعات المجدولة المستحقة على هذا العميل
+     */
+    public function installments(): HasMany
+    {
+        return $this->hasMany(SaleInstallment::class, 'customer_id')
+            ->orderBy('due_date')
+            ->orderBy('installment_number');
+    }
+
+    /**
+     * سجل دفعات وسندات تحصيل الأقساط الخاصة بهذا العميل
+     */
+    public function installmentPayments(): HasMany
+    {
+        return $this->hasMany(SaleInstallmentPayment::class, 'customer_id');
     }
 
     /**

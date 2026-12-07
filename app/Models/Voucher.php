@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 
@@ -94,6 +95,14 @@ class Voucher extends Model
     public function subLedger(): MorphTo
     {
         return $this->morphTo();
+    }
+
+    /**
+     * الأقساط التي تم سدادها أو تسويتها بموجب سند القبض هذا
+     */
+    public function installmentPayments(): HasMany
+    {
+        return $this->hasMany(SaleInstallmentPayment::class, 'voucher_id');
     }
 
     /**

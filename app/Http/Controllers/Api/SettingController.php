@@ -39,16 +39,18 @@ class SettingController extends Controller
     }
 
     /**
-     * جلب إعدادات التشغيل العامة غير الحساسة اللازمة للشاشات التشغيلية (المشتريات، المبيعات، الجرد)
+     * جلب إعدادات التشغيل العامة غير الحساسة اللازمة للشاشات التشغيلية (المشتريات، المبيعات، الجرد، السدادات)
      * متاحة لجميع المستخدمين المسجلين عبر auth:sanctum دون اشتراط صلاحية setting.view.
      */
     public function runtime(): JsonResponse
     {
         return response()->json([
             'data' => [
-                'inventory_enable_batches'      => (bool) Setting::get('inventory_enable_batches', false),
-                'inventory_expiry_warning_days' => (int) Setting::get('inventory_expiry_warning_days', 90),
-                'inventory_block_expired_sale'  => (bool) Setting::get('inventory_block_expired_sale', true),
+                'inventory_enable_batches'                => (bool) Setting::get('inventory_enable_batches', false),
+                'inventory_expiry_warning_days'           => (int) Setting::get('inventory_expiry_warning_days', 90),
+                'inventory_block_expired_sale'            => (bool) Setting::get('inventory_block_expired_sale', true),
+                'sales_enable_installments'               => (bool) Setting::get('sales_enable_installments', false),
+                'sales_installment_default_interval_days' => (int) Setting::get('sales_installment_default_interval_days', 7),
             ],
         ]);
     }

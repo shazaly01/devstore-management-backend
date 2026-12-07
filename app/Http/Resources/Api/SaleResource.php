@@ -47,50 +47,53 @@ class SaleResource extends JsonResource
             : ($paymentTypeLabels[$this->payment_type] ?? $this->payment_type);
 
         return [
-            'id'               => $this->id,
-            'uuid'             => $this->uuid,
-            'pdf_url'          => $this->pdf_url,
-            'invoice_type'     => $this->invoice_type,
-            'invoice_type_lbl' => $this->invoice_type === 'sale' ? 'فاتورة مبيعات' : 'مردودات مبيعات',
-            'invoice_sequence' => $this->invoice_sequence,
-            'invoice_number'   => $this->invoice_number,
-            'parent_id'        => $this->parent_id,
-            'parent_number'    => $this->parentInvoice->invoice_number ?? null,
+            'id'                  => $this->id,
+            'uuid'                => $this->uuid,
+            'pdf_url'             => $this->pdf_url,
+            'invoice_type'        => $this->invoice_type,
+            'invoice_type_lbl'    => $this->invoice_type === 'sale' ? 'فاتورة مبيعات' : 'مردودات مبيعات',
+            'invoice_sequence'    => $this->invoice_sequence,
+            'invoice_number'      => $this->invoice_number,
+            'parent_id'           => $this->parent_id,
+            'parent_number'       => $this->parentInvoice->invoice_number ?? null,
 
             // روابط الحسابات والقنوات اللوجستية والمالية
-            'store_id'         => $this->store_id,
-            'store_name'       => $this->store->name ?? null,
+            'store_id'            => $this->store_id,
+            'store_name'          => $this->store->name ?? null,
 
-            'treasury_id'      => $this->treasury_id,
-            'treasury_name'    => $this->treasury->name ?? null,
+            'treasury_id'         => $this->treasury_id,
+            'treasury_name'       => $this->treasury->name ?? null,
 
-            'bank_id'          => $this->bank_id,
-            'bank_name'        => $this->bank->name ?? null,
+            'bank_id'             => $this->bank_id,
+            'bank_name'           => $this->bank->name ?? null,
 
-            'customer_id'        => $this->customer_id,
-            'customer_name'      => $this->customer->name ?? null,
-            'customer_name_text' => $this->customer_name_text,
-            'customer_phone'     => $this->customer->phone ?? null,
-            'user_id'            => $this->user_id,
-            'user_name'          => $this->user->name ?? null,
+            'customer_id'         => $this->customer_id,
+            'customer_name'       => $this->customer->name ?? null,
+            'customer_name_text'  => $this->customer_name_text,
+            'customer_phone'      => $this->customer->phone ?? null,
+            'user_id'             => $this->user_id,
+            'user_name'           => $this->user->name ?? null,
 
             // البيانات المالية والزمنية للفاتورة
-            'invoice_date'     => $this->invoice_date ? $this->invoice_date->format('Y-m-d H:i:s') : null,
-            'payment_type'     => $this->payment_type,
-            'payment_type_lbl' => $paymentTypeLabels[$this->payment_type] ?? $this->payment_type,
+            'invoice_date'        => $this->invoice_date ? $this->invoice_date->format('Y-m-d H:i:s') : null,
+            'payment_type'        => $this->payment_type,
+            'payment_type_lbl'    => $paymentTypeLabels[$this->payment_type] ?? $this->payment_type,
             'payment_summary_lbl' => $paymentSummaryLabel,
-            'cash_amount'      => $cashAmount,
-            'bank_amount'      => $bankAmount,
-            'remaining_amount' => $remainingAmount,
+            'cash_amount'         => $cashAmount,
+            'bank_amount'         => $bankAmount,
+            'remaining_amount'    => $remainingAmount,
 
-            'subtotal'         => (float) $this->subtotal,
-            'discount_amount'  => (float) $this->discount_amount,
-            'tax_amount'       => (float) $this->tax_amount,
-            'grand_total'      => $grandTotal,
-            'notes'            => $this->notes,
+            'subtotal'            => (float) $this->subtotal,
+            'discount_amount'     => (float) $this->discount_amount,
+            'tax_amount'          => (float) $this->tax_amount,
+            'grand_total'         => $grandTotal,
+            'notes'               => $this->notes,
 
             // تحميل سطور تفاصيل الفاتورة تلقائياً عبر ريسورس السطور
-            'items'            => SaleItemResource::collection($this->whenLoaded('items')),
+            'items'               => SaleItemResource::collection($this->whenLoaded('items')),
+
+            // جدول الأقساط المجدولة للفاتورة (يُضمّن فقط عند تحميل العلاقة)
+            'installments'        => SaleInstallmentResource::collection($this->whenLoaded('installments')),
         ];
     }
 }

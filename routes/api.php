@@ -24,6 +24,7 @@ use App\Http\Controllers\Api\ItemBatchController;
 use App\Http\Controllers\Api\PriceListController;
 use App\Http\Controllers\Api\PurchaseController;
 use App\Http\Controllers\Api\SaleController;
+use App\Http\Controllers\Api\SaleInstallmentController;
 
 // [تعديل التوافق]: استيراد متحكمات العملاء والموردين المفقودة
 use App\Http\Controllers\Api\CustomerController;
@@ -202,6 +203,16 @@ Route::middleware('auth:sanctum')->group(function () {
     // مسارات موديول المبيعات ومرتجع الكاشير المدمج (تغطي الإضافة، التعديل الفوري، الحذف، والاستعراض)
     Route::get('sales/daily-summary', [SaleController::class, 'dailySummary'])->name('sales.daily_summary');
     Route::apiResource('sales', SaleController::class);
+
+    // مسارات موديول جدولة الأقساط وتحصيل السدادات وتقارير المديونيات الأسبوعية
+    Route::prefix('installments')->name('installments.')->group(function () {
+        Route::get('/', [SaleInstallmentController::class, 'index'])->name('index');
+        Route::get('/summary', [SaleInstallmentController::class, 'summary'])->name('summary');
+        Route::get('/weekly-debt-report', [SaleInstallmentController::class, 'weeklyDebtReport'])->name('weekly_debt_report');
+        Route::get('/customer/{customerId}', [SaleInstallmentController::class, 'byCustomer'])->name('by_customer');
+        Route::get('/{installment}', [SaleInstallmentController::class, 'show'])->name('show');
+        Route::post('/{installment}/collect', [SaleInstallmentController::class, 'collect'])->name('collect');
+    });
 
     Route::prefix('technician')->name('technician.')->group(function () {
         Route::get('sales', [TechnicianSaleController::class, 'index'])->name('sales.index');

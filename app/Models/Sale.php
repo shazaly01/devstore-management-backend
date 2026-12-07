@@ -111,6 +111,23 @@ class Sale extends Model
         return $this->hasMany(SaleItem::class, 'sale_id');
     }
 
+    /**
+     * جدول أقساط ودفعات السداد المجدولة لهذه الفاتورة (إن وُجدت)
+     */
+    public function installments(): HasMany
+    {
+        return $this->hasMany(SaleInstallment::class, 'sale_id')
+            ->orderBy('installment_number');
+    }
+
+    /**
+     * سجل حركات التحصيل المرتبطة بأقساط هذه الفاتورة
+     */
+    public function installmentPayments(): HasMany
+    {
+        return $this->hasMany(SaleInstallmentPayment::class, 'sale_id');
+    }
+
     public function store(): BelongsTo
     {
         return $this->belongsTo(Store::class, 'store_id');

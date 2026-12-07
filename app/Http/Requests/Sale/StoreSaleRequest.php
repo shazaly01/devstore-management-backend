@@ -73,6 +73,13 @@ class StoreSaleRequest extends FormRequest
             'notes'              => ['nullable', 'string', 'max:1000'],
             'customer_name_text' => ['nullable', 'string', 'max:255'],
 
+            // --- قواعد جدول الأقساط الاختيارية (تُفعّل فقط عند تفعيل النظام ووجود رصيد آجل) ---
+            'installments'            => ['nullable', 'array', 'max:60'],
+            'installments.*.due_date' => ['required_with:installments', 'date'],
+            'installments.*.amount'   => ['required_with:installments', 'numeric', 'gt:0'],
+            'installments.*.label'    => ['nullable', 'string', 'max:50'],
+            'installments.*.notes'    => ['nullable', 'string', 'max:500'],
+
             // --- قواعد مصفوفة السطور ---
             'items'                    => ['required', 'array', 'min:1'],
             'items.*.item_id'          => ['required', 'exists:items,id'],
@@ -89,13 +96,14 @@ class StoreSaleRequest extends FormRequest
     }
 
     /**
-     * التحقق المتقدم لمراقبة صلاحية الخصم وكميات المرتجع ومجموع مبالغ الدفع وقواعد التشغيلات
+     * التحقق المتقدم لمراقبة صلاحية الخصم وكميات المرتجع ومجموع مبالغ الدفع وقواعد التشغيلات والأقساط
      */
     public function withValidator($validator): void
     {
         $validator->after(function ($validator) {
             $this->validateDiscountPermission($validator);
             $this->validatePaymentSplit($validator);
+            $this->validateInstallments($validator);
 
             $items = $this->input('items', []);
             if (empty($items) || !is_array($items)) {
@@ -177,6 +185,67 @@ class StoreSaleRequest extends FormRequest
                 $this->validateBatchRules($validator, $items, $invoiceType, $parentId);
             }
         });
+    }
+
+    /**
+     * التحقق من سلامة جدول الأقساط وتطابق مجموعه مع المبلغ المتبقي الآجل للفاتورة عند تفعيل النظام
+     */
+    protected function validateInstallments(Validator $validator): void
+    {
+        if (!Setting::get('sales_enable_installments', false)) {
+            return;
+        }
+
+        $installments = $this->input('installments');
+        if (empty($installments) || !is_array($installments)) {
+            return;
+        }
+
+        if ($this->input('invoice_type') !== 'sale') {
+            $validator->errors()->add(
+                'installments',
+                'جدولة الأقساط متاحة لفواتير المبيعات فقط.'
+            );
+            return;
+        }
+
+        $grandTotalInput = $this->input('grand_total');
+        if (!is_numeric($grandTotalInput)) {
+            return;
+        }
+
+        $grandTotal = round((float) $grandTotalInput, 2);
+
+        if ($this->usesSplitPaymentAmounts()) {
+            $cashAmount = is_numeric($this->input('cash_amount')) ? round((float) $this->input('cash_amount'), 2) : 0.0;
+            $bankAmount = is_numeric($this->input('bank_amount')) ? round((float) $this->input('bank_amount'), 2) : 0.0;
+            $creditAmount = round(max(0.0, $grandTotal - $cashAmount - $bankAmount), 2);
+        } else {
+            $creditAmount = $this->input('payment_type') === 'credit' ? $grandTotal : 0.0;
+        }
+
+        if ($creditAmount <= 0) {
+            $validator->errors()->add(
+                'installments',
+                'لا يوجد مبلغ متبقٍ آجل على الفاتورة لتقسيمه إلى أقساط.'
+            );
+            return;
+        }
+
+        $installmentsSum = 0.0;
+        foreach ($installments as $row) {
+            if (is_array($row) && is_numeric($row['amount'] ?? null)) {
+                $installmentsSum += (float) $row['amount'];
+            }
+        }
+
+        $roundedSum = round($installmentsSum, 2);
+        if (abs($roundedSum - $creditAmount) > 0.01) {
+            $validator->errors()->add(
+                'installments',
+                "مجموع مبالغ الأقساط ({$roundedSum}) يجب أن يساوي المبلغ المتبقي الآجل للفاتورة ({$creditAmount})."
+            );
+        }
     }
 
     /**
@@ -458,6 +527,11 @@ class StoreSaleRequest extends FormRequest
             'payment_type'            => 'طريقة الدفع',
             'discount_amount'         => 'الخصم الممنوح',
             'grand_total'             => 'الصافي النهائي للمبيعات',
+            'installments'            => 'جدول الأقساط',
+            'installments.*.due_date' => 'تاريخ استحقاق القسط',
+            'installments.*.amount'   => 'مبلغ القسط',
+            'installments.*.label'    => 'مسمى الدفعة',
+            'installments.*.notes'    => 'ملاحظات القسط',
             'items'                   => 'عناصر الفاتورة',
             'items.*.item_id'         => 'الصنف المباع',
             'items.*.item_unit_id'    => 'وحدة الصنف',

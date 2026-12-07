@@ -21,6 +21,7 @@ use App\Services\JournalEntryService;
 use App\Services\InvoicePdfService;
 use App\Services\LicenseService;
 use App\Services\BatchStockService;
+use App\Services\InstallmentService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Carbon\Carbon;
@@ -33,19 +34,22 @@ class SaleService
     protected $pdfService;
     protected $licenseService;
     protected $batchService;
+    protected $installmentService;
 
     public function __construct(
         StockMovementService $stockService,
         JournalEntryService $journalService,
         InvoicePdfService $pdfService,
         LicenseService $licenseService,
-        BatchStockService $batchService
+        BatchStockService $batchService,
+        InstallmentService $installmentService
     ) {
         $this->stockService = $stockService;
         $this->journalService = $journalService;
         $this->pdfService = $pdfService;
         $this->licenseService = $licenseService;
         $this->batchService = $batchService;
+        $this->installmentService = $installmentService;
     }
 
     /**
@@ -58,6 +62,10 @@ class SaleService
         if (Setting::get('inventory_enable_batches', false)) {
             $relations[] = 'items.batch';
             $relations[] = 'items.batchAllocations';
+        }
+
+        if (Setting::get('sales_enable_installments', false)) {
+            $relations[] = 'installments';
         }
 
         $query = Sale::with($relations);
@@ -169,7 +177,7 @@ class SaleService
     }
 
     /**
-     * معالجة وحفظ فاتورة مبيعات أو مرتجع جديدة بالكامل وتفكيك الأصناف التجميعية والتشغيلات (FEFO)
+     * معالجة وحفظ فاتورة مبيعات أو مرتجع جديدة بالكامل وتفكيك الأصناف التجميعية والتشغيلات (FEFO) والأقساط
      */
     public function createSale(array $data, int $userId): Sale
     {
@@ -179,6 +187,7 @@ class SaleService
         return DB::transaction(function () use ($data, $userId) {
             $saleData = array_merge($data, ['user_id' => $userId]);
             $items = $saleData['items'];
+            $installmentsData = $saleData['installments'] ?? null;
             $storeId = (int) $saleData['store_id'];
             $invoiceType = $saleData['invoice_type'] ?? 'sale';
             $today = Carbon::today()->toDateString();
@@ -191,7 +200,7 @@ class SaleService
                 $userId
             );
 
-            unset($saleData['items']);
+            unset($saleData['items'], $saleData['installments']);
             $sale = Sale::create($saleData);
 
             // تجهيز سجل المرتجعات السابقة للفاتورة الأم في حال كان المستند مرتجع مبيعات
@@ -318,10 +327,23 @@ class SaleService
             $journalEntry = $this->generateJournalEntry($sale);
             $sale->update(['journal_entry_id' => $journalEntry->id]);
 
+            // حفظ جدول الأقساط لفاتورة المبيعات الآجلة أو تطبيق الخصم العكسي عند مرتجع المبيعات الآجل
+            if ($sale->invoice_type === 'sale') {
+                $this->installmentService->syncSaleInstallments($sale, $installmentsData);
+            } elseif ($sale->invoice_type === 'return' && !empty($sale->parent_id)) {
+                $targetParentSale = $parentSale ?? Sale::find($sale->parent_id);
+                if ($targetParentSale) {
+                    $this->installmentService->recalculateSaleReturnsOnInstallments($targetParentSale);
+                }
+            }
+
             $relations = ['items.itemUnit.unit'];
             if (Setting::get('inventory_enable_batches', false)) {
                 $relations[] = 'items.batch';
                 $relations[] = 'items.batchAllocations';
+            }
+            if (Setting::get('sales_enable_installments', false)) {
+                $relations[] = 'installments';
             }
 
             return $sale->load($relations);
@@ -339,6 +361,9 @@ class SaleService
         return DB::transaction(function () use ($sale, $data) {
             // منع تعديل فاتورة مبيعات خاضعة للتشغيلات إذا كان عليها مرتجع قائم لحماية دقة أرصدة الباتشات
             $this->assertBatchTrackedSaleHasNoActiveReturns($sale, 'تعديل');
+
+            $oldInvoiceType = $sale->invoice_type;
+            $oldParentId = $sale->parent_id ? (int) $sale->parent_id : null;
 
             // التقاط كميات التشغيلات المخصصة سابقاً في الفاتورة قبل مسحها لحماية الفواتير التي انتهت صلاحية باتشها بعد البيع
             $reusableBatchCaps = [];
@@ -362,6 +387,7 @@ class SaleService
                 : null;
 
             $items = $data['items'];
+            $installmentsData = $data['installments'] ?? null;
             $targetStoreId = (int) ($data['store_id'] ?? $sale->store_id);
             $invoiceType = $data['invoice_type'] ?? $sale->invoice_type;
             $today = Carbon::today()->toDateString();
@@ -375,7 +401,7 @@ class SaleService
                 $reusableBatchCaps
             );
 
-            unset($data['items']);
+            unset($data['items'], $data['installments']);
             $sale->update($data);
 
             $sale->items()->delete();
@@ -518,6 +544,24 @@ class SaleService
             $newEntry = $this->generateJournalEntry($sale, $existingEntry);
             $sale->update(['journal_entry_id' => $newEntry->id]);
 
+            // مزامنة جدول الأقساط عند تعديل فاتورة البيع أو إعادة احتساب أثر المرتجع الآجل
+            if ($sale->invoice_type === 'sale') {
+                $this->installmentService->syncSaleInstallments($sale, $installmentsData);
+            } else {
+                if ($oldInvoiceType === 'return' && $oldParentId && $oldParentId !== (int) $sale->parent_id) {
+                    $oldParentSale = Sale::find($oldParentId);
+                    if ($oldParentSale) {
+                        $this->installmentService->recalculateSaleReturnsOnInstallments($oldParentSale);
+                    }
+                }
+                if (!empty($sale->parent_id)) {
+                    $targetParentSale = $parentSale ?? Sale::find($sale->parent_id);
+                    if ($targetParentSale) {
+                        $this->installmentService->recalculateSaleReturnsOnInstallments($targetParentSale);
+                    }
+                }
+            }
+
             // مسح كاش الـ PDF القديم ليعاد توليد الفاتورة بالبيانات الجديدة فور فتحها
             $this->pdfService->clearPdfCache($sale);
 
@@ -526,13 +570,16 @@ class SaleService
                 $relations[] = 'items.batch';
                 $relations[] = 'items.batchAllocations';
             }
+            if (Setting::get('sales_enable_installments', false)) {
+                $relations[] = 'installments';
+            }
 
             return $sale->load($relations);
         });
     }
 
     /**
-     * حذف أرشيفي لفاتورة المبيعات مع تصفية أثرها المخزني والمالي وتخصيصات التشغيلات
+     * حذف أرشيفي لفاتورة المبيعات مع تصفية أثرها المخزني والمالي وتخصيصات التشغيلات والأقساط
      */
     public function deleteSale(Sale $sale): void
     {
@@ -542,6 +589,15 @@ class SaleService
         DB::transaction(function () use ($sale) {
             // منع حذف فاتورة مبيعات خاضعة للتشغيلات إذا كان عليها مرتجع قائم لتجنب توليد أرصدة وهمية
             $this->assertBatchTrackedSaleHasNoActiveReturns($sale, 'حذف');
+
+            // منع حذف فاتورة مبيعات إذا كانت أقساطها مرتبطة بسندات قبض قائمة، وتنظيف الأقساط غير المسدّدة
+            if ($sale->invoice_type === 'sale') {
+                $this->installmentService->assertSaleCanBeDeletedAndCleanup($sale);
+            }
+
+            $parentIdForReturn = ($sale->invoice_type === 'return' && !empty($sale->parent_id))
+                ? (int) $sale->parent_id
+                : null;
 
             // منع حذف مرتجع مبيعات أعاد كميات إلى تشغيلة تم بيعها أو صرفها لاحقاً
             $this->batchService->assertDocumentBatchesCanReverse($sale->invoice_number);
@@ -561,6 +617,14 @@ class SaleService
             $this->pdfService->clearPdfCache($sale);
 
             $sale->delete();
+
+            // إعادة احتساب أقساط الفاتورة الأم في حال حذف مرتجع مبيعات كان مرتبطاً بها
+            if ($parentIdForReturn) {
+                $parentSale = Sale::find($parentIdForReturn);
+                if ($parentSale) {
+                    $this->installmentService->recalculateSaleReturnsOnInstallments($parentSale);
+                }
+            }
         });
     }
 

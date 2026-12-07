@@ -112,9 +112,10 @@ class StoreVoucherRequest extends FormRequest
                 'exists:banks,id'
             ],
 
-            'amount'          => ['required', 'numeric', 'gt:0'],
-            'voucher_date'    => ['required', 'date'],
-            'notes'           => ['nullable', 'string', 'max:1000'],
+            'amount'                   => ['required', 'numeric', 'gt:0'],
+            'voucher_date'             => ['required', 'date'],
+            'notes'                    => ['nullable', 'string', 'max:1000'],
+            'auto_settle_installments' => ['sometimes', 'nullable', 'boolean'],
         ];
     }
 
@@ -124,17 +125,18 @@ class StoreVoucherRequest extends FormRequest
     public function attributes(): array
     {
         return [
-            'voucher_type'    => 'نوع السند المالي',
-            'account_id'      => 'الحساب المستهدف الرئيسي',
-            'sub_ledger_type' => 'نوع الحساب المساعد',
-            'sub_ledger_id'   => 'الجهة أو الحساب المساعد الفرعي',
-            'payment_method'  => 'طريقة الدفع',
-            'fund_account_id' => 'حساب الصندوق أو البنك التجميعي',
-            'treasury_id'     => 'الخزنة الفرعية التحليلية',
-            'bank_id'         => 'الحساب البنكي الفرعي التحليلي',
-            'amount'          => 'المبلغ المالي',
-            'voucher_date'    => 'تاريخ السند',
-            'notes'           => 'البيان والشرح',
+            'voucher_type'             => 'نوع السند المالي',
+            'account_id'               => 'الحساب المستهدف الرئيسي',
+            'sub_ledger_type'          => 'نوع الحساب المساعد',
+            'sub_ledger_id'            => 'الجهة أو الحساب المساعد الفرعي',
+            'payment_method'           => 'طريقة الدفع',
+            'fund_account_id'          => 'حساب الصندوق أو البنك التجميعي',
+            'treasury_id'              => 'الخزنة الفرعية التحليلية',
+            'bank_id'                  => 'الحساب البنكي الفرعي التحليلي',
+            'amount'                   => 'المبلغ المالي',
+            'voucher_date'             => 'تاريخ السند',
+            'notes'                    => 'البيان والشرح',
+            'auto_settle_installments' => 'تسوية الأقساط المستحقة تلقائياً',
         ];
     }
 }

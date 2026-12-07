@@ -125,6 +125,10 @@ class SaleController extends Controller
             $relations[] = 'items.batchAllocations';
         }
 
+        if (Setting::get('sales_enable_installments', false)) {
+            $relations[] = 'installments';
+        }
+
         $sale->load($relations);
 
         return response()->json([
