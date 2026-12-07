@@ -11,6 +11,7 @@ use App\Models\ItemUnit;
 use App\Models\Unit;
 use App\Services\StockMovementService;
 use App\Services\JournalEntryService;
+use App\Services\BatchStockService;
 use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
 use Exception;
@@ -19,11 +20,16 @@ class OpeningStockService
 {
     protected StockMovementService $stockService;
     protected JournalEntryService $journalService;
+    protected BatchStockService $batchService;
 
-    public function __construct(StockMovementService $stockService, JournalEntryService $journalService)
-    {
+    public function __construct(
+        StockMovementService $stockService,
+        JournalEntryService $journalService,
+        BatchStockService $batchService
+    ) {
         $this->stockService = $stockService;
         $this->journalService = $journalService;
+        $this->batchService = $batchService;
     }
 
     /**
@@ -43,7 +49,7 @@ class OpeningStockService
             $totalValue = 0.00;
             $items = $data['items'];
 
-            // 2. معالجة وحقن شبكة الأصناف والكميات بناءً على مصفوفة الوحدات اللانهائية
+            // 2. معالجة وحقن شبكة الأصناف والكميات بناءً على مصفوفة الوحدات اللانهائية والتشغيلات
             foreach ($items as $itemData) {
                 $item = Item::find($itemData['item_id']);
                 if (!$item) {
@@ -64,13 +70,38 @@ class OpeningStockService
                 $lineSubtotal = $qty * $cost;
                 $totalValue += $lineSubtotal;
 
-                // حقن السطر بالربط مع معرف مصفوفة وحدات الصنف الجديد
+                $resolvedBatchId = null;
+                $normalizedBatch = null;
+                $expiryStr = null;
+
+                if ($item->usesBatchTracking()) {
+                    $baseUnitCost = $unitFactor > 0 ? round($cost / $unitFactor, 4) : $cost;
+
+                    $batch = $this->batchService->resolveBatchForInbound(
+                        $item->id,
+                        (int) $data['store_id'],
+                        null,
+                        $itemData['batch_number'] ?? null,
+                        $itemData['expiry_date'] ?? null,
+                        $baseUnitCost,
+                        null
+                    );
+
+                    $resolvedBatchId = $batch->id;
+                    $normalizedBatch = $batch->batch_number;
+                    $expiryStr = $batch->expiry_date?->format('Y-m-d');
+                }
+
+                // حقن السطر بالربط مع معرف مصفوفة وحدات الصنف الجديد والتشغيلة
                 $openingStock->items()->create([
-                    'item_id'      => $item->id,
-                    'item_unit_id' => $itemUnit->id,
-                    'quantity'     => $qty,
-                    'unit_cost'    => $cost,
-                    'subtotal'     => $lineSubtotal,
+                    'item_id'       => $item->id,
+                    'item_unit_id'  => $itemUnit->id,
+                    'item_batch_id' => $resolvedBatchId,
+                    'batch_number'  => $normalizedBatch,
+                    'expiry_date'   => $expiryStr,
+                    'quantity'      => $qty,
+                    'unit_cost'     => $cost,
+                    'subtotal'      => $lineSubtotal,
                 ]);
 
                 // تحديث تكلفة المنتج في جدول مصفوفة الوحدات إذا كانت صفراً
@@ -78,7 +109,7 @@ class OpeningStockService
                     $itemUnit->update(['cost' => $cost]);
                 }
 
-                // تفويض الحركة المخزنية بمعرف المصفوفة وعامل التحويل الديناميكي
+                // تفويض الحركة المخزنية بمعرف المصفوفة وعامل التحويل الديناميكي والتشغيلة
                 $this->stockService->recordMovement(
                     $item->id,
                     $data['store_id'],
@@ -90,7 +121,8 @@ class OpeningStockService
                     $unitFactor,
                     $cost,
                     $openingStock->notes ?? 'حركة إدخال أرصدة بضاعة أول المدة التأسيسية',
-                    $userId
+                    $userId,
+                    $resolvedBatchId
                 );
             }
 
@@ -98,7 +130,7 @@ class OpeningStockService
             $journalEntry = $this->generateOpeningStockJournal($openingStock, $totalValue, $userId);
             $openingStock->update(['journal_entry_id' => $journalEntry->id]);
 
-            return $openingStock->load(['items.item', 'items.itemUnit.unit', 'store', 'user']);
+            return $openingStock->load(['items.item', 'items.batch', 'items.itemUnit.unit', 'store', 'user']);
         });
     }
 
@@ -108,8 +140,8 @@ class OpeningStockService
     public function updateOpeningStock(OpeningStock $openingStock, array $data, int $userId): OpeningStock
     {
         return DB::transaction(function () use ($openingStock, $data, $userId) {
-            // 1. تصفية ومسح أسطر الحركات المخزنية القديمة بالكامل
-            $this->stockService->clearDocumentMovements($openingStock->opening_number);
+            // 1. تصفية ومسح أسطر الحركات المخزنية القديمة بالكامل واستلام التشغيلات المتأثرة
+            $affectedBatchIds = $this->stockService->clearDocumentMovements($openingStock->opening_number);
 
             // 2. معالجة القيد المالي القديم بحسم هندسي صلب لمنع تعليق المفتاح الفريد لقاعدة البيانات
             if ($openingStock->journal_entry_id) {
@@ -136,8 +168,9 @@ class OpeningStockService
 
             $totalValue = 0.00;
             $items = $data['items'];
+            $newlyTouchedBatchIds = [];
 
-            // 5. إعادة بناء وضخ البيانات الجديدة حركياً ومخزنياً بناءً على مصفوفة الوحدات اللانهائية
+            // 5. إعادة بناء وضخ البيانات الجديدة حركياً ومخزنياً بناءً على مصفوفة الوحدات اللانهائية والتشغيلات
             foreach ($items as $itemData) {
                 $item = Item::find($itemData['item_id']);
                 if (!$item) {
@@ -158,16 +191,42 @@ class OpeningStockService
                 $lineSubtotal = $qty * $cost;
                 $totalValue += $lineSubtotal;
 
-                // حقن السطر بالربط مع معرف مصفوفة وحدات الصنف الجديد
+                $resolvedBatchId = null;
+                $normalizedBatch = null;
+                $expiryStr = null;
+
+                if ($item->usesBatchTracking()) {
+                    $baseUnitCost = $unitFactor > 0 ? round($cost / $unitFactor, 4) : $cost;
+
+                    $batch = $this->batchService->resolveBatchForInbound(
+                        $item->id,
+                        (int) $data['store_id'],
+                        null,
+                        $itemData['batch_number'] ?? null,
+                        $itemData['expiry_date'] ?? null,
+                        $baseUnitCost,
+                        null
+                    );
+
+                    $resolvedBatchId = $batch->id;
+                    $normalizedBatch = $batch->batch_number;
+                    $expiryStr = $batch->expiry_date?->format('Y-m-d');
+                    $newlyTouchedBatchIds[] = $resolvedBatchId;
+                }
+
+                // حقن السطر بالربط مع معرف مصفوفة وحدات الصنف الجديد والتشغيلة
                 $openingStock->items()->create([
-                    'item_id'      => $item->id,
-                    'item_unit_id' => $itemUnit->id,
-                    'quantity'     => $qty,
-                    'unit_cost'    => $cost,
-                    'subtotal'     => $lineSubtotal,
+                    'item_id'       => $item->id,
+                    'item_unit_id'  => $itemUnit->id,
+                    'item_batch_id' => $resolvedBatchId,
+                    'batch_number'  => $normalizedBatch,
+                    'expiry_date'   => $expiryStr,
+                    'quantity'      => $qty,
+                    'unit_cost'     => $cost,
+                    'subtotal'      => $lineSubtotal,
                 ]);
 
-                // تفويض الحركة المخزنية بمعرف المصفوفة وعامل التحويل الديناميكي
+                // تفويض الحركة المخزنية بمعرف المصفوفة وعامل التحويل الديناميكي والتشغيلة
                 $this->stockService->recordMovement(
                     $item->id,
                     $data['store_id'],
@@ -179,24 +238,33 @@ class OpeningStockService
                     $unitFactor,
                     $cost,
                     $openingStock->notes ?? 'إعادة بناء حركات أرصدة بضاعة أول المدة',
-                    $userId
+                    $userId,
+                    $resolvedBatchId
                 );
             }
+
+            // التحقق من عدم وجود أي تشغيلة انتهت برصيد سالب بعد التعديل
+            $this->batchService->assertBatchesNonNegative(
+                array_merge($affectedBatchIds, $newlyTouchedBatchIds)
+            );
 
             // 6. إعادة توليد القيد المحاسبي المحدث وتثبيته بنظافة مطلقة بعد تفريغ الكود الفريد
             $journalEntry = $this->generateOpeningStockJournal($openingStock, $totalValue, $userId);
             $openingStock->update(['journal_entry_id' => $journalEntry->id]);
 
-            return $openingStock->refresh()->load(['items.item', 'items.itemUnit.unit', 'store', 'user']);
+            return $openingStock->refresh()->load(['items.item', 'items.batch', 'items.itemUnit.unit', 'store', 'user']);
         });
     }
 
     /**
-     * حذف مستند بضاعة أول مدة ناعماً وعكس كامل حركاته المخزنية وقيده المالي
+     * حذف مستند بضاعة أول مدة ناعماً وإزاحة أثره بالكامل ميكانيكياً عبر الخدمة المختصة
      */
     public function deleteOpeningStock(OpeningStock $openingStock): void
     {
         DB::transaction(function () use ($openingStock) {
+            // منع الحذف إذا تم صرف كميات بالفعل من أي تشغيلة أُنشئت في هذا المستند
+            $this->batchService->assertDocumentBatchesCanReverse($openingStock->opening_number);
+
             $this->stockService->clearDocumentMovements($openingStock->opening_number);
 
             if ($openingStock->journal_entry_id) {

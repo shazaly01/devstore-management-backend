@@ -32,6 +32,7 @@ class Item extends Model
         'is_active',
         'is_dimensional',
         'is_composite',
+        'track_batches',
         'expiry_date',
     ];
 
@@ -49,6 +50,7 @@ class Item extends Model
         'is_active'             => 'boolean',
         'is_dimensional'        => 'boolean',
         'is_composite'          => 'boolean',
+        'track_batches'         => 'boolean',
         'expiry_date'           => 'date',
     ];
 
@@ -121,6 +123,25 @@ class Item extends Model
     }
 
     /**
+     * جلب كافة تشغيلات (باتشات) الصنف عبر المخازن
+     */
+    public function batches(): HasMany
+    {
+        return $this->hasMany(ItemBatch::class, 'item_id');
+    }
+
+    /**
+     * جلب التشغيلات النشطة والصالحة للبيع مرتبة حسب الأقرب انتهاءً للصلاحية (FEFO)
+     */
+    public function availableBatches(): HasMany
+    {
+        return $this->hasMany(ItemBatch::class, 'item_id')
+            ->available()
+            ->notExpired()
+            ->fefoOrder();
+    }
+
+    /**
      * [مستورد ومحمي] جلب السجل التاريخي لحركات هذا الصنف
      */
     public function movements(): HasMany
@@ -154,5 +175,22 @@ class Item extends Model
     public function isProduct(): bool
     {
         return $this->item_type === 'product';
+    }
+
+    /**
+     * التحقق الموحد مما إذا كان الصنف خاضعاً لنظام تتبع الباتشات وتواريخ الصلاحية
+     * يعود بـ false تلقائياً عند تعطيل الإعداد العام أو للخدمات والأصناف التجميعية
+     */
+    public function usesBatchTracking(): bool
+    {
+        if (!Setting::get('inventory_enable_batches', false)) {
+            return false;
+        }
+
+        if ($this->item_type === 'service' || (bool) $this->is_composite) {
+            return false;
+        }
+
+        return (bool) ($this->track_batches ?? true);
     }
 }

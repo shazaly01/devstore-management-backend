@@ -12,6 +12,7 @@ use App\Models\ItemStock;
 use App\Models\Store;
 use App\Services\StockMovementService;
 use App\Services\JournalEntryService;
+use App\Services\BatchStockService;
 use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
 use Exception;
@@ -20,17 +21,20 @@ class StockAdjustmentService
 {
     protected StockMovementService $stockMovementService;
     protected JournalEntryService $journalEntryService;
+    protected BatchStockService $batchService;
 
     public function __construct(
         StockMovementService $stockMovementService,
-        JournalEntryService $journalEntryService
+        JournalEntryService $journalEntryService,
+        BatchStockService $batchService
     ) {
         $this->stockMovementService = $stockMovementService;
         $this->journalEntryService = $journalEntryService;
+        $this->batchService = $batchService;
     }
 
-   /**
-     * إنشاء معالجة تسوية جردية جديدة وتوليد قيودها وحركاتها فوراً (نسخة محسنة الأداء)
+    /**
+     * إنشاء معالجة تسوية جردية جديدة وتوليد قيودها وحركاتها فوراً (مع دعم التشغيلات وتواريخ الصلاحية)
      */
     public function createAdjustment(array $data, int $userId): StockAdjustment
     {
@@ -50,7 +54,7 @@ class StockAdjustmentService
             $itemIds = collect($data['items'])->pluck('item_id')->unique()->toArray();
             $unitIds = collect($data['items'])->pluck('item_unit_id')->unique()->toArray();
 
-            $itemsCollection = Item::whereIn('id', $itemIds)->get()->keyBy('id');
+            $itemsCollection = Item::with('baseUnit')->whereIn('id', $itemIds)->get()->keyBy('id');
             $itemUnitsCollection = ItemUnit::with('unit')
                 ->whereIn('id', $unitIds)
                 ->get()
@@ -68,22 +72,85 @@ class StockAdjustmentService
                     throw new Exception('خطأ لوجستي: وحدة الصنف المحددة غير متطابقة.');
                 }
 
-                $unitFactor = (float) $itemUnit->conversion_factor;
+                $unitFactor = (float) ($itemUnit->conversion_factor > 0 ? $itemUnit->conversion_factor : 1.0);
                 $unitName = $itemUnit->unit ? $itemUnit->unit->name : 'حبة';
-
-                // الحماية السيادية: قفل سطر الرصيد الحالي فقط لمنع الـ Race Conditions
-                $stock = ItemStock::where('item_id', $item->id)
-                    ->where('store_id', $data['store_id'])
-                    ->lockForUpdate()
-                    ->first();
-
-                // احتساب الكمية الدفترية الفعلية بالوحدة المختارة بناءً على رصيد المستودع الحالي بالوحدة الصغرى
-                $baseBookQty = $stock ? (float) $stock->current_quantity : 0.00;
-                $bookQty = $unitFactor > 0 ? ($baseBookQty / $unitFactor) : $baseBookQty;
-
+                $baseUnitName = $item->baseUnit ? $item->baseUnit->name : $unitName;
                 $physicalQty = (float) $itemData['physical_quantity'];
-                $qtyDifference = $physicalQty - $bookQty;
                 $unitCost = (float) $itemData['unit_cost'];
+
+                $resolvedBatchId = null;
+                $normalizedBatch = null;
+                $expiryStr = null;
+
+                $movementQty = 0.0;
+                $movementFactor = $unitFactor;
+                $movementUnitName = $unitName;
+                $movementCostPrice = $unitCost;
+
+                if ($item->usesBatchTracking()) {
+                    if (!empty($itemData['item_batch_id'])) {
+                        $batch = $this->batchService->resolveExistingBatch(
+                            $item->id,
+                            (int) $data['store_id'],
+                            (int) $itemData['item_batch_id']
+                        );
+                    } else {
+                        $baseUnitCost = round($unitCost / $unitFactor, 4);
+                        $batch = $this->batchService->resolveBatchForInbound(
+                            $item->id,
+                            (int) $data['store_id'],
+                            null,
+                            $itemData['batch_number'] ?? null,
+                            $itemData['expiry_date'] ?? null,
+                            $baseUnitCost,
+                            null
+                        );
+                    }
+
+                    $resolvedBatchId = $batch->id;
+                    $normalizedBatch = $batch->batch_number;
+                    $expiryStr = $batch->expiry_date?->format('Y-m-d');
+
+                    // احتساب الكمية الدفترية والفرق بالوحدة الأساسية لمنع بقايا الكسور العشرية عند الجرد أو الإتلاف
+                    $baseBookQty = (float) $batch->current_quantity;
+                    $bookQty = round($baseBookQty / $unitFactor, 4);
+
+                    if (abs($physicalQty - $bookQty) < 0.0001) {
+                        $baseDiff = 0.0000;
+                        $qtyDifference = 0.0000;
+                    } else {
+                        $targetBaseQty = round($physicalQty * $unitFactor, 4);
+                        $baseDiff = round($targetBaseQty - $baseBookQty, 4);
+                        $qtyDifference = round($baseDiff / $unitFactor, 4);
+                    }
+
+                    $movementPayload = $this->resolveMovementPayloadForBatch(
+                        $qtyDifference,
+                        $baseDiff,
+                        $unitFactor,
+                        $unitName,
+                        $baseUnitName,
+                        $unitCost
+                    );
+
+                    $movementQty = $movementPayload['quantity'];
+                    $movementFactor = $movementPayload['unit_factor'];
+                    $movementUnitName = $movementPayload['unit_name'];
+                    $movementCostPrice = $movementPayload['unit_cost'];
+                } else {
+                    // الحماية السيادية: قفل سطر الرصيد الحالي فقط لمنع الـ Race Conditions
+                    $stock = ItemStock::where('item_id', $item->id)
+                        ->where('store_id', $data['store_id'])
+                        ->lockForUpdate()
+                        ->first();
+
+                    // احتساب الكمية الدفترية الفعلية بالوحدة المختارة بناءً على رصيد المستودع الحالي بالوحدة الصغرى
+                    $baseBookQty = $stock ? (float) $stock->current_quantity : 0.00;
+                    $bookQty = $unitFactor > 0 ? ($baseBookQty / $unitFactor) : $baseBookQty;
+                    $qtyDifference = round($physicalQty - $bookQty, 4);
+                    $movementQty = $qtyDifference;
+                }
+
                 $lineValue = abs($qtyDifference * $unitCost);
 
                 if ($qtyDifference < 0) {
@@ -96,25 +163,29 @@ class StockAdjustmentService
                 $adjustment->items()->create([
                     'item_id'             => $itemData['item_id'],
                     'item_unit_id'        => $itemUnit->id,
+                    'item_batch_id'       => $resolvedBatchId,
+                    'batch_number'        => $normalizedBatch,
+                    'expiry_date'         => $expiryStr,
                     'book_quantity'       => $bookQty,
                     'physical_quantity'   => $physicalQty,
                     'quantity_difference' => $qtyDifference,
                     'unit_cost'           => $unitCost,
                 ]);
 
-                // استدعاء الخدمة لتسجيل الحركة وتحديث جدول المخزون اللحظي الفوري
+                // استدعاء الخدمة لتسجيل الحركة وتحديث جدول المخزون اللحظي والتشغيلة
                 $this->stockMovementService->recordMovement(
                     $itemData['item_id'],
                     $data['store_id'],
                     $itemUnit->id,
                     'adjustment',
                     $adjustment->adjustment_number,
-                    $unitName,
-                    $qtyDifference,
-                    $unitFactor,
-                    $unitCost,
+                    $movementUnitName,
+                    $movementQty,
+                    $movementFactor,
+                    $movementCostPrice,
                     'حركة تسوية تلقائية ناتجة عن مستند رقم: ' . $adjustment->adjustment_number,
-                    $userId
+                    $userId,
+                    $resolvedBatchId
                 );
             }
 
@@ -127,6 +198,7 @@ class StockAdjustmentService
 
             return $adjustment->load([
                 'items.stockAdjustment',
+                'items.batch',
                 'items.item.stocks',
                 'items.item.units.unit',
                 'items.itemUnit.unit',
@@ -136,7 +208,7 @@ class StockAdjustmentService
         });
     }
 
-   /**
+    /**
      * تعديل مستند تسوية قائم بنفس اليوم مع حماية كاملة وأداء محسن
      */
     public function updateAdjustment(StockAdjustment $adjustment, array $data, int $userId): StockAdjustment
@@ -146,8 +218,8 @@ class StockAdjustmentService
         }
 
         return DB::transaction(function () use ($adjustment, $data, $userId) {
-            // 1. مسح وإزاحة كافة الحركات المخزنية القديمة وعكس الـ Cache كمياً
-            $this->stockMovementService->clearDocumentMovements($adjustment->adjustment_number);
+            // 1. مسح وإزاحة كافة الحركات المخزنية القديمة وعكس الـ Cache والتشغيلات كمياً
+            $affectedBatchIds = $this->stockMovementService->clearDocumentMovements($adjustment->adjustment_number);
 
             // 2. تدمير وحذف القيد المالي القديم المرتبط بالتسوية
             if ($adjustment->journal_entry_id) {
@@ -171,12 +243,13 @@ class StockAdjustmentService
 
             $totalShortageValue = 0.00;
             $totalSurplusValue = 0.00;
+            $newlyTouchedBatchIds = [];
 
             // تحسين الأداء: جلب كافة الأصناف والوحدات مسبقاً خارج الحلقة لمنع الـ N+1 Queries عند التحديث
             $itemIds = collect($data['items'])->pluck('item_id')->unique()->toArray();
             $unitIds = collect($data['items'])->pluck('item_unit_id')->unique()->toArray();
 
-            $itemsCollection = Item::whereIn('id', $itemIds)->get()->keyBy('id');
+            $itemsCollection = Item::with('baseUnit')->whereIn('id', $itemIds)->get()->keyBy('id');
             $itemUnitsCollection = ItemUnit::with('unit')
                 ->whereIn('id', $unitIds)
                 ->get()
@@ -194,21 +267,84 @@ class StockAdjustmentService
                     throw new Exception('خطأ لوجستي: وحدة الصنف المحددة غير متطابقة.');
                 }
 
-                $unitFactor = (float) $itemUnit->conversion_factor;
+                $unitFactor = (float) ($itemUnit->conversion_factor > 0 ? $itemUnit->conversion_factor : 1.0);
                 $unitName = $itemUnit->unit ? $itemUnit->unit->name : 'حبة';
-
-                // الحماية السيادية في التعديل: جلب المخزون اللحظي الفوري المحدث مع قفل السطر
-                $stock = ItemStock::where('item_id', $item->id)
-                    ->where('store_id', $data['store_id'])
-                    ->lockForUpdate()
-                    ->first();
-
-                $baseBookQty = $stock ? (float) $stock->current_quantity : 0.00;
-                $bookQty = $unitFactor > 0 ? ($baseBookQty / $unitFactor) : $baseBookQty;
-
+                $baseUnitName = $item->baseUnit ? $item->baseUnit->name : $unitName;
                 $physicalQty = (float) $itemData['physical_quantity'];
-                $qtyDifference = $physicalQty - $bookQty;
                 $unitCost = (float) $itemData['unit_cost'];
+
+                $resolvedBatchId = null;
+                $normalizedBatch = null;
+                $expiryStr = null;
+
+                $movementQty = 0.0;
+                $movementFactor = $unitFactor;
+                $movementUnitName = $unitName;
+                $movementCostPrice = $unitCost;
+
+                if ($item->usesBatchTracking()) {
+                    if (!empty($itemData['item_batch_id'])) {
+                        $batch = $this->batchService->resolveExistingBatch(
+                            $item->id,
+                            (int) $data['store_id'],
+                            (int) $itemData['item_batch_id']
+                        );
+                    } else {
+                        $baseUnitCost = round($unitCost / $unitFactor, 4);
+                        $batch = $this->batchService->resolveBatchForInbound(
+                            $item->id,
+                            (int) $data['store_id'],
+                            null,
+                            $itemData['batch_number'] ?? null,
+                            $itemData['expiry_date'] ?? null,
+                            $baseUnitCost,
+                            null
+                        );
+                    }
+
+                    $resolvedBatchId = $batch->id;
+                    $normalizedBatch = $batch->batch_number;
+                    $expiryStr = $batch->expiry_date?->format('Y-m-d');
+                    $newlyTouchedBatchIds[] = $resolvedBatchId;
+
+                    $baseBookQty = (float) $batch->current_quantity;
+                    $bookQty = round($baseBookQty / $unitFactor, 4);
+
+                    if (abs($physicalQty - $bookQty) < 0.0001) {
+                        $baseDiff = 0.0000;
+                        $qtyDifference = 0.0000;
+                    } else {
+                        $targetBaseQty = round($physicalQty * $unitFactor, 4);
+                        $baseDiff = round($targetBaseQty - $baseBookQty, 4);
+                        $qtyDifference = round($baseDiff / $unitFactor, 4);
+                    }
+
+                    $movementPayload = $this->resolveMovementPayloadForBatch(
+                        $qtyDifference,
+                        $baseDiff,
+                        $unitFactor,
+                        $unitName,
+                        $baseUnitName,
+                        $unitCost
+                    );
+
+                    $movementQty = $movementPayload['quantity'];
+                    $movementFactor = $movementPayload['unit_factor'];
+                    $movementUnitName = $movementPayload['unit_name'];
+                    $movementCostPrice = $movementPayload['unit_cost'];
+                } else {
+                    // الحماية السيادية في التعديل: جلب المخزون اللحظي الفوري المحدث مع قفل السطر
+                    $stock = ItemStock::where('item_id', $item->id)
+                        ->where('store_id', $data['store_id'])
+                        ->lockForUpdate()
+                        ->first();
+
+                    $baseBookQty = $stock ? (float) $stock->current_quantity : 0.00;
+                    $bookQty = $unitFactor > 0 ? ($baseBookQty / $unitFactor) : $baseBookQty;
+                    $qtyDifference = round($physicalQty - $bookQty, 4);
+                    $movementQty = $qtyDifference;
+                }
+
                 $lineValue = abs($qtyDifference * $unitCost);
 
                 if ($qtyDifference < 0) {
@@ -220,6 +356,9 @@ class StockAdjustmentService
                 $adjustment->items()->create([
                     'item_id'             => $itemData['item_id'],
                     'item_unit_id'        => $itemUnit->id,
+                    'item_batch_id'       => $resolvedBatchId,
+                    'batch_number'        => $normalizedBatch,
+                    'expiry_date'         => $expiryStr,
                     'book_quantity'       => $bookQty,
                     'physical_quantity'   => $physicalQty,
                     'quantity_difference' => $qtyDifference,
@@ -232,14 +371,20 @@ class StockAdjustmentService
                     $itemUnit->id,
                     'adjustment',
                     $adjustment->adjustment_number,
-                    $unitName,
-                    $qtyDifference,
-                    $unitFactor,
-                    $unitCost,
+                    $movementUnitName,
+                    $movementQty,
+                    $movementFactor,
+                    $movementCostPrice,
                     'إعادة بناء حركة تسوية تلقائية ناتجة عن مستند رقم: ' . $adjustment->adjustment_number,
-                    $userId
+                    $userId,
+                    $resolvedBatchId
                 );
             }
+
+            // التحقق من عدم وجود أي تشغيلة انتهت برصيد سالب بعد التعديل
+            $this->batchService->assertBatchesNonNegative(
+                array_merge($affectedBatchIds, $newlyTouchedBatchIds)
+            );
 
             // 6. إعادة توليد وتثبيت القيد المحاسبي المتوازن المحدث بالكامل
             $journalEntry = $this->generateAdjustmentJournal($adjustment, $totalShortageValue, $totalSurplusValue, $userId);
@@ -250,6 +395,7 @@ class StockAdjustmentService
 
             return $adjustment->refresh()->load([
                 'items.stockAdjustment',
+                'items.batch',
                 'items.item.stocks',
                 'items.item.units.unit',
                 'items.itemUnit.unit',
@@ -259,13 +405,15 @@ class StockAdjustmentService
         });
     }
 
-
     /**
      * حذف مستند تسوية جردية ناعماً وعكس كامل أثره المالي والمخزني بالتتابع الحتمي
      */
     public function deleteAdjustment(StockAdjustment $adjustment): void
     {
         DB::transaction(function () use ($adjustment) {
+            // منع الحذف إذا كانت التسوية أضافت فائضاً لتشغيلة تم صرف كميات منها لاحقاً
+            $this->batchService->assertDocumentBatchesCanReverse($adjustment->adjustment_number);
+
             // 1. مسح وإزاحة الأثر الكمي تماماً وإعادة المخازن لحالتها السابقة
             $this->stockMovementService->clearDocumentMovements($adjustment->adjustment_number);
 
@@ -280,6 +428,39 @@ class StockAdjustmentService
             // 3. عمل الحذف الناعم لرأس مستند التسوية
             $adjustment->delete();
         });
+    }
+
+    /**
+     * ضمان عدم نشوء فروقات كسرية في رصيد التشغيلة عند تسوية أو إتلاف كمية بالوحدة الكبرى
+     *
+     * @return array{quantity: float, unit_factor: float, unit_name: string, unit_cost: float}
+     */
+    protected function resolveMovementPayloadForBatch(
+        float $qtyDifference,
+        float $baseDiff,
+        float $unitFactor,
+        string $unitName,
+        string $baseUnitName,
+        float $unitCost
+    ): array {
+        $safeFactor = $unitFactor > 0 ? $unitFactor : 1.0;
+        $reconstructedBase = round($qtyDifference * $safeFactor, 4);
+
+        if (abs($reconstructedBase - $baseDiff) <= 0.00001) {
+            return [
+                'quantity'    => $qtyDifference,
+                'unit_factor' => $safeFactor,
+                'unit_name'   => $unitName,
+                'unit_cost'   => $unitCost,
+            ];
+        }
+
+        return [
+            'quantity'    => $baseDiff,
+            'unit_factor' => 1.0,
+            'unit_name'   => $baseUnitName,
+            'unit_cost'   => round($unitCost / $safeFactor, 4),
+        ];
     }
 
     /**

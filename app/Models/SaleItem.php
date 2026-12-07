@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 
 class SaleItem extends Model
@@ -14,6 +15,9 @@ class SaleItem extends Model
         'sale_id',
         'item_id',
         'item_unit_id',
+        'item_batch_id',
+        'batch_number',
+        'expiry_date',
         'length',
         'width',
         'is_designed',
@@ -30,6 +34,8 @@ class SaleItem extends Model
         'sale_id'         => 'integer',
         'item_id'         => 'integer',
         'item_unit_id'    => 'integer',
+        'item_batch_id'   => 'integer',
+        'expiry_date'     => 'date',
         'length'          => 'float',
         'width'           => 'float',
         'is_designed'     => 'boolean',
@@ -55,5 +61,21 @@ class SaleItem extends Model
     public function itemUnit(): BelongsTo
     {
         return $this->belongsTo(ItemUnit::class, 'item_unit_id');
+    }
+
+    /**
+     * ارتباط السطر بالتشغيلة المحددة يدوياً أو الأساسية (Batch)
+     */
+    public function batch(): BelongsTo
+    {
+        return $this->belongsTo(ItemBatch::class, 'item_batch_id');
+    }
+
+    /**
+     * تخصيصات التشغيلات المصروفة أو المرتجعة لهذا السطر (يدعم تعدد الباتشات للسطر الواحد)
+     */
+    public function batchAllocations(): HasMany
+    {
+        return $this->hasMany(SaleItemBatch::class, 'sale_item_id');
     }
 }

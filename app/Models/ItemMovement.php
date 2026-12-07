@@ -13,6 +13,9 @@ class ItemMovement extends Model
     protected $fillable = [
         'item_id',
         'item_unit_id', // تعديل معماري: ربط الحركة بالوحدة المحددة للصنف في المصفوفة
+        'item_batch_id', // ربط الحركة الاختياري بتشغيلة محددة (Batch)
+        'batch_number',  // لقطة ثابتة لرقم التشغيلة وقت الحركة
+        'expiry_date',   // لقطة ثابتة لتاريخ الصلاحية وقت الحركة
         'store_id',
         'movement_type',
         'document_no',
@@ -28,6 +31,8 @@ class ItemMovement extends Model
     protected $casts = [
         'item_id'       => 'integer',
         'item_unit_id'  => 'integer',
+        'item_batch_id' => 'integer',
+        'expiry_date'   => 'date',
         'store_id'      => 'integer',
         'quantity'      => 'float',
         'unit_factor'   => 'float',
@@ -50,6 +55,14 @@ class ItemMovement extends Model
     public function itemUnit(): BelongsTo
     {
         return $this->belongsTo(ItemUnit::class, 'item_unit_id');
+    }
+
+    /**
+     * الارتباط الاختياري بتشغيلة الصنف (Batch) عند تفعيل نظام الباتشات
+     */
+    public function batch(): BelongsTo
+    {
+        return $this->belongsTo(ItemBatch::class, 'item_batch_id');
     }
 
     /**

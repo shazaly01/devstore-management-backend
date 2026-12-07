@@ -6,10 +6,12 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\StockAdjustment\StoreStockAdjustmentRequest;
 use App\Http\Requests\StockAdjustment\UpdateStockAdjustmentRequest;
 use App\Http\Resources\Api\StockAdjustmentResource;
+use App\Models\Setting;
 use App\Models\StockAdjustment;
 use App\Services\StockAdjustmentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Validation\ValidationException;
 use Exception;
 
 class StockAdjustmentController extends Controller
@@ -29,8 +31,13 @@ class StockAdjustmentController extends Controller
      */
     public function index(): AnonymousResourceCollection
     {
+        $relations = ['store', 'user', 'journalEntry', 'items.item', 'items.itemUnit.unit'];
+        if (Setting::get('inventory_enable_batches', false)) {
+            $relations[] = 'items.batch';
+        }
+
         // شحن الأصناف ومصفوفة وحداتها الجديدة مسبقاً لحماية الخادم من استعلامات N+1 داخل الـ Resource
-        $adjustments = StockAdjustment::with(['store', 'user', 'journalEntry', 'items.item', 'items.itemUnit.unit'])
+        $adjustments = StockAdjustment::with($relations)
             ->latest('adjustment_date')
             ->paginate(15);
 
@@ -54,6 +61,15 @@ class StockAdjustmentController extends Controller
                 'data'    => new StockAdjustmentResource($adjustment)
             ], 201);
 
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
@@ -67,8 +83,12 @@ class StockAdjustmentController extends Controller
      */
     public function show(StockAdjustment $stockAdjustment): JsonResponse
     {
-        // استبدال العلاقة الخطية القديمة items.unit بعلاقة العبور الآمنة للمصفوفة items.itemUnit.unit
-        $stockAdjustment->load(['items.item', 'items.itemUnit.unit', 'store', 'user', 'journalEntry']);
+        $relations = ['items.item', 'items.itemUnit.unit', 'store', 'user', 'journalEntry'];
+        if (Setting::get('inventory_enable_batches', false)) {
+            $relations[] = 'items.batch';
+        }
+
+        $stockAdjustment->load($relations);
 
         return response()->json([
             'success' => true,
@@ -94,11 +114,20 @@ class StockAdjustmentController extends Controller
                 'data'    => new StockAdjustmentResource($updatedAdjustment)
             ]);
 
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
                 'message' => $e->getMessage()
-            ], 422); // كود 422 يعبر عن رفض المعاملة بناءً على منطق الأعمال المحاسبي الصارم
+            ], 422);
         }
     }
 
@@ -108,13 +137,21 @@ class StockAdjustmentController extends Controller
     public function destroy(StockAdjustment $stockAdjustment): JsonResponse
     {
         try {
-            // تصحيح الخطأ المطبعي هنا واستدعاء الخاصية بالشكل الصحيح لعمل الحذف الآمن
             $this->adjustmentService->deleteAdjustment($stockAdjustment);
 
             return response()->json([
                 'success' => true,
                 'message' => 'تم حذف مستند التسوية الجردية وعكس أثره المالي والمخزني من المنظومة بنجاح.'
             ]);
+
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
 
         } catch (Exception $e) {
             return response()->json([

@@ -2,7 +2,11 @@
 
 namespace App\Http\Requests\Purchase;
 
+use App\Models\Item;
+use App\Models\ItemBatch;
 use App\Models\Purchase;
+use App\Models\Setting;
+use Carbon\Carbon;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
@@ -33,6 +37,13 @@ class StorePurchaseRequest extends FormRequest
      */
     public function rules(): array
     {
+        $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
+
+        $itemUnitRules = ['required', 'exists:item_units,id'];
+        if (!$batchesEnabled) {
+            $itemUnitRules[] = 'distinct';
+        }
+
         return [
             // --- قواعد رأس الفاتورة ---
             'invoice_type'    => ['required', Rule::in(['purchase', 'return'])],
@@ -78,7 +89,9 @@ class StorePurchaseRequest extends FormRequest
             // --- قواعد مصفوفة السطور (Items) ---
             'items'                         => ['required', 'array', 'min:1'],
             'items.*.item_id'               => ['required', 'exists:items,id'],
-            'items.*.item_unit_id'          => ['required', 'exists:item_units,id', 'distinct'],
+            'items.*.item_unit_id'          => $itemUnitRules,
+            'items.*.item_batch_id'         => ['nullable', 'integer', 'exists:item_batches,id'],
+            'items.*.batch_number'          => ['nullable', 'string', 'max:100'],
             'items.*.quantity'              => ['required', 'numeric', 'gt:0'],
             'items.*.unit_cost'             => ['required', 'numeric', 'min:0'],
             'items.*.foreign_unit_cost'     => ['nullable', 'numeric', 'min:0'],
@@ -93,36 +106,164 @@ class StorePurchaseRequest extends FormRequest
     }
 
     /**
-     * التحقق المنطقي التكميلي: منع انخفاض هامش الربح عن الحد الأدنى المحدد للصنف
+     * التحقق المنطقي التكميلي:
+     * 1. منع انخفاض هامش الربح عن الحد الأدنى المحدد للصنف
+     * 2. التحقق من بيانات التشغيلات (Batches) ومنع التكرار عند تفعيل الميزة
      */
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator) {
-            if ($this->input('invoice_type') !== 'purchase') {
-                return;
-            }
-
             $items = $this->input('items', []);
-            if (!is_array($items)) {
+            if (!is_array($items) || empty($items)) {
                 return;
             }
 
-            foreach ($items as $index => $item) {
-                $unitCost = (float) ($item['unit_cost'] ?? 0);
-                $minMarginRaw = $item['min_margin_percentage'] ?? null;
+            $invoiceType = $this->input('invoice_type');
 
-                if ($unitCost <= 0 || $minMarginRaw === null || $minMarginRaw === '') {
+            // 1. فحص الحد الأدنى لهامش الربح في فواتير المشتريات
+            if ($invoiceType === 'purchase') {
+                foreach ($items as $index => $item) {
+                    $unitCost = (float) ($item['unit_cost'] ?? 0);
+                    $minMarginRaw = $item['min_margin_percentage'] ?? null;
+
+                    if ($unitCost <= 0 || $minMarginRaw === null || $minMarginRaw === '') {
+                        continue;
+                    }
+
+                    $minMargin = round((float) $minMarginRaw, 2);
+                    $profitMargin = round((float) ($item['profit_margin'] ?? 0), 2);
+
+                    if ($minMargin > 0 && $profitMargin < $minMargin) {
+                        $validator->errors()->add(
+                            "items.{$index}.profit_margin",
+                            "نسبة الربح ({$profitMargin}%) أقل من الحد الأدنى المسموح به ({$minMargin}%)."
+                        );
+                    }
+                }
+            }
+
+            // 2. فحص قواعد التشغيلات وتواريخ الصلاحية عند تفعيل نظام الباتش
+            if (!Setting::get('inventory_enable_batches', false)) {
+                return;
+            }
+
+            $itemIds = collect($items)->pluck('item_id')->filter()->unique()->all();
+            $itemsMap = Item::whereIn('id', $itemIds)->get()->keyBy('id');
+
+            $batchIds = collect($items)->pluck('item_batch_id')->filter()->unique()->all();
+            $batchesMap = !empty($batchIds)
+                ? ItemBatch::whereIn('id', $batchIds)->get()->keyBy('id')
+                : collect();
+
+            $storeId = (int) $this->input('store_id');
+            $seenNonBatchUnits = [];
+            $seenBatchSignatures = [];
+
+            foreach ($items as $index => $row) {
+                $itemId = (int) ($row['item_id'] ?? 0);
+                $itemUnitId = (int) ($row['item_unit_id'] ?? 0);
+                /** @var Item|null $itemModel */
+                $itemModel = $itemsMap->get($itemId);
+
+                if (!$itemModel) {
                     continue;
                 }
 
-                $minMargin = round((float) $minMarginRaw, 2);
-                $profitMargin = round((float) ($item['profit_margin'] ?? 0), 2);
+                // الأصناف غير الخاضعة للباتش تحتفظ بقيد عدم تكرار الوحدة في نفس الفاتورة
+                if (!$itemModel->usesBatchTracking()) {
+                    if ($itemUnitId > 0) {
+                        if (isset($seenNonBatchUnits[$itemUnitId])) {
+                            $validator->errors()->add(
+                                "items.{$index}.item_unit_id",
+                                'تم تكرار وحدة الصنف في أكثر من سطر؛ يرجى دمج الكمية في سطر واحد.'
+                            );
+                        }
+                        $seenNonBatchUnits[$itemUnitId] = true;
+                    }
+                    continue;
+                }
 
-                if ($minMargin > 0 && $profitMargin < $minMargin) {
-                    $validator->errors()->add(
-                        "items.{$index}.profit_margin",
-                        "نسبة الربح ({$profitMargin}%) أقل من الحد الأدنى المسموح به ({$minMargin}%)."
-                    );
+                $rawBatchNumber = trim((string) ($row['batch_number'] ?? ''));
+                $normalizedBatch = $rawBatchNumber !== ''
+                    ? ItemBatch::normalizeBatchNumber($rawBatchNumber)
+                    : '';
+                $rawExpiry = $row['expiry_date'] ?? null;
+                $itemBatchId = !empty($row['item_batch_id']) ? (int) $row['item_batch_id'] : null;
+
+                if ($invoiceType === 'purchase') {
+                    if ($normalizedBatch === '') {
+                        $validator->errors()->add(
+                            "items.{$index}.batch_number",
+                            "رقم التشغيلة (Batch Number) إلزامي للصنف [{$itemModel->name}]."
+                        );
+                    }
+
+                    if (empty($rawExpiry)) {
+                        $validator->errors()->add(
+                            "items.{$index}.expiry_date",
+                            "تاريخ الصلاحية إلزامي للصنف [{$itemModel->name}]."
+                        );
+                    }
+
+                    if ($normalizedBatch !== '' && !empty($rawExpiry) && $itemId > 0) {
+                        try {
+                            $expiryStr = Carbon::parse($rawExpiry)->toDateString();
+                            $signature = "{$itemId}|{$normalizedBatch}|{$expiryStr}";
+
+                            if (isset($seenBatchSignatures[$signature])) {
+                                $validator->errors()->add(
+                                    "items.{$index}.batch_number",
+                                    "تم تكرار التشغيلة [{$normalizedBatch}] لنفس الصنف وتاريخ الصلاحية في أكثر من سطر؛ يرجى دمج الكمية في سطر واحد."
+                                );
+                            }
+                            $seenBatchSignatures[$signature] = true;
+                        } catch (\Throwable $e) {
+                            // تتولى قاعدة date الأساسية تنسيق خطأ التاريخ غير الصالح
+                        }
+                    }
+                } else {
+                    // مرتجع مشتريات: يجب تحديد الباتش إما بمعرفه أو برقم التشغيلة وتاريخ الصلاحية مع بصمة موحدة
+                    if ($itemBatchId !== null) {
+                        /** @var ItemBatch|null $batch */
+                        $batch = $batchesMap->get($itemBatchId);
+                        if (!$batch || $batch->item_id !== $itemId || ($storeId > 0 && $batch->store_id !== $storeId)) {
+                            $validator->errors()->add(
+                                "items.{$index}.item_batch_id",
+                                'التشغيلة المحددة للمرتجع لا تنتمي لهذا الصنف أو المستودع.'
+                            );
+                        } else {
+                            $expiryStr = $batch->expiry_date ? $batch->expiry_date->toDateString() : '';
+                            $signature = "{$itemId}|{$batch->batch_number}|{$expiryStr}";
+                            if (isset($seenBatchSignatures[$signature])) {
+                                $validator->errors()->add(
+                                    "items.{$index}.item_batch_id",
+                                    "تم تكرار التشغيلة [{$batch->batch_number}] في أكثر من سطر بالمرتجع؛ يرجى دمج الكمية في سطر واحد."
+                                );
+                            }
+                            $seenBatchSignatures[$signature] = true;
+                        }
+                    } else {
+                        if ($normalizedBatch === '' || empty($rawExpiry)) {
+                            $validator->errors()->add(
+                                "items.{$index}.batch_number",
+                                "يجب تحديد التشغيلة (أو إدخال رقم التشغيلة وتاريخ الصلاحية) لمرتجع الصنف [{$itemModel->name}]."
+                            );
+                        } else {
+                            try {
+                                $expiryStr = Carbon::parse($rawExpiry)->toDateString();
+                                $signature = "{$itemId}|{$normalizedBatch}|{$expiryStr}";
+                                if (isset($seenBatchSignatures[$signature])) {
+                                    $validator->errors()->add(
+                                        "items.{$index}.batch_number",
+                                        "تم تكرار التشغيلة [{$normalizedBatch}] في أكثر من سطر بالمرتجع؛ يرجى دمج الكمية في سطر واحد."
+                                    );
+                                }
+                                $seenBatchSignatures[$signature] = true;
+                            } catch (\Throwable $e) {
+                                // تتولى قاعدة date الأساسية تنسيق خطأ التاريخ غير الصالح
+                            }
+                        }
+                    }
                 }
             }
         });
@@ -134,8 +275,9 @@ class StorePurchaseRequest extends FormRequest
     public function messages(): array
     {
         return [
-            'items.*.quantity.gt' => 'لا يمكن الشراء بكمية صفر؛ يجب أن تكون الكمية أكبر من الصفر.',
-            'parent_id.exists'    => 'الفاتورة الأصلية المختارة غير موجودة أو لا تزال في وضع المسودة.',
+            'items.*.quantity.gt'          => 'لا يمكن الشراء بكمية صفر؛ يجب أن تكون الكمية أكبر من الصفر.',
+            'parent_id.exists'             => 'الفاتورة الأصلية المختارة غير موجودة أو لا تزال في وضع المسودة.',
+            'items.*.item_batch_id.exists' => 'التشغيلة (Batch) المحددة غير موجودة في النظام.',
         ];
     }
 
@@ -161,6 +303,8 @@ class StorePurchaseRequest extends FormRequest
             'items'                         => 'عناصر الفاتورة',
             'items.*.item_id'               => 'الصنف',
             'items.*.item_unit_id'          => 'وحدة الصنف',
+            'items.*.item_batch_id'         => 'تشغيلة الصنف (Batch)',
+            'items.*.batch_number'          => 'رقم التشغيلة (Batch Number)',
             'items.*.quantity'              => 'الكمية',
             'items.*.unit_cost'             => 'سعر تكلفة الوحدة',
             'items.*.foreign_unit_cost'     => 'التكلفة بالعملة الأجنبية',

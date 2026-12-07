@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Sale;
+use App\Models\Setting;
 use App\Services\SaleService;
 use App\Http\Requests\Sale\StoreSaleRequest;
 use App\Http\Requests\Sale\UpdateSaleRequest;
@@ -12,6 +13,7 @@ use App\Http\Resources\Api\SaleResource;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Validation\ValidationException;
 use Exception;
 
 class SaleController extends Controller
@@ -84,6 +86,15 @@ class SaleController extends Controller
                 'data'    => new SaleResource($sale)
             ], 201);
 
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
@@ -97,8 +108,7 @@ class SaleController extends Controller
      */
     public function show(Sale $sale): JsonResponse
     {
-        // التعديل المعماري: إضافة الـ treasury والـ bank لضمان اكتمال بيانات الدفع المالي عند الطباعة في الواجهة الأمامية
-        $sale->load([
+        $relations = [
             'items.item',
             'items.itemUnit.unit',
             'store',
@@ -107,8 +117,15 @@ class SaleController extends Controller
             'journalEntry',
             'user',
             'treasury',
-            'bank'
-        ]);
+            'bank',
+        ];
+
+        if (Setting::get('inventory_enable_batches', false)) {
+            $relations[] = 'items.batch';
+            $relations[] = 'items.batchAllocations';
+        }
+
+        $sale->load($relations);
 
         return response()->json([
             'success' => true,
@@ -133,6 +150,15 @@ class SaleController extends Controller
                 'data'    => new SaleResource($updatedSale)
             ]);
 
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
@@ -154,6 +180,15 @@ class SaleController extends Controller
                 'message' => 'تم حذف مستند المبيعات وعكس أثره المالي واللوجستي من النظام بالكامل.'
             ]);
 
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
@@ -172,7 +207,7 @@ class SaleController extends Controller
         // 1. التحقق من صلاحية الفني عبر الـ Policy
         $this->authorize('swapRawMaterials', $sale);
 
-        // 2. التعديل هنا: تمرير المعاملات الثلاثة كاملة (الفاتورة، مصفوفة الأصناف، والحالة التشغيلية الجديدة) لحماية استقرار الكود
+        // 2. تمرير المعاملات الثلاثة كاملة (الفاتورة، مصفوفة الأصناف، والحالة التشغيلية الجديدة)
         $updatedSale = $this->saleService->swapRawMaterials(
             $sale,
             $request->validated()['items'],

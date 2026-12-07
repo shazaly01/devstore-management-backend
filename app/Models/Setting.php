@@ -14,6 +14,13 @@ class Setting extends Model
 
     protected $table = 'settings';
 
+    /**
+     * كاش ذاكري على مستوى الطلب الحالي لمنع تكرار القراءة من القرص أو قاعدة البيانات داخل الحلقات
+     *
+     * @var array<string, mixed>
+     */
+    protected static array $runtimeCache = [];
+
     protected $fillable = [
         'key',
         'value',
@@ -62,14 +69,22 @@ class Setting extends Model
     }
 
     /**
-     * جلب قيمة إعداد معين بواسطة المفتاح مع دعم قيمة افتراضية والتخزين المؤقت
+     * جلب قيمة إعداد معين بواسطة المفتاح مع دعم قيمة افتراضية والتخزين المؤقت المزدوج
      */
     public static function get(string $key, mixed $default = null): mixed
     {
-        return Cache::rememberForever("app_setting_{$key}", function () use ($key, $default) {
+        if (array_key_exists($key, self::$runtimeCache)) {
+            return self::$runtimeCache[$key];
+        }
+
+        $value = Cache::rememberForever("app_setting_{$key}", function () use ($key, $default) {
             $setting = static::where('key', $key)->first();
             return $setting !== null ? $setting->value : $default;
         });
+
+        self::$runtimeCache[$key] = $value;
+
+        return $value;
     }
 
     /**
@@ -95,8 +110,17 @@ class Setting extends Model
         $setting->save();
 
         Cache::forget("app_setting_{$key}");
+        unset(self::$runtimeCache[$key]);
 
         return $setting;
+    }
+
+    /**
+     * تفريغ الكاش الذاكري على مستوى الطلب (مفيد في الاختبارات أو المهام الطويلة)
+     */
+    public static function clearRuntimeCache(): void
+    {
+        self::$runtimeCache = [];
     }
 
     /**
@@ -106,10 +130,12 @@ class Setting extends Model
     {
         static::saved(function (Setting $setting) {
             Cache::forget("app_setting_{$setting->key}");
+            unset(self::$runtimeCache[$setting->key]);
         });
 
         static::deleted(function (Setting $setting) {
             Cache::forget("app_setting_{$setting->key}");
+            unset(self::$runtimeCache[$setting->key]);
         });
     }
 }

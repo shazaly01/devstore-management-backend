@@ -112,6 +112,34 @@ class SettingSeeder extends Seeder
                 'label' => 'عرض ورق الطباعة الحرارية (ملم)',
                 'description' => 'مقاس ورق طابعة الإيصالات الحرارية (غالباً 80 أو 57 ملم).',
             ],
+
+            // -------------------------------------------------------------
+            // 4. إعدادات المخزون والتشغيلات (Inventory & Batch Tracking)
+            // -------------------------------------------------------------
+            [
+                'key' => 'inventory_enable_batches',
+                'value' => false,
+                'group' => 'inventory',
+                'type' => 'boolean',
+                'label' => 'تفعيل نظام التشغيلات (Batches) وتواريخ الصلاحية',
+                'description' => 'تتبع أرقام التشغيلات وتواريخ الصلاحية والصرف حسب الأقرب انتهاءً (FEFO) في المشتريات والمبيعات والجرد.',
+            ],
+            [
+                'key' => 'inventory_expiry_warning_days',
+                'value' => 90,
+                'group' => 'inventory',
+                'type' => 'integer',
+                'label' => 'فترة التنبيه قبل انتهاء الصلاحية (بالأيام)',
+                'description' => 'عدد الأيام التي يبدأ قبلها تنبيه النظام بقرب انتهاء صلاحية التشغيلة.',
+            ],
+            [
+                'key' => 'inventory_block_expired_sale',
+                'value' => true,
+                'group' => 'inventory',
+                'type' => 'boolean',
+                'label' => 'منع بيع التشغيلات منتهية الصلاحية',
+                'description' => 'حظر صرف أو بيع أي تشغيلة انتهى تاريخ صلاحيتها تلقائياً في شاشة المبيعات.',
+            ],
         ];
 
         foreach ($settings as $settingData) {

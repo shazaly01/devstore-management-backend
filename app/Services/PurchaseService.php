@@ -8,14 +8,17 @@ use App\Models\Account;
 use App\Models\Supplier;
 use App\Models\Store;
 use App\Models\Item;
+use App\Models\ItemBatch;
 use App\Models\ItemUnit;
 use App\Models\Treasury;
 use App\Models\Bank;
 use App\Services\StockMovementService;
 use App\Services\JournalEntryService;
 use App\Services\LicenseService;
+use App\Services\BatchStockService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Validation\ValidationException;
 use Carbon\Carbon;
 use Exception;
 
@@ -24,19 +27,22 @@ class PurchaseService
     protected $stockService;
     protected $journalService;
     protected $licenseService;
+    protected $batchService;
 
     public function __construct(
         StockMovementService $stockService,
         JournalEntryService $journalService,
-        LicenseService $licenseService
+        LicenseService $licenseService,
+        BatchStockService $batchService
     ) {
         $this->stockService = $stockService;
         $this->journalService = $journalService;
         $this->licenseService = $licenseService;
+        $this->batchService = $batchService;
     }
 
     /**
-     * معالجة وحفظ فاتورة مشتريات أو مرتجع جديدة (مسودة أو مرحلة مباشرة) مع دعم التكلفة الأجنبية وأقل هامش ربح
+     * معالجة وحفظ فاتورة مشتريات أو مرتجع جديدة (مسودة أو مرحلة مباشرة) مع دعم التكلفة الأجنبية وأقل هامش ربح والتشغيلات
      */
     public function createPurchase(array $data, int $userId): Purchase
     {
@@ -75,9 +81,13 @@ class PurchaseService
                     ->where('id', $item['item_unit_id'])
                     ->firstOrFail();
 
+                $lineBatchFields = $this->preparePurchaseItemBatchFields($item);
+
                 $purchase->items()->create([
                     'item_id'               => $item['item_id'],
                     'item_unit_id'          => $itemUnit->id,
+                    'item_batch_id'         => $lineBatchFields['item_batch_id'],
+                    'batch_number'          => $lineBatchFields['batch_number'],
                     'quantity'              => $item['quantity'],
                     'unit_cost'             => $item['unit_cost'],
                     'foreign_unit_cost'     => $item['foreign_unit_cost'] ?? null,
@@ -86,7 +96,7 @@ class PurchaseService
                         ? $item['min_margin_percentage']
                         : null,
                     'selling_price'         => $item['selling_price'] ?? null,
-                    'expiry_date'           => $item['expiry_date'] ?? null,
+                    'expiry_date'           => $lineBatchFields['expiry_date'],
                     'subtotal'              => $item['subtotal'],
                     'discount_amount'       => $item['discount_amount'] ?? 0.00,
                     'grand_total'           => $item['grand_total'],
@@ -100,6 +110,7 @@ class PurchaseService
 
             return $purchase->load([
                 'items.purchase',
+                'items.batch',
                 'items.item.stocks',
                 'items.item.units.unit',
                 'items.itemUnit.unit',
@@ -134,9 +145,11 @@ class PurchaseService
                 ? (bool) $data['update_pricing']
                 : (bool) ($purchase->update_pricing ?? false);
 
+            $affectedBatchIds = [];
+
             // في حال كانت الفاتورة مؤكدة مسبقاً، نعكس أثرها المخزني والمالي القديم قبل إعادة الترحيل
             if ($wasConfirmed) {
-                $this->stockService->clearDocumentMovements($purchase->invoice_number);
+                $affectedBatchIds = $this->stockService->clearDocumentMovements($purchase->invoice_number);
 
                 if ($purchase->journal_entry_id) {
                     $oldEntry = JournalEntry::find($purchase->journal_entry_id);
@@ -175,9 +188,13 @@ class PurchaseService
                     ->where('id', $item['item_unit_id'])
                     ->firstOrFail();
 
+                $lineBatchFields = $this->preparePurchaseItemBatchFields($item);
+
                 $purchase->items()->create([
                     'item_id'               => $item['item_id'],
                     'item_unit_id'          => $itemUnit->id,
+                    'item_batch_id'         => $lineBatchFields['item_batch_id'],
+                    'batch_number'          => $lineBatchFields['batch_number'],
                     'quantity'              => $item['quantity'],
                     'unit_cost'             => $item['unit_cost'],
                     'foreign_unit_cost'     => $item['foreign_unit_cost'] ?? null,
@@ -186,7 +203,7 @@ class PurchaseService
                         ? $item['min_margin_percentage']
                         : null,
                     'selling_price'         => $item['selling_price'] ?? null,
-                    'expiry_date'           => $item['expiry_date'] ?? null,
+                    'expiry_date'           => $lineBatchFields['expiry_date'],
                     'subtotal'              => $item['subtotal'],
                     'discount_amount'       => $item['discount_amount'] ?? 0.00,
                     'grand_total'           => $item['grand_total'],
@@ -195,11 +212,15 @@ class PurchaseService
 
             // تنفيذ الأثر المخزني والمالي وتحديث الأسعار فقط إذا أصبحت الفاتورة في حالة مؤكدة
             if ($purchase->isConfirmed()) {
-                $this->applyConfirmedEffects($purchase, $updatePricing);
+                $newlyTouchedBatchIds = $this->applyConfirmedEffects($purchase, $updatePricing);
+                $this->batchService->assertBatchesNonNegative(
+                    array_merge($affectedBatchIds, $newlyTouchedBatchIds)
+                );
             }
 
             return $purchase->load([
                 'items.purchase',
+                'items.batch',
                 'items.item.stocks',
                 'items.item.units.unit',
                 'items.itemUnit.unit',
@@ -276,6 +297,7 @@ class PurchaseService
 
             return $lockedPurchase->load([
                 'items.purchase',
+                'items.batch',
                 'items.item.stocks',
                 'items.item.units.unit',
                 'items.itemUnit.unit',
@@ -300,6 +322,9 @@ class PurchaseService
 
         DB::transaction(function () use ($purchase) {
             if ($purchase->isConfirmed()) {
+                // منع حذف الفاتورة إذا تم صرف كميات بالفعل من أي تشغيلة وردت فيها
+                $this->batchService->assertDocumentBatchesCanReverse($purchase->invoice_number);
+
                 $this->stockService->clearDocumentMovements($purchase->invoice_number);
 
                 if ($purchase->journal_entry_id) {
@@ -315,11 +340,45 @@ class PurchaseService
     }
 
     /**
-     * تطبيق الآثار المخزنية والمالية وتحديث التسعير للفاتورة المؤكدة
+     * تجهيز وتطبيع حقول التشغيلة لسطر المشتريات قبل الحفظ
+     *
+     * @return array{item_batch_id: int|null, batch_number: string|null, expiry_date: string|null}
      */
-    protected function applyConfirmedEffects(Purchase $purchase, bool $shouldUpdatePricing): void
+    protected function preparePurchaseItemBatchFields(array $item): array
+    {
+        $itemBatchId = !empty($item['item_batch_id']) ? (int) $item['item_batch_id'] : null;
+        $rawBatch = isset($item['batch_number']) ? trim((string) $item['batch_number']) : '';
+        $normalizedBatch = $rawBatch !== ''
+            ? ItemBatch::normalizeBatchNumber($rawBatch)
+            : null;
+        $expiryDate = !empty($item['expiry_date'])
+            ? Carbon::parse($item['expiry_date'])->format('Y-m-d')
+            : null;
+
+        if ($itemBatchId !== null && ($normalizedBatch === null || $expiryDate === null)) {
+            $existingBatch = ItemBatch::find($itemBatchId);
+            if ($existingBatch) {
+                $normalizedBatch = $normalizedBatch ?? $existingBatch->batch_number;
+                $expiryDate = $expiryDate ?? $existingBatch->expiry_date?->format('Y-m-d');
+            }
+        }
+
+        return [
+            'item_batch_id' => $itemBatchId,
+            'batch_number'  => $normalizedBatch,
+            'expiry_date'   => $expiryDate,
+        ];
+    }
+
+    /**
+     * تطبيق الآثار المخزنية والمالية وتحديث التسعير والتشغيلات للفاتورة المؤكدة
+     *
+     * @return array<int, int>
+     */
+    protected function applyConfirmedEffects(Purchase $purchase, bool $shouldUpdatePricing): array
     {
         $purchaseItems = $purchase->items()->with(['item', 'itemUnit.unit'])->get();
+        $touchedBatchIds = [];
 
         foreach ($purchaseItems as $purchaseItem) {
             $itemUnit = $purchaseItem->itemUnit ?? ItemUnit::with('unit')
@@ -333,30 +392,86 @@ class PurchaseService
             $unitName = $itemUnit->unit->name ?? 'حبة';
             $unitFactor = (float) $itemUnit->conversion_factor;
 
-            // 1. محرك اعتماد سعر آخر شراء وتحديث كرت الصنف والعملة والهوامش والأسعار (بشرط تفعيل خيار update_pricing)
-            if ($shouldUpdatePricing && $purchase->invoice_type === 'purchase') {
-                $itemModel = $purchaseItem->item ?? Item::find($purchaseItem->item_id);
-                if ($itemModel) {
-                    $this->syncItemCostsAndPrices(
-                        $purchase,
-                        $itemModel,
-                        $itemUnit,
-                        [
-                            'unit_cost'             => $purchaseItem->unit_cost,
-                            'foreign_unit_cost'     => $purchaseItem->foreign_unit_cost,
-                            'profit_margin'         => $purchaseItem->profit_margin,
-                            'min_margin_percentage' => $purchaseItem->min_margin_percentage,
-                            'selling_price'         => $purchaseItem->selling_price,
-                            'expiry_date'           => $purchaseItem->expiry_date
-                                ? Carbon::parse($purchaseItem->expiry_date)->format('Y-m-d')
-                                : null,
-                        ],
-                        $unitFactor
+            $itemModel = $purchaseItem->item ?? Item::find($purchaseItem->item_id);
+            $resolvedBatchId = null;
+
+            // 1. معالجة التشغيلة (Batch) إذا كان الصنف خاضعاً لتتبع التشغيلات
+            if ($itemModel && $itemModel->usesBatchTracking()) {
+                $expiryStr = $purchaseItem->expiry_date
+                    ? Carbon::parse($purchaseItem->expiry_date)->format('Y-m-d')
+                    : null;
+
+                if ($purchase->invoice_type === 'purchase') {
+                    $baseUnitCost = $unitFactor > 0
+                        ? round((float) $purchaseItem->unit_cost / $unitFactor, 4)
+                        : (float) $purchaseItem->unit_cost;
+
+                    $batch = $this->batchService->resolveBatchForInbound(
+                        $purchaseItem->item_id,
+                        (int) $purchase->store_id,
+                        null,
+                        $purchaseItem->batch_number,
+                        $expiryStr,
+                        $baseUnitCost,
+                        $purchase->supplier_id ? (int) $purchase->supplier_id : null
                     );
+
+                    $resolvedBatchId = $batch->id;
+                    $purchaseItem->update([
+                        'item_batch_id' => $batch->id,
+                        'batch_number'  => $batch->batch_number,
+                        'expiry_date'   => $batch->expiry_date?->format('Y-m-d'),
+                    ]);
+                } else {
+                    $batch = $this->batchService->resolveExistingBatch(
+                        $purchaseItem->item_id,
+                        (int) $purchase->store_id,
+                        $purchaseItem->item_batch_id,
+                        $purchaseItem->batch_number,
+                        $expiryStr
+                    );
+
+                    $requiredBaseReturn = round((float) $purchaseItem->quantity * $unitFactor, 4);
+                    if (((float) $batch->current_quantity + 0.0001) < $requiredBaseReturn) {
+                        throw ValidationException::withMessages([
+                            'items' => [
+                                "الرصيد المتوفر في التشغيلة [{$batch->batch_number}] للصنف [{$itemModel->name}] هو ({$batch->current_quantity}) بالوحدة الأساسية، ولا يكفي لإرجاع ({$requiredBaseReturn})."
+                            ],
+                        ]);
+                    }
+
+                    $resolvedBatchId = $batch->id;
+                    $purchaseItem->update([
+                        'item_batch_id' => $batch->id,
+                        'batch_number'  => $batch->batch_number,
+                        'expiry_date'   => $batch->expiry_date?->format('Y-m-d'),
+                    ]);
                 }
+
+                $touchedBatchIds[] = $resolvedBatchId;
             }
 
-            // 2. تسجيل الحركة المخزنية وتحديث الـ Cache بمعرف المصفوفة
+            // 2. محرك اعتماد سعر آخر شراء وتحديث كرت الصنف والعملة والهوامش والأسعار (بشرط تفعيل خيار update_pricing)
+            if ($shouldUpdatePricing && $purchase->invoice_type === 'purchase' && $itemModel) {
+                $this->syncItemCostsAndPrices(
+                    $purchase,
+                    $itemModel,
+                    $itemUnit,
+                    [
+                        'unit_cost'             => $purchaseItem->unit_cost,
+                        'foreign_unit_cost'     => $purchaseItem->foreign_unit_cost,
+                        'profit_margin'         => $purchaseItem->profit_margin,
+                        'min_margin_percentage' => $purchaseItem->min_margin_percentage,
+                        'selling_price'         => $purchaseItem->selling_price,
+                        'expiry_date'           => $purchaseItem->expiry_date
+                            ? Carbon::parse($purchaseItem->expiry_date)->format('Y-m-d')
+                            : null,
+                    ],
+                    $unitFactor
+                );
+            }
+
+            // 3. تسجيل الحركة المخزنية وتحديث الـ Cache والتشغيلة بمعرف المصفوفة
             $this->stockService->recordMovement(
                 $purchaseItem->item_id,
                 $purchase->store_id,
@@ -367,13 +482,17 @@ class PurchaseService
                 $qty,
                 $unitFactor,
                 (float) $purchaseItem->unit_cost,
-                $purchase->notes
+                $purchase->notes,
+                null,
+                $resolvedBatchId
             );
         }
 
         // توليد القيد المالي وربط الـ ID الناتج بالفاتورة
         $journalEntry = $this->generateJournalEntry($purchase);
         $purchase->update(['journal_entry_id' => $journalEntry->id]);
+
+        return array_values(array_unique($touchedBatchIds));
     }
 
     /**
@@ -400,7 +519,8 @@ class PurchaseService
             $itemUpdateData['min_margin_percentage'] = (float) $itemData['min_margin_percentage'];
         }
 
-        if (isset($itemData['expiry_date']) && !empty($itemData['expiry_date'])) {
+        // عند تفعيل الباتش يتولى StockMovementService تحديث expiry_date بأقرب صلاحية نشطة تلقائياً
+        if (!$itemModel->usesBatchTracking() && isset($itemData['expiry_date']) && !empty($itemData['expiry_date'])) {
             $itemUpdateData['expiry_date'] = $itemData['expiry_date'];
         }
 

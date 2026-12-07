@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Purchase;
+use App\Models\Setting;
 use App\Services\PurchaseService;
 use App\Http\Requests\Purchase\StorePurchaseRequest;
 use App\Http\Requests\Purchase\UpdatePurchaseRequest;
@@ -11,6 +12,7 @@ use App\Http\Resources\Api\PurchaseResource;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Validation\ValidationException;
 use Exception;
 
 class PurchaseController extends Controller
@@ -28,7 +30,7 @@ class PurchaseController extends Controller
      */
     public function index(Request $request): AnonymousResourceCollection
     {
-        $query = Purchase::with([
+        $relations = [
             'store',
             'treasury',
             'bank',
@@ -40,7 +42,13 @@ class PurchaseController extends Controller
             'items.item.stocks',
             'items.item.units.unit',
             'items.itemUnit.unit',
-        ]);
+        ];
+
+        if (Setting::get('inventory_enable_batches', false)) {
+            $relations[] = 'items.batch';
+        }
+
+        $query = Purchase::with($relations);
 
         if ($request->filled('search')) {
             $search = trim((string) $request->input('search'));
@@ -103,6 +111,14 @@ class PurchaseController extends Controller
                 'message' => $message,
                 'data'    => new PurchaseResource($purchase),
             ], 201);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
@@ -116,7 +132,7 @@ class PurchaseController extends Controller
      */
     public function show(Purchase $purchase): JsonResponse
     {
-        $purchase->load([
+        $relations = [
             'items.purchase',
             'items.item.stocks',
             'items.item.units.unit',
@@ -130,7 +146,13 @@ class PurchaseController extends Controller
             'journalEntry',
             'user',
             'confirmer',
-        ]);
+        ];
+
+        if (Setting::get('inventory_enable_batches', false)) {
+            $relations[] = 'items.batch';
+        }
+
+        $purchase->load($relations);
 
         return response()->json([
             'success' => true,
@@ -161,6 +183,14 @@ class PurchaseController extends Controller
                 'message' => $message,
                 'data'    => new PurchaseResource($updatedPurchase),
             ]);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
@@ -198,6 +228,14 @@ class PurchaseController extends Controller
                 'message' => 'تم اعتماد وترحيل فاتورة المشتريات وتحديث المخازن والقيود بنجاح.',
                 'data'    => new PurchaseResource($confirmedPurchase),
             ]);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
@@ -224,6 +262,14 @@ class PurchaseController extends Controller
                 'success' => true,
                 'message' => $message,
             ]);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,

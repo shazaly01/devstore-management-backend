@@ -59,8 +59,9 @@ class PermissionSeeder extends Seeder
             // إدارة وحدات القياس
             'unit.view', 'unit.create', 'unit.update', 'unit.delete',
 
-            // إدارة دليل الأصناف والخدمات
+            // إدارة دليل الأصناف والخدمات والتشغيلات
             'item.view', 'item.create', 'item.update', 'item.delete',
+            'batch.view',
 
             // موديول فواتير المشتريات ومردوداتها (مع فصل صلاحية المسودة والاعتماد)
             'purchase.view', 'purchase.create', 'purchase.draft', 'purchase.confirm', 'purchase.update', 'purchase.delete',

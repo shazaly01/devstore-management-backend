@@ -2,7 +2,12 @@
 
 namespace App\Http\Requests\OpeningStock;
 
+use App\Models\Item;
+use App\Models\ItemBatch;
+use App\Models\Setting;
+use Carbon\Carbon;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Validator;
 
 class OpeningStockRequest extends FormRequest
 {
@@ -19,21 +24,114 @@ class OpeningStockRequest extends FormRequest
      */
     public function rules(): array
     {
+        $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
+
+        $itemUnitRules = ['required', 'integer', 'exists:item_units,id'];
+        if (!$batchesEnabled) {
+            $itemUnitRules[] = 'distinct';
+        }
+
         return [
-            'store_id'             => ['required', 'integer', 'exists:stores,id'],
-            'opening_date'         => ['required', 'date', 'date_format:Y-m-d H:i:s'],
-            'notes'                => ['nullable', 'string', 'max:1000'],
+            'store_id'              => ['required', 'integer', 'exists:stores,id'],
+            'opening_date'          => ['required', 'date', 'date_format:Y-m-d H:i:s'],
+            'notes'                 => ['nullable', 'string', 'max:1000'],
 
             // التحقق من شبكة الأصناف الممررة بناءً على البنية العالمية الجديدة
-            'items'                => ['required', 'array', 'min:1'],
-            'items.*.item_id'      => ['required', 'integer', 'exists:items,id'],
+            'items'                 => ['required', 'array', 'min:1'],
+            'items.*.item_id'       => ['required', 'integer', 'exists:items,id'],
+            'items.*.item_unit_id'  => $itemUnitRules,
+            'items.*.item_batch_id' => ['nullable', 'integer', 'exists:item_batches,id'],
+            'items.*.batch_number'  => ['nullable', 'string', 'max:100'],
+            'items.*.expiry_date'   => ['nullable', 'date'],
 
-            // التعديل المعماري: التحقق من وجود معرف سطر الوحدة في مصفوفة الأصناف ومنع تكرار نفس الوحدة لنفس الصنف
-            'items.*.item_unit_id' => ['required', 'integer', 'exists:item_units,id', 'distinct'],
-
-            'items.*.quantity'     => ['required', 'numeric', 'gt:0'],
-            'items.*.unit_cost'    => ['required', 'numeric', 'gte:0'],
+            'items.*.quantity'      => ['required', 'numeric', 'gt:0'],
+            'items.*.unit_cost'     => ['required', 'numeric', 'gte:0'],
         ];
+    }
+
+    /**
+     * التحقق المنطقي التكميلي للتشغيلات وتواريخ الصلاحية عند تفعيل نظام الباتش
+     */
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator) {
+            if (!Setting::get('inventory_enable_batches', false)) {
+                return;
+            }
+
+            $items = $this->input('items', []);
+            if (!is_array($items) || empty($items)) {
+                return;
+            }
+
+            $itemIds = collect($items)->pluck('item_id')->filter()->unique()->all();
+            $itemsMap = Item::whereIn('id', $itemIds)->get()->keyBy('id');
+
+            $seenNonBatchUnits = [];
+            $seenBatchSignatures = [];
+
+            foreach ($items as $index => $row) {
+                $itemId = (int) ($row['item_id'] ?? 0);
+                $itemUnitId = (int) ($row['item_unit_id'] ?? 0);
+                /** @var Item|null $itemModel */
+                $itemModel = $itemsMap->get($itemId);
+
+                if (!$itemModel) {
+                    continue;
+                }
+
+                // الأصناف غير الخاضعة للباتش تحتفظ بقيد منع تكرار الوحدة في نفس المستند
+                if (!$itemModel->usesBatchTracking()) {
+                    if ($itemUnitId > 0) {
+                        if (isset($seenNonBatchUnits[$itemUnitId])) {
+                            $validator->errors()->add(
+                                "items.{$index}.item_unit_id",
+                                'تم تكرار وحدة الصنف في أكثر من سطر، يرجى تجميع الكميات لنفس الوحدة في سطر واحد.'
+                            );
+                        }
+                        $seenNonBatchUnits[$itemUnitId] = true;
+                    }
+                    continue;
+                }
+
+                $rawBatchNumber = trim((string) ($row['batch_number'] ?? ''));
+                $normalizedBatch = $rawBatchNumber !== ''
+                    ? ItemBatch::normalizeBatchNumber($rawBatchNumber)
+                    : '';
+                $rawExpiry = $row['expiry_date'] ?? null;
+
+                if ($normalizedBatch === '') {
+                    $validator->errors()->add(
+                        "items.{$index}.batch_number",
+                        "رقم التشغيلة (Batch Number) إلزامي للرصيد الافتتاحي للصنف [{$itemModel->name}]."
+                    );
+                }
+
+                if (empty($rawExpiry)) {
+                    $validator->errors()->add(
+                        "items.{$index}.expiry_date",
+                        "تاريخ الصلاحية إلزامي للرصيد الافتتاحي للصنف [{$itemModel->name}]."
+                    );
+                }
+
+                if ($normalizedBatch !== '' && !empty($rawExpiry) && $itemId > 0) {
+                    try {
+                        $expiryStr = Carbon::parse($rawExpiry)->toDateString();
+                        $signature = "{$itemId}|{$normalizedBatch}|{$expiryStr}";
+
+                        if (isset($seenBatchSignatures[$signature])) {
+                            $validator->errors()->add(
+                                "items.{$index}.batch_number",
+                                "تم تكرار التشغيلة [{$normalizedBatch}] لنفس الصنف وتاريخ الصلاحية في أكثر من سطر؛ يرجى دمج الكمية في سطر واحد."
+                            );
+                        }
+                        $seenBatchSignatures[$signature] = true;
+                    } catch (\Throwable $e) {
+                        // تتولى قاعدة date الأساسية تنسيق خطأ التاريخ غير الصالح
+                    }
+                }
+            }
+        });
     }
 
     /**
@@ -51,6 +149,8 @@ class OpeningStockRequest extends FormRequest
             'items.*.item_unit_id.required' => 'يجب تحديد وحدة القياس الخاصة بالصنف في السطر.',
             'items.*.item_unit_id.exists'   => 'وحدة القياس الممررة غير معرفة في مصفوفة الصنف الحالي.',
             'items.*.item_unit_id.distinct' => 'تم تكرار وحدة الصنف في أكثر من سطر، يرجى تجميع الكميات لنفس الوحدة في سطر واحد.',
+            'items.*.item_batch_id.exists'  => 'التشغيلة (Batch) المحددة غير موجودة في النظام.',
+            'items.*.expiry_date.date'      => 'صيغة تاريخ الصلاحية غير صحيحة.',
             'items.*.quantity.required'     => 'الكمية الجردية مطلوبة لكل سطر صنف.',
             'items.*.quantity.gt'           => 'يجب أن تكون الكمية الافتتاحية أكبر من الصفر الصريح.',
             'items.*.unit_cost.required'    => 'تكلفة الوحدة مطلوبة لاحتساب التقييم المخزني والقيد المالي.',

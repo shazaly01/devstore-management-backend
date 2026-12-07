@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api;
 
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -30,29 +31,38 @@ class StockAdjustmentResource extends JsonResource
             // تفاصيل أسطر الأصناف المتأثرة بالجرد والفروقات الكمية والمالية
             'items'               => $this->items->map(function ($line) {
                 return [
-                    'id'                  => $line->id,
-                    'item_id'             => $line->item_id,
-                    'item_name'           => $line->item->name ?? null,
-                    'item_code'           => $line->item->code ?? null,
+                    'id'                     => $line->id,
+                    'item_id'                => $line->item_id,
+                    'item_name'              => $line->item->name ?? null,
+                    'item_code'              => $line->item->code ?? null,
+                    'uses_batch_tracking'    => $line->item ? $line->item->usesBatchTracking() : false,
 
                     // التعديل المعماري: تمرير معرف مصفوفة وحدات الصنف الجديد
-                    'item_unit_id'        => $line->item_unit_id,
-                    'unit_name'           => $line->itemUnit?->unit?->name ?? null, // جلب اسم وحدة الجرد بالعبور الآمن
+                    'item_unit_id'           => $line->item_unit_id,
+                    'unit_name'              => $line->itemUnit?->unit?->name ?? null, // جلب اسم وحدة الجرد بالعبور الآمن
+
+                    // بيانات التشغيلة المستهدفة بالجرد أو الإتلاف
+                    'item_batch_id'          => $line->item_batch_id,
+                    'batch_number'           => $line->batch_number,
+                    'expiry_date'            => $line->expiry_date ? Carbon::parse($line->expiry_date)->format('Y-m-d') : null,
+                    'batch_current_quantity' => $line->relationLoaded('batch') && $line->batch
+                        ? (float) $line->batch->current_quantity
+                        : null,
 
                     // الكميات المحتسبة والكسور
-                    'book_quantity'       => (float) $line->book_quantity,
-                    'physical_quantity'   => (float) $line->physical_quantity,
-                    'quantity_difference' => (float) $line->quantity_difference, // (فعلية - دفترية)
-                    'direction'           => $line->quantity_difference >= 0 ? 'surplus' : 'shortage',
-                    'direction_lbl'       => $line->quantity_difference >= 0 ? 'فائض جردي' : 'عجز جردي',
+                    'book_quantity'          => (float) $line->book_quantity,
+                    'physical_quantity'      => (float) $line->physical_quantity,
+                    'quantity_difference'    => (float) $line->quantity_difference, // (فعلية - دفترية)
+                    'direction'              => $line->quantity_difference >= 0 ? 'surplus' : 'shortage',
+                    'direction_lbl'          => $line->quantity_difference >= 0 ? 'فائض جردي' : 'عجز جردي',
 
                     // التقييم المالي اللحظي للسطر
-                    'unit_cost'           => (float) $line->unit_cost,
-                    'total_line_cost'     => (float) abs($line->quantity_difference * $line->unit_cost),
-                'current_stock'       => (float) ($line->item->stocks->where('store_id', $this->store_id)->first()?->current_quantity ?? 0),
+                    'unit_cost'              => (float) $line->unit_cost,
+                    'total_line_cost'        => (float) abs($line->quantity_difference * $line->unit_cost),
+                    'current_stock'          => (float) ($line->item->stocks->where('store_id', $this->store_id)->first()?->current_quantity ?? 0),
 
-                    // 🛠️ [الحقن المعماري المضاف]: تمرير مصفوفة الوحدات البديلة الكاملة ومعاملات التحويل لمنع تجمد الحسابات بالواجهة
-                    'available_units'     => $line->item->units->map(function ($itemUnit) {
+                    // [الحقن المعماري المضاف]: تمرير مصفوفة الوحدات البديلة الكاملة ومعاملات التحويل لمنع تجمد الحسابات بالواجهة
+                    'available_units'        => $line->item->units->map(function ($itemUnit) {
                         return [
                             'id'                => $itemUnit->id,
                             'unit_id'           => $itemUnit->unit_id,
@@ -62,7 +72,7 @@ class StockAdjustmentResource extends JsonResource
                             'price'             => (float) $itemUnit->price,
                         ];
                     }),
-                    ];
+                ];
             })->toArray(),
         ];
     }

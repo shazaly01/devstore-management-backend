@@ -14,6 +14,9 @@ class OpeningStockItem extends Model
         'opening_stock_id',
         'item_id',
         'item_unit_id', // تعديل معماري: الارتباط بمصفوفة وحدات الصنف بدلاً من الوحدة المجردة
+        'item_batch_id',
+        'batch_number',
+        'expiry_date',
         'quantity',
         'unit_cost',
         'subtotal',
@@ -23,6 +26,8 @@ class OpeningStockItem extends Model
         'opening_stock_id' => 'integer',
         'item_id'          => 'integer',
         'item_unit_id'     => 'integer',
+        'item_batch_id'    => 'integer',
+        'expiry_date'      => 'date',
         'quantity'         => 'float',
         'unit_cost'        => 'float',
         'subtotal'         => 'float',
@@ -50,5 +55,13 @@ class OpeningStockItem extends Model
     public function itemUnit(): BelongsTo
     {
         return $this->belongsTo(ItemUnit::class, 'item_unit_id')->withDefault();
+    }
+
+    /**
+     * الارتباط الاختياري بالتشغيلة (Batch) المنشأة أو المحدثة في الرصيد الافتتاحي
+     */
+    public function batch(): BelongsTo
+    {
+        return $this->belongsTo(ItemBatch::class, 'item_batch_id');
     }
 }

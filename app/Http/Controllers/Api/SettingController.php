@@ -5,11 +5,14 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Setting\UpdateSettingsRequest;
 use App\Http\Resources\Api\SettingResource;
+use App\Models\ItemBatch;
+use App\Models\ItemStock;
 use App\Models\Setting;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\ValidationException;
 
 class SettingController extends Controller
 {
@@ -32,6 +35,21 @@ class SettingController extends Controller
         return response()->json([
             'data' => SettingResource::collection($settings),
             'grouped' => SettingResource::collection($settings)->groupBy('group'),
+        ]);
+    }
+
+    /**
+     * جلب إعدادات التشغيل العامة غير الحساسة اللازمة للشاشات التشغيلية (المشتريات، المبيعات، الجرد)
+     * متاحة لجميع المستخدمين المسجلين عبر auth:sanctum دون اشتراط صلاحية setting.view.
+     */
+    public function runtime(): JsonResponse
+    {
+        return response()->json([
+            'data' => [
+                'inventory_enable_batches'      => (bool) Setting::get('inventory_enable_batches', false),
+                'inventory_expiry_warning_days' => (int) Setting::get('inventory_expiry_warning_days', 90),
+                'inventory_block_expired_sale'  => (bool) Setting::get('inventory_block_expired_sale', true),
+            ],
         ]);
     }
 
@@ -59,6 +77,13 @@ class SettingController extends Controller
         $settingsInput = $request->input('settings');
 
         DB::transaction(function () use ($settingsInput) {
+            $incomingBatchesToggle = $this->extractSettingValue($settingsInput, 'inventory_enable_batches');
+            if ($incomingBatchesToggle['found']) {
+                $this->assertBatchSystemToggleAllowed(
+                    filter_var($incomingBatchesToggle['value'], FILTER_VALIDATE_BOOLEAN)
+                );
+            }
+
             if (array_is_list($settingsInput)) {
                 foreach ($settingsInput as $item) {
                     if (isset($item['key'])) {
@@ -79,5 +104,89 @@ class SettingController extends Controller
             'data' => SettingResource::collection($allSettings),
             'grouped' => SettingResource::collection($allSettings)->groupBy('group'),
         ]);
+    }
+
+    /**
+     * استخراج قيمة مفتاح إعداد محدد من مصفوفة المدخلات بصيغتيها (القائمة أو الترابطية)
+     *
+     * @return array{found: bool, value: mixed}
+     */
+    protected function extractSettingValue(array $settingsInput, string $targetKey): array
+    {
+        if (array_is_list($settingsInput)) {
+            foreach ($settingsInput as $item) {
+                if (is_array($item) && ($item['key'] ?? null) === $targetKey) {
+                    return [
+                        'found' => true,
+                        'value' => $item['value'] ?? null,
+                    ];
+                }
+            }
+
+            return ['found' => false, 'value' => null];
+        }
+
+        if (array_key_exists($targetKey, $settingsInput)) {
+            return [
+                'found' => true,
+                'value' => $settingsInput[$targetKey],
+            ];
+        }
+
+        return ['found' => false, 'value' => null];
+    }
+
+    /**
+     * حماية المفتاح العام لنظام التشغيلات من التفعيل أو التعطيل العشوائي أثناء وجود أرصدة قائمة
+     */
+    protected function assertBatchSystemToggleAllowed(bool $newEnabledState): void
+    {
+        $currentState = (bool) Setting::get('inventory_enable_batches', false);
+
+        if ($newEnabledState === $currentState) {
+            return;
+        }
+
+        if ($newEnabledState) {
+            $hasUnbatchedStock = ItemStock::query()
+                ->whereRaw('ABS(item_stocks.current_quantity) > 0.0001')
+                ->whereHas('item', function ($q) {
+                    $q->where('item_type', '!=', 'service')
+                        ->where(function ($compQ) {
+                            $compQ->where('is_composite', false)
+                                ->orWhereNull('is_composite');
+                        })
+                        ->where(function ($trackQ) {
+                            $trackQ->where('track_batches', true)
+                                ->orWhereNull('track_batches');
+                        });
+                })
+                ->whereRaw(
+                    'ABS(item_stocks.current_quantity - COALESCE((SELECT SUM(ib.current_quantity) FROM item_batches ib WHERE ib.item_id = item_stocks.item_id AND ib.store_id = item_stocks.store_id AND ib.deleted_at IS NULL), 0)) > 0.0001'
+                )
+                ->exists();
+
+            if ($hasUnbatchedStock) {
+                throw ValidationException::withMessages([
+                    'inventory_enable_batches' => [
+                        'لا يمكن تفعيل نظام التشغيلات (Batches) لوجود أرصدة مخزنية قائمة لأصناف غير مرتبطة بتشغيلات؛ يرجى تصفير الأرصدة أو البدء بمخازن فارغة أولاً.'
+                    ],
+                ]);
+            }
+
+            return;
+        }
+
+        $hasActiveBatchBalance = ItemBatch::query()
+            ->whereRaw('ABS(current_quantity) > 0.0001')
+            ->exists();
+
+        if ($hasActiveBatchBalance) {
+            throw ValidationException::withMessages([
+                'inventory_enable_batches' => [
+                    'لا يمكن تعطيل نظام التشغيلات (Batches) لوجود أرصدة تشغيلات قائمة في المستودعات؛ يرجى تصفيرها أولاً لحماية تطابق المخزون.'
+                ],
+            ]);
+        }
     }
 }

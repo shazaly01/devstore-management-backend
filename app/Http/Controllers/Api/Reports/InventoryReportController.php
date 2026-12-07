@@ -6,8 +6,10 @@ use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use App\Models\Item;
+use App\Models\ItemBatch;
 use App\Models\ItemStock;
 use App\Models\ItemMovement;
+use App\Models\Setting;
 use App\Models\StockAdjustment;
 use Carbon\Carbon;
 
@@ -15,12 +17,31 @@ class InventoryReportController extends Controller
 {
     /**
      * 1. تقرير الأرصدة اللحظية للمستودعات (Current Stock Evaluation)
-     * عرض جرد الكميات الحالية المتوفرة مع تفكيك حركي وديناميكي كامل لمصفوفة الوحدات والأسعار وهوامش الربح
+     * عرض جرد الكميات الحالية المتوفرة مع تفكيك حركي وديناميكي كامل لمصفوفة الوحدات والأسعار وهوامش الربح والتشغيلات
      */
     public function currentStock(Request $request): JsonResponse
     {
+        $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
+        $blockExpired = (bool) Setting::get('inventory_block_expired_sale', true);
+        $warningDays = (int) Setting::get('inventory_expiry_warning_days', 90);
+        $today = Carbon::today()->toDateString();
+
+        $relations = ['item.baseUnit', 'item.units.unit', 'store'];
+
+        if ($batchesEnabled) {
+            $relations['item.batches'] = function ($q) use ($request) {
+                $q->where('current_quantity', '>', 0.0001)
+                  ->orderBy('expiry_date', 'asc')
+                  ->orderBy('id', 'asc');
+
+                if ($request->filled('store_id')) {
+                    $q->where('store_id', (int) $request->store_id);
+                }
+            };
+        }
+
         $query = ItemStock::whereHas('item')
-            ->with(['item.baseUnit', 'item.units.unit', 'store']);
+            ->with($relations);
 
         // فلترة مخصصة حسب المستودع
         if ($request->filled('store_id')) {
@@ -47,7 +68,7 @@ class InventoryReportController extends Controller
 
         $stocks = $query->get();
 
-        $reportData = $stocks->map(function ($stock) {
+        $reportData = $stocks->map(function ($stock) use ($batchesEnabled, $blockExpired, $warningDays, $today) {
             $item = $stock->item;
             if (!$item) {
                 return null;
@@ -74,12 +95,72 @@ class InventoryReportController extends Controller
             $u2Factor = $unit2Config ? (float) ($unit2Config->conversion_factor > 0 ? $unit2Config->conversion_factor : 1.00) : 1.00;
             $u3Factor = $unit3Config ? (float) ($unit3Config->conversion_factor > 0 ? $unit3Config->conversion_factor : 1.00) : 1.00;
 
+            $usesBatchTracking = $batchesEnabled && $item->usesBatchTracking();
+            $activeBatchesCount = 0;
+            $nearestExpiryDate = null;
+            $expiredQuantityBase = 0.00;
+            $sellableQuantityBase = $baseQty;
+            $batchesList = [];
+
+            if ($usesBatchTracking && $item->relationLoaded('batches')) {
+                $storeBatches = $item->batches
+                    ->where('store_id', (int) $stock->store_id)
+                    ->values();
+
+                // قصر عداد التشغيلات النشطة وأقرب تاريخ صلاحية على التشغيلات المفعّلة فقط
+                $activeBatches = $storeBatches
+                    ->filter(fn ($b) => (bool) $b->is_active)
+                    ->values();
+
+                $activeBatchesCount = $activeBatches->count();
+                $firstActiveBatch = $activeBatches->first();
+                $nearestExpiryDate = $firstActiveBatch && $firstActiveBatch->expiry_date
+                    ? Carbon::parse($firstActiveBatch->expiry_date)->format('Y-m-d')
+                    : null;
+
+                $expiredQuantityBase = round((float) $storeBatches
+                    ->filter(fn ($b) => $b->isExpired($today))
+                    ->sum('current_quantity'), 4);
+
+                $sellableQuantityBase = round((float) $storeBatches
+                    ->filter(function ($b) use ($blockExpired, $today) {
+                        if (!$b->is_active || (float) $b->current_quantity <= 0.0001) {
+                            return false;
+                        }
+                        return !$blockExpired || !$b->isExpired($today);
+                    })
+                    ->sum('current_quantity'), 4);
+
+                $batchesList = $storeBatches->map(function ($b) use ($warningDays, $today) {
+                    $qty = (float) $b->current_quantity;
+                    return [
+                        'id'                => $b->id,
+                        'batch_number'      => $b->batch_number,
+                        'expiry_date'       => $b->expiry_date ? Carbon::parse($b->expiry_date)->format('Y-m-d') : null,
+                        'days_until_expiry' => $b->daysUntilExpiry($today),
+                        'is_expired'        => $b->isExpired($today),
+                        'expiry_status'     => $b->getExpiryStatus($warningDays, $today),
+                        'current_quantity'  => $qty,
+                        'unit_cost'         => (float) $b->unit_cost,
+                        'total_cost_value'  => round($qty * (float) $b->unit_cost, 2),
+                        'is_active'         => (bool) $b->is_active,
+                    ];
+                })->values()->all();
+            }
+
             return [
                 'stock_id'                => $stock->id,
+                'store_id'                => (int) $stock->store_id,
                 'store_name'              => $stock->store->name ?? null,
                 'item_id'                 => $item->id,
                 'item_name'               => $item->name,
+                'uses_batch_tracking'     => $usesBatchTracking,
                 'current_quantity_base'   => $baseQty,
+                'sellable_quantity_base'  => $sellableQuantityBase,
+                'expired_quantity_base'   => $expiredQuantityBase,
+                'active_batches_count'    => $activeBatchesCount,
+                'nearest_expiry_date'     => $nearestExpiryDate,
+                'batches'                 => $batchesList,
                 'unit1_name'              => $item->baseUnit->name ?? null,
 
                 'has_unit2'               => !is_null($unit2Config),
@@ -129,21 +210,34 @@ class InventoryReportController extends Controller
 
     /**
      * 2. كارت حركة الصنف التفصيلي (Stock Card / Item Ledger)
+     * يدعم تتبع الحركات العامة للصنف أو التصفية حسب تشغيلة محددة (Batch)
      */
     public function stockCard(Request $request): JsonResponse
     {
         $request->validate([
-            'item_id' => ['required', 'exists:items,id'],
+            'item_id'       => ['required', 'exists:items,id'],
+            'item_batch_id' => ['nullable', 'integer', 'exists:item_batches,id'],
+            'batch_number'  => ['nullable', 'string', 'max:100'],
         ]);
 
-        $itemId = $request->item_id;
-        $storeId = $request->store_id;
+        $itemId = (int) $request->item_id;
+        $storeId = $request->store_id ? (int) $request->store_id : null;
+        $itemBatchId = $request->filled('item_batch_id') ? (int) $request->item_batch_id : null;
+        $batchNumber = $request->filled('batch_number')
+            ? ItemBatch::normalizeBatchNumber((string) $request->batch_number)
+            : null;
+
         $fromDate = $request->from_date ? Carbon::parse($request->from_date)->startOfDay() : null;
         $toDate = $request->to_date ? Carbon::parse($request->to_date)->endOfDay() : null;
 
         $openingQuery = ItemMovement::where('item_id', $itemId);
         if ($storeId) {
             $openingQuery->where('store_id', $storeId);
+        }
+        if ($itemBatchId !== null) {
+            $openingQuery->where('item_batch_id', $itemBatchId);
+        } elseif ($batchNumber !== null) {
+            $openingQuery->where('batch_number', $batchNumber);
         }
 
         if ($fromDate) {
@@ -156,6 +250,11 @@ class InventoryReportController extends Controller
         $movementsQuery = ItemMovement::with(['store', 'itemUnit.unit'])->where('item_id', $itemId);
         if ($storeId) {
             $movementsQuery->where('store_id', $storeId);
+        }
+        if ($itemBatchId !== null) {
+            $movementsQuery->where('item_batch_id', $itemBatchId);
+        } elseif ($batchNumber !== null) {
+            $movementsQuery->where('batch_number', $batchNumber);
         }
         if ($fromDate) {
             $movementsQuery->where('created_at', '>=', $fromDate);
@@ -182,6 +281,9 @@ class InventoryReportController extends Controller
                 'document_no'     => $move->document_no,
                 'store_name'      => $move->store->name ?? null,
                 'unit_name_used'  => $move->unit_name_used,
+                'item_batch_id'   => $move->item_batch_id,
+                'batch_number'    => $move->batch_number,
+                'expiry_date'     => $move->expiry_date ? Carbon::parse($move->expiry_date)->format('Y-m-d') : null,
                 'quantity'        => (float) $move->quantity,
                 'base_quantity'   => $baseQty,
                 'cost_price'      => (float) $move->cost_price,
@@ -192,13 +294,29 @@ class InventoryReportController extends Controller
             ];
         }
 
+        $itemModel = Item::find($itemId);
+        $filteredBatchInfo = null;
+        if ($itemBatchId !== null) {
+            $batchRecord = ItemBatch::where('item_id', $itemId)->find($itemBatchId);
+            if ($batchRecord) {
+                $filteredBatchInfo = [
+                    'id'               => $batchRecord->id,
+                    'batch_number'     => $batchRecord->batch_number,
+                    'expiry_date'      => $batchRecord->expiry_date?->format('Y-m-d'),
+                    'current_quantity' => (float) $batchRecord->current_quantity,
+                ];
+            }
+        }
+
         return response()->json([
             'success' => true,
             'meta'    => [
-                'item_id'         => (int) $itemId,
-                'item_name'       => Item::find($itemId)->name ?? '',
-                'opening_balance' => $openingBalance,
-                'closing_balance' => $runningBalance,
+                'item_id'             => $itemId,
+                'item_name'           => $itemModel->name ?? '',
+                'uses_batch_tracking' => $itemModel ? $itemModel->usesBatchTracking() : false,
+                'filtered_batch'      => $filteredBatchInfo,
+                'opening_balance'     => $openingBalance,
+                'closing_balance'     => $runningBalance,
             ],
             'data'    => $reportLines
         ]);

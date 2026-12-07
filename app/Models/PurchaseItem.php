@@ -14,6 +14,8 @@ class PurchaseItem extends Model
         'purchase_id',
         'item_id',
         'item_unit_id',
+        'item_batch_id',
+        'batch_number',
         'quantity',
         'unit_cost',
         'foreign_unit_cost',
@@ -30,6 +32,7 @@ class PurchaseItem extends Model
         'purchase_id'           => 'integer',
         'item_id'               => 'integer',
         'item_unit_id'          => 'integer',
+        'item_batch_id'         => 'integer',
         'quantity'              => 'float',
         'unit_cost'             => 'float',
         'foreign_unit_cost'     => 'float',
@@ -64,5 +67,13 @@ class PurchaseItem extends Model
     public function itemUnit(): BelongsTo
     {
         return $this->belongsTo(ItemUnit::class, 'item_unit_id');
+    }
+
+    /**
+     * ارتباط السطر بالتشغيلة (Batch) المنشأة أو المحددة عند اعتماد المشتريات
+     */
+    public function batch(): BelongsTo
+    {
+        return $this->belongsTo(ItemBatch::class, 'item_batch_id');
     }
 }

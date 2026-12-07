@@ -20,6 +20,7 @@ use App\Http\Controllers\Api\CategoryController;
 use App\Http\Controllers\Api\UnitController;
 use App\Http\Controllers\Api\StoreController;
 use App\Http\Controllers\Api\ItemController;
+use App\Http\Controllers\Api\ItemBatchController;
 use App\Http\Controllers\Api\PriceListController;
 use App\Http\Controllers\Api\PurchaseController;
 use App\Http\Controllers\Api\SaleController;
@@ -87,6 +88,7 @@ Route::middleware('auth:sanctum')->group(function () {
     // إعدادات النظام العامة
     Route::prefix('settings')->name('settings.')->group(function () {
         Route::get('/', [SettingController::class, 'index'])->name('index');
+        Route::get('/runtime', [SettingController::class, 'runtime'])->name('runtime');
         Route::put('/', [SettingController::class, 'update'])->name('update');
         Route::get('/{key}', [SettingController::class, 'show'])->name('show');
     });
@@ -151,6 +153,14 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('items/refresh-stock', [ItemController::class, 'refreshStock'])->name('items.refresh_stock');
     Route::put('items/{id}/reorder-level', [ItemController::class, 'updateReorderLevel']);
     Route::apiResource('items', ItemController::class);
+
+    // إدارة تشغيلات الأصناف وتواريخ الصلاحية (Batch & FEFO)
+    Route::prefix('batches')->name('batches.')->group(function () {
+        Route::get('/', [ItemBatchController::class, 'index'])->name('index');
+        Route::get('/expiry-alerts', [ItemBatchController::class, 'expiryAlerts'])->name('expiry_alerts');
+        Route::get('/item/{item}', [ItemBatchController::class, 'byItem'])->name('by_item');
+        Route::patch('/{item_batch}/toggle-active', [ItemBatchController::class, 'toggleActive'])->name('toggle_active');
+    });
 
     // -------------------------------------------------------------
     // --- موديول تفكيك وتجزئة الأصناف المخزنية (Disassembly Module) ---

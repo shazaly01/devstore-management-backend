@@ -3,11 +3,16 @@
 namespace App\Services;
 
 use App\Models\Item;
+use App\Models\ItemBatch;
+use App\Models\ItemStock;
 use App\Models\ItemUnit;
 use App\Models\ItemBarcode;
 use App\Models\ItemUnitPrice;
 use App\Models\ItemComponent;
+use App\Models\Setting;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class ItemService
 {
@@ -17,7 +22,7 @@ class ItemService
     public function create(array $data): Item
     {
         return DB::transaction(function () use ($data) {
-            // 1. تسجيل البيانات الأساسية الثابتة للصنف بما فيها سياسات التسعير وعلم التجميع وتاريخ الصلاحية
+            // 1. تسجيل البيانات الأساسية الثابتة للصنف بما فيها سياسات التسعير وعلم التجميع وتتبع التشغيلات وتاريخ الصلاحية
             $item = Item::create([
                 'name'                  => $data['name'],
                 'item_type'             => $data['item_type'],
@@ -31,6 +36,7 @@ class ItemService
                 'base_unit_id'          => $data['base_unit_id'],
                 'is_active'             => $data['is_active'] ?? true,
                 'is_composite'          => $data['is_composite'] ?? false,
+                'track_batches'         => $data['track_batches'] ?? true,
                 'expiry_date'           => $data['expiry_date'] ?? null,
             ]);
 
@@ -93,8 +99,39 @@ class ItemService
         return DB::transaction(function () use ($id, $data) {
             $item = Item::findOrFail($id);
 
+            $trackBatches = array_key_exists('track_batches', $data)
+                ? (bool) $data['track_batches']
+                : (bool) ($item->track_batches ?? true);
+
+            $oldTrackBatches = (bool) ($item->track_batches ?? true);
+            $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
+
+            // منع تبديل خيار تتبع التشغيلات لصنف يمتلك أرصدة قائمة لحماية تطابق item_stocks مع item_batches
+            if ($trackBatches !== $oldTrackBatches && $batchesEnabled) {
+                $hasStockBalance = ItemStock::where('item_id', $item->id)
+                    ->whereRaw('ABS(current_quantity) > 0.0001')
+                    ->exists();
+
+                $hasBatchBalance = ItemBatch::where('item_id', $item->id)
+                    ->whereRaw('ABS(current_quantity) > 0.0001')
+                    ->exists();
+
+                if ($hasStockBalance || $hasBatchBalance) {
+                    throw ValidationException::withMessages([
+                        'track_batches' => [
+                            'لا يمكن تغيير خيار تتبع التشغيلات لصنف يمتلك أرصدة مخزنية قائمة؛ يرجى تصفير رصيد الصنف عبر التسوية الجردية أولاً.'
+                        ],
+                    ]);
+                }
+            }
+
+            $willUseBatchTracking = $batchesEnabled
+                && $trackBatches
+                && ($data['item_type'] ?? $item->item_type) !== 'service'
+                && !((bool) ($data['is_composite'] ?? false));
+
             // 1. تحديث البيانات الإدارية وسياسات التسعير الثابتة للصنف
-            $item->update([
+            $updatePayload = [
                 'name'                  => $data['name'],
                 'item_type'             => $data['item_type'],
                 'profit_margin'         => $data['profit_margin'] ?? 0,
@@ -107,8 +144,15 @@ class ItemService
                 'base_unit_id'          => $data['base_unit_id'],
                 'is_active'             => $data['is_active'] ?? true,
                 'is_composite'          => $data['is_composite'],
-                'expiry_date'           => $data['expiry_date'] ?? null,
-            ]);
+                'track_batches'         => $trackBatches,
+            ];
+
+            // حماية expiry_date المحسوب تلقائياً من التشغيلات من المسح عند تعديل بطاقة الصنف
+            if (!$willUseBatchTracking) {
+                $updatePayload['expiry_date'] = $data['expiry_date'] ?? null;
+            }
+
+            $item->update($updatePayload);
 
             // 2. المزامنة الذكية للمكونات التجميعية: مسح القديم وإعادة البناء
             ItemComponent::where('parent_item_id', $item->id)->forceDelete();
@@ -207,13 +251,18 @@ class ItemService
     // =========================================================================
 
     /**
-     * جلب قائمة الأصناف المفلترة مع دمج الكمية اللحظية وحد الطلب والمكونات التجميعية
+     * جلب قائمة الأصناف المفلترة مع دمج الكمية اللحظية وحد الطلب والمكونات التجميعية والتشغيلات المتاحة
      */
     public function searchWithStock(array $filters, ?int $storeId)
     {
         $onlyInStock = filter_var($filters['only_in_stock'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $forSale = filter_var($filters['for_sale'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $includeZeroBatches = !$forSale && filter_var($filters['include_zero_batches'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
+        $blockExpired = (bool) Setting::get('inventory_block_expired_sale', true);
+        $today = Carbon::today()->toDateString();
 
-        $query = Item::with([
+        $relations = [
             'units.unit',
             'units.barcodes',
             'units.prices.priceList',
@@ -225,25 +274,80 @@ class ItemService
                 if ($storeId) {
                     $q->where('store_id', $storeId);
                 }
-            }
-        ])
+            },
+        ];
+
+        // تحميل التشغيلات المتاحة مرتبة حسب الأقرب انتهاءً للصلاحية (FEFO) فقط عند تفعيل نظام الباتش
+        // وفي شاشة التسوية الجردية (include_zero_batches) تُجلب التشغيلات الصفرية أيضاً لإتاحة التسوية بالزيادة
+        if ($batchesEnabled) {
+            $relations['batches'] = function ($q) use ($storeId, $forSale, $includeZeroBatches, $blockExpired, $today) {
+                if ($storeId) {
+                    $q->where('store_id', $storeId);
+                }
+                $q->where('is_active', true);
+
+                if (!$includeZeroBatches) {
+                    $q->where('current_quantity', '>', 0.0001);
+                }
+
+                if ($forSale && $blockExpired) {
+                    $q->whereDate('expiry_date', '>=', $today);
+                }
+
+                $q->orderBy('expiry_date', 'asc')
+                  ->orderBy('id', 'asc');
+            };
+        }
+
+        $query = Item::with($relations)
         ->when($storeId, function ($query) use ($storeId) {
             $query->withSum(['stocks as current_stock' => function ($q) use ($storeId) {
                 $q->where('store_id', $storeId);
             }], 'current_quantity');
         })
-        ->when($onlyInStock && $storeId, function ($query) use ($storeId) {
-            $query->where(function ($stockQuery) use ($storeId) {
-                // 1. الأصناف العادية: يتوفر لها رصيد أكبر من صفر في المخزن المحدد
-                $stockQuery->where(function ($regularQuery) use ($storeId) {
+        ->when($onlyInStock && $storeId, function ($query) use ($storeId, $batchesEnabled, $blockExpired, $today) {
+            $query->where(function ($stockQuery) use ($storeId, $batchesEnabled, $blockExpired, $today) {
+                // 1. الأصناف العادية
+                $stockQuery->where(function ($regularQuery) use ($storeId, $batchesEnabled, $blockExpired, $today) {
                     $regularQuery->where(function ($typeQuery) {
                         $typeQuery->where('is_composite', false)
                                   ->orWhereNull('is_composite');
-                    })
-                    ->whereHas('stocks', function ($q) use ($storeId) {
-                        $q->where('store_id', $storeId)
-                          ->where('current_quantity', '>', 0);
                     });
+
+                    if ($batchesEnabled) {
+                        $regularQuery->where(function ($batchOrStandardQuery) use ($storeId, $blockExpired, $today) {
+                            // أ. أصناف خاضعة للباتش: يشترط توفر تشغيلة نشطة صالحة برصيد > 0
+                            $batchOrStandardQuery->where(function ($batchItemQ) use ($storeId, $blockExpired, $today) {
+                                $batchItemQ->where('item_type', '!=', 'service')
+                                    ->where('track_batches', true)
+                                    ->whereHas('batches', function ($bq) use ($storeId, $blockExpired, $today) {
+                                        $bq->where('store_id', $storeId)
+                                           ->where('is_active', true)
+                                           ->where('current_quantity', '>', 0.0001);
+
+                                        if ($blockExpired) {
+                                            $bq->whereDate('expiry_date', '>=', $today);
+                                        }
+                                    });
+                            })
+                            // ب. أصناف غير خاضعة للباتش: فحص جدول المخزون الإجمالي المعتاد
+                            ->orWhere(function ($nonBatchItemQ) use ($storeId) {
+                                $nonBatchItemQ->where(function ($flagQ) {
+                                    $flagQ->where('item_type', 'service')
+                                          ->orWhere('track_batches', false);
+                                })
+                                ->whereHas('stocks', function ($sq) use ($storeId) {
+                                    $sq->where('store_id', $storeId)
+                                       ->where('current_quantity', '>', 0);
+                                });
+                            });
+                        });
+                    } else {
+                        $regularQuery->whereHas('stocks', function ($q) use ($storeId) {
+                            $q->where('store_id', $storeId)
+                              ->where('current_quantity', '>', 0);
+                        });
+                    }
                 })
                 // 2. الأصناف التجميعية: تتوفر لها مكونات وكل مكوناتها برصيد أكبر من صفر في نفس المخزن
                 ->orWhere(function ($compositeQuery) use ($storeId) {
@@ -301,12 +405,12 @@ class ItemService
     /**
      * تحديث أو إنشاء حد الطلب لصنف معين داخل مخزن محدد بأمان كامل وتوافقية مع الـ Casts
      */
-    public function updateReorderLevel(int $itemId, int $storeId, float $reorderLevel): \App\Models\ItemStock
+    public function updateReorderLevel(int $itemId, int $storeId, float $reorderLevel): ItemStock
     {
         return DB::transaction(function () use ($itemId, $storeId, $reorderLevel) {
             Item::findOrFail($itemId);
 
-            $stock = \App\Models\ItemStock::where('item_id', $itemId)
+            $stock = ItemStock::where('item_id', $itemId)
                 ->where('store_id', $storeId)
                 ->first();
 
@@ -315,7 +419,7 @@ class ItemService
                     'reorder_level' => $reorderLevel,
                 ]);
             } else {
-                $stock = \App\Models\ItemStock::create([
+                $stock = ItemStock::create([
                     'item_id'          => $itemId,
                     'store_id'         => $storeId,
                     'reorder_level'    => $reorderLevel,

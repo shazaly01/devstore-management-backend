@@ -2,9 +2,15 @@
 
 namespace App\Http\Requests\Sale;
 
+use App\Models\Item;
+use App\Models\ItemBatch;
+use App\Models\ItemUnit;
+use App\Models\Sale;
+use App\Models\Setting;
+use Carbon\Carbon;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
-use App\Models\Sale;
+use Illuminate\Validation\Validator;
 
 class StoreSaleRequest extends FormRequest
 {
@@ -71,6 +77,9 @@ class StoreSaleRequest extends FormRequest
             'items'                    => ['required', 'array', 'min:1'],
             'items.*.item_id'          => ['required', 'exists:items,id'],
             'items.*.item_unit_id'     => ['required', 'exists:item_units,id'],
+            'items.*.item_batch_id'    => ['nullable', 'integer', 'exists:item_batches,id'],
+            'items.*.batch_number'     => ['nullable', 'string', 'max:100'],
+            'items.*.expiry_date'      => ['nullable', 'date'],
             'items.*.quantity'         => ['required', 'numeric', 'gt:0'],
             'items.*.unit_price'       => ['required', 'numeric', 'min:0'],
             'items.*.subtotal'         => ['required', 'numeric', 'min:0'],
@@ -80,7 +89,7 @@ class StoreSaleRequest extends FormRequest
     }
 
     /**
-     * التحقق المتقدم لمراقبة صلاحية الخصم وكميات المرتجع ومجموع مبالغ الدفع.
+     * التحقق المتقدم لمراقبة صلاحية الخصم وكميات المرتجع ومجموع مبالغ الدفع وقواعد التشغيلات
      */
     public function withValidator($validator): void
     {
@@ -162,7 +171,191 @@ class StoreSaleRequest extends FormRequest
                     }
                 }
             }
+
+            // التحقق من بيانات التشغيلات وتواريخ الصلاحية عند تفعيل نظام الباتش
+            if (Setting::get('inventory_enable_batches', false)) {
+                $this->validateBatchRules($validator, $items, $invoiceType, $parentId);
+            }
         });
+    }
+
+    /**
+     * التحقق من سلامة التشغيلات المحددة يدوياً في المبيعات والمرتجعات
+     */
+    protected function validateBatchRules(Validator $validator, array $items, ?string $invoiceType, mixed $parentId): void
+    {
+        $storeId = (int) $this->input('store_id');
+        $blockExpired = (bool) Setting::get('inventory_block_expired_sale', true);
+        $referenceDate = Carbon::today()->toDateString();
+
+        $itemIds = collect($items)->pluck('item_id')->filter()->unique()->all();
+        $itemsMap = Item::whereIn('id', $itemIds)->get()->keyBy('id');
+
+        $unitIds = collect($items)->pluck('item_unit_id')->filter()->unique()->all();
+        $unitsMap = ItemUnit::whereIn('id', $unitIds)->get()->keyBy('id');
+
+        $batchIds = collect($items)->pluck('item_batch_id')->filter()->unique()->all();
+        $batchesMap = !empty($batchIds)
+            ? ItemBatch::whereIn('id', $batchIds)->get()->keyBy('id')
+            : collect();
+
+        if ($invoiceType === 'sale') {
+            foreach ($items as $index => $row) {
+                $itemId = (int) ($row['item_id'] ?? 0);
+                /** @var Item|null $itemModel */
+                $itemModel = $itemsMap->get($itemId);
+                $batchId = !empty($row['item_batch_id']) ? (int) $row['item_batch_id'] : null;
+
+                if (!$itemModel || $batchId === null) {
+                    continue;
+                }
+
+                if (!$itemModel->usesBatchTracking()) {
+                    $validator->errors()->add(
+                        "items.{$index}.item_batch_id",
+                        "الصنف [{$itemModel->name}] لا يخضع لنظام التشغيلات."
+                    );
+                    continue;
+                }
+
+                /** @var ItemBatch|null $batch */
+                $batch = $batchesMap->get($batchId);
+                if (!$batch || $batch->item_id !== $itemId || ($storeId > 0 && $batch->store_id !== $storeId)) {
+                    $validator->errors()->add(
+                        "items.{$index}.item_batch_id",
+                        'التشغيلة المحددة لا تنتمي لهذا الصنف أو المستودع.'
+                    );
+                    continue;
+                }
+
+                if (!$batch->is_active) {
+                    $validator->errors()->add(
+                        "items.{$index}.item_batch_id",
+                        "التشغيلة [{$batch->batch_number}] موقوفة وغير متاحة للبيع."
+                    );
+                    continue;
+                }
+
+                if ($blockExpired && $batch->isExpired($referenceDate)) {
+                    $validator->errors()->add(
+                        "items.{$index}.item_batch_id",
+                        "لا يمكن بيع التشغيلة [{$batch->batch_number}] لانتهاء صلاحيتها بتاريخ ({$batch->expiry_date->format('Y-m-d')})."
+                    );
+                }
+            }
+
+            return;
+        }
+
+        // التحقق من المرتجعات على مستوى الباتشات
+        if ($invoiceType === 'return' && $parentId) {
+            $parentSale = Sale::with(['items.batchAllocations'])->find($parentId);
+            if (!$parentSale) {
+                return;
+            }
+
+            $previousReturns = Sale::where('parent_id', $parentId)
+                ->where('invoice_type', 'return')
+                ->with(['items.batchAllocations'])
+                ->get();
+
+            // حساب الكميات الأساسية المباعة لكل (صنف + باتش) في الفاتورة الأصلية
+            $soldBatchBase = [];
+            $itemHasParentAllocations = [];
+            foreach ($parentSale->items as $pItem) {
+                foreach ($pItem->batchAllocations as $alloc) {
+                    $itemHasParentAllocations[$pItem->item_id] = true;
+                    $bKey = "{$pItem->item_id}-{$alloc->item_batch_id}";
+                    $soldBatchBase[$bKey] = ($soldBatchBase[$bKey] ?? 0.0) + (float) $alloc->base_quantity;
+                }
+            }
+
+            // خصم الكميات المرتجعة سابقاً لكل (صنف + باتش)
+            $returnedBatchBase = [];
+            foreach ($previousReturns as $prevReturn) {
+                foreach ($prevReturn->items as $rItem) {
+                    foreach ($rItem->batchAllocations as $alloc) {
+                        $bKey = "{$rItem->item_id}-{$alloc->item_batch_id}";
+                        $returnedBatchBase[$bKey] = ($returnedBatchBase[$bKey] ?? 0.0) + (float) $alloc->base_quantity;
+                    }
+                }
+            }
+
+            $requestedBatchBase = [];
+            $storeMismatchReported = false;
+
+            foreach ($items as $index => $row) {
+                $itemId = (int) ($row['item_id'] ?? 0);
+                $itemUnitId = (int) ($row['item_unit_id'] ?? 0);
+                /** @var Item|null $itemModel */
+                $itemModel = $itemsMap->get($itemId);
+                $unitModel = $unitsMap->get($itemUnitId);
+
+                if (!$itemModel || !$itemModel->usesBatchTracking()) {
+                    continue;
+                }
+
+                $batchId = !empty($row['item_batch_id']) ? (int) $row['item_batch_id'] : null;
+                $hasAllocations = !empty($itemHasParentAllocations[$itemId]);
+
+                // إلزام تطابق مستودع المرتجع مع مستودع الفاتورة الأصلية عند وجود تخصيصات تشغيلات
+                if ($hasAllocations && $storeId > 0 && (int) $parentSale->store_id !== $storeId) {
+                    if (!$storeMismatchReported) {
+                        $validator->errors()->add(
+                            'store_id',
+                            'لا يمكن إرجاع أصناف خاضعة للتشغيلات إلى مستودع مختلف عن مستودع الفاتورة الأصلية.'
+                        );
+                        $storeMismatchReported = true;
+                    }
+                    continue;
+                }
+
+                // إذا كانت الفاتورة الأصلية قديمة (قبل تفعيل الباتش) ولم تحدد باتشاً، نلزم تحديد الباتش أو بياناته
+                if (!$hasAllocations && $batchId === null) {
+                    $rawBatch = trim((string) ($row['batch_number'] ?? ''));
+                    $rawExpiry = $row['expiry_date'] ?? null;
+                    if ($rawBatch === '' || empty($rawExpiry)) {
+                        $validator->errors()->add(
+                            "items.{$index}.item_batch_id",
+                            "يجب تحديد التشغيلة (أو رقم التشغيلة وتاريخ الصلاحية) لإرجاع الصنف [{$itemModel->name}] إلى المخزن."
+                        );
+                    }
+                    continue;
+                }
+
+                if ($batchId === null) {
+                    continue;
+                }
+
+                /** @var ItemBatch|null $batch */
+                $batch = $batchesMap->get($batchId);
+                if (!$batch || $batch->item_id !== $itemId || ($storeId > 0 && $batch->store_id !== $storeId)) {
+                    $validator->errors()->add(
+                        "items.{$index}.item_batch_id",
+                        'التشغيلة المحددة للمرتجع لا تنتمي لهذا الصنف أو المستودع.'
+                    );
+                    continue;
+                }
+
+                if ($hasAllocations) {
+                    $bKey = "{$itemId}-{$batchId}";
+                    $origSold = $soldBatchBase[$bKey] ?? 0.0;
+                    $prevRet = $returnedBatchBase[$bKey] ?? 0.0;
+                    $availableBatchBase = max(0.0, $origSold - $prevRet);
+
+                    $factor = (float) ($unitModel?->conversion_factor ?? 1.0);
+                    $reqBase = (float) ($row['quantity'] ?? 0) * $factor;
+                    $requestedBatchBase[$bKey] = ($requestedBatchBase[$bKey] ?? 0.0) + $reqBase;
+
+                    if (($requestedBatchBase[$bKey] - $availableBatchBase) > 0.0001) {
+                        $validator->errors()->add(
+                            "items.{$index}.quantity",
+                            "الكمية المرتجعة للتشغيلة [{$batch->batch_number}] تتجاوز الكمية المتبقية القابلة للإرجاع من هذه التشغيلة في الفاتورة الأصلية."
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -227,14 +420,12 @@ class StoreSaleRequest extends FormRequest
         $bankInput = $this->input('bank_amount');
         $grandTotalInput = $this->input('grand_total');
 
-        // قواعد الحقول الأساسية تتولى إظهار أخطاء القيم غير الرقمية.
         if (($cashInput !== null && !is_numeric($cashInput))
             || ($bankInput !== null && !is_numeric($bankInput))
             || !is_numeric($grandTotalInput)) {
             return;
         }
 
-        // القيمة الفارغة أو غير المرسلة تعامل كمبلغ صفر.
         $cashAmount = $cashInput === null ? 0.0 : (float) $cashInput;
         $bankAmount = $bankInput === null ? 0.0 : (float) $bankInput;
         $grandTotal = (float) $grandTotalInput;
@@ -270,6 +461,9 @@ class StoreSaleRequest extends FormRequest
             'items'                   => 'عناصر الفاتورة',
             'items.*.item_id'         => 'الصنف المباع',
             'items.*.item_unit_id'    => 'وحدة الصنف',
+            'items.*.item_batch_id'   => 'تشغيلة الصنف (Batch)',
+            'items.*.batch_number'    => 'رقم التشغيلة',
+            'items.*.expiry_date'     => 'تاريخ الصلاحية',
             'items.*.quantity'        => 'الكمية المباعة',
             'items.*.unit_price'      => 'سعر البيع للوحدة',
             'items.*.price_type'      => 'نوع السعر المختار',

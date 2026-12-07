@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api;
 
+use App\Models\Setting;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -18,6 +19,39 @@ class ItemResource extends JsonResource
         // التقاط معرف المخزن الحالي المرسل من فلاتر الواجهة الأمامية
         $currentStoreId = $request->input('store_id');
         $minMargin = (float) $this->min_margin_percentage;
+
+        $currentStock = (float) ($this->stocks->where('store_id', $currentStoreId)->first()?->current_quantity ?? 0);
+        $usesBatchTracking = $this->usesBatchTracking();
+
+        $sellableStock = $currentStock;
+        $expiredStock = 0.0;
+        $storeBatches = collect();
+
+        if ($usesBatchTracking && $this->relationLoaded('batches')) {
+            $blockExpired = (bool) Setting::get('inventory_block_expired_sale', true);
+
+            $storeBatches = $this->batches
+                ->when($currentStoreId, fn ($collection) => $collection->where('store_id', (int) $currentStoreId))
+                ->sortBy([
+                    ['expiry_date', 'asc'],
+                    ['id', 'asc'],
+                ])
+                ->values();
+
+            $expiredStock = round((float) $storeBatches
+                ->filter(fn ($batch) => $batch->isExpired())
+                ->sum('current_quantity'), 4);
+
+            $sellableStock = round((float) $storeBatches
+                ->filter(function ($batch) use ($blockExpired) {
+                    if (!$batch->is_active || (float) $batch->current_quantity <= 0.0001) {
+                        return false;
+                    }
+
+                    return !$blockExpired || !$batch->isExpired();
+                })
+                ->sum('current_quantity'), 4);
+        }
 
         return [
             'id'                     => $this->id,
@@ -37,17 +71,27 @@ class ItemResource extends JsonResource
             'base_unit_name'         => $this->baseUnit?->name,
             'is_active'              => (bool) $this->is_active,
             'is_composite'           => (bool) $this->is_composite,
+            'track_batches'          => (bool) ($this->track_batches ?? true),
+            'uses_batch_tracking'    => $usesBatchTracking,
             'expiry_date'            => $this->expiry_date?->format('Y-m-d'),
             'created_at'             => $this->created_at?->format('Y-m-d H:i:s'),
 
             // حقن المخزون اللحظي الفعلي بناءً على المخزن المحدد في طلب الفلترة الحالي
-            'current_stock'  => (float) ($this->stocks->where('store_id', $currentStoreId)->first()?->current_quantity ?? 0),
+            'current_stock'          => $currentStock,
+            'sellable_stock'         => $sellableStock,
+            'expired_stock'          => $expiredStock,
 
             // حقن حد الطلب الفعلي المخصص لهذا المخزن بالتحديد لإطلاقه في شاشات التنبيه
-            'reorder_level'   => (float) ($this->stocks->where('store_id', $currentStoreId)->first()?->reorder_level ?? 0),
+            'reorder_level'          => (float) ($this->stocks->where('store_id', $currentStoreId)->first()?->reorder_level ?? 0),
+
+            // قائمة التشغيلات المتاحة في المخزن الحالي مرتبة حسب FEFO عند تحميلها مسبقاً
+            'batches'                => $this->when(
+                $usesBatchTracking && $this->relationLoaded('batches'),
+                fn () => ItemBatchResource::collection($storeBatches)
+            ),
 
             // شحن قائمة المكونات التفصيلية فقط إذا كان الصنف تجميعياً والعلاقة محملة مسبقاً لتفادي الـ N+1
-            'components' => $this->when($this->is_composite && $this->relationLoaded('components'), function () {
+            'components'             => $this->when($this->is_composite && $this->relationLoaded('components'), function () {
                 return $this->components->map(function ($component) {
                     return [
                         'id'              => $component->id,
@@ -59,7 +103,7 @@ class ItemResource extends JsonResource
             }),
 
             // تجميع الهيكل الشجري اللانهائي والمصفوفة السعرية بالكامل للفرونت إند
-            'units' => $this->units->map(function ($itemUnit) use ($minMargin) {
+            'units'                  => $this->units->map(function ($itemUnit) use ($minMargin) {
                 $cost = (float) $itemUnit->cost;
                 $minAllowedPrice = round($cost * (1 + ($minMargin / 100)), 2);
 
@@ -74,10 +118,10 @@ class ItemResource extends JsonResource
                     'min_allowed_price' => $minAllowedPrice,
 
                     // الباركودات اللانهائية التابعة لهذه الوحدة بالتحديد
-                    'barcodes' => $itemUnit->barcodes->pluck('barcode'),
+                    'barcodes'          => $itemUnit->barcodes->pluck('barcode'),
 
                     // مصفوفة الأسعار والخصومات التابعة لهذه الوحدة (Pricing Matrix)
-                    'prices' => $itemUnit->prices->map(function ($unitPrice) {
+                    'prices'            => $itemUnit->prices->map(function ($unitPrice) {
                         return [
                             'id'                  => $unitPrice->id,
                             'price_list_id'       => $unitPrice->price_list_id,

@@ -4,13 +4,14 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\OpeningStock;
+use App\Models\Setting;
 use App\Http\Requests\OpeningStock\OpeningStockRequest;
 use App\Http\Resources\Api\OpeningStockResource;
 use App\Services\OpeningStockService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
-use Illuminate\Support\Facades\Auth; // استيراد حارس الحماية الصريح
+use Illuminate\Support\Facades\Auth;
 
 class OpeningStockController extends Controller
 {
@@ -30,8 +31,13 @@ class OpeningStockController extends Controller
     {
         $this->authorize('viewAny', OpeningStock::class);
 
+        $relations = ['store', 'user', 'journalEntry', 'items.item', 'items.itemUnit.unit'];
+        if (Setting::get('inventory_enable_batches', false)) {
+            $relations[] = 'items.batch';
+        }
+
         // شحن الأصناف ومصفوفة وحداتها الجديدة مسبقاً لحماية الخادم من استعلامات N+1
-        $openingStocks = OpeningStock::with(['store', 'user', 'journalEntry', 'items.item', 'items.itemUnit.unit'])
+        $openingStocks = OpeningStock::with($relations)
             ->latest('id')
             ->paginate($request->get('per_page', 15));
 
@@ -45,7 +51,6 @@ class OpeningStockController extends Controller
     {
         $this->authorize('create', OpeningStock::class);
 
-        // التعديل الهيكلي: استبدال auth()->id() بـ Auth::id() لحل مشكلة التعريف الاستاتيكي تماماً
         $openingStock = $this->openingStockService->createOpeningStock(
             $request->validated(),
             Auth::id()
@@ -67,8 +72,12 @@ class OpeningStockController extends Controller
     {
         $this->authorize('view', $openingStock);
 
-        // استبدال تحميل الـ items.unit القديمة بعلاقة العبور الآمنة للمصفوفة items.itemUnit.unit
-        $openingStock->load(['items.item', 'items.itemUnit.unit', 'store', 'user', 'journalEntry']);
+        $relations = ['items.item', 'items.itemUnit.unit', 'store', 'user', 'journalEntry'];
+        if (Setting::get('inventory_enable_batches', false)) {
+            $relations[] = 'items.batch';
+        }
+
+        $openingStock->load($relations);
 
         return (new OpeningStockResource($openingStock))
             ->additional(['success' => true])
@@ -82,7 +91,6 @@ class OpeningStockController extends Controller
     {
         $this->authorize('update', $openingStock);
 
-        // التعديل الهيكلي: استبدال auth()->id() بـ Auth::id() لحل مشكلة التعريف الاستاتيكي تماماً
         $updatedStock = $this->openingStockService->updateOpeningStock(
             $openingStock,
             $request->validated(),

@@ -14,6 +14,9 @@ class StockAdjustmentItem extends Model
         'stock_adjustment_id',
         'item_id',
         'item_unit_id', // تعديل معماري: الارتباط بمصفوفة وحدات الصنف بدلاً من الوحدة المجردة
+        'item_batch_id',
+        'batch_number',
+        'expiry_date',
         'book_quantity',
         'physical_quantity',
         'quantity_difference',
@@ -24,6 +27,8 @@ class StockAdjustmentItem extends Model
         'stock_adjustment_id' => 'integer',
         'item_id'             => 'integer',
         'item_unit_id'        => 'integer',
+        'item_batch_id'       => 'integer',
+        'expiry_date'         => 'date',
         'book_quantity'       => 'float',
         'physical_quantity'   => 'float',
         'quantity_difference' => 'float',
@@ -52,5 +57,13 @@ class StockAdjustmentItem extends Model
     public function itemUnit(): BelongsTo
     {
         return $this->belongsTo(ItemUnit::class, 'item_unit_id');
+    }
+
+    /**
+     * الارتباط الاختياري بالتشغيلة (Batch) المستهدفة بالتسوية الجردية أو الإتلاف
+     */
+    public function batch(): BelongsTo
+    {
+        return $this->belongsTo(ItemBatch::class, 'item_batch_id');
     }
 }

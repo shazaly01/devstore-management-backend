@@ -7,6 +7,7 @@ use App\Http\Requests\Item\StoreItemRequest;
 use App\Http\Requests\Item\UpdateItemRequest; // [تعديل التوافق]: استيراد ريكويست التحديث المطور
 use App\Http\Resources\Api\ItemResource;
 use App\Models\Item;
+use App\Models\Setting;
 use App\Services\ItemService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -40,6 +41,8 @@ class ItemController extends Controller
         ]);
 
         $filters = $request->only(['search', 'item_type', 'category_id', 'is_active', 'all']);
+        $filters['for_sale'] = $request->boolean('for_sale');
+        $filters['include_zero_batches'] = $request->boolean('include_zero_batches');
 
         // تفعيل فلترة الأصناف المتوفرة فقط حصراً في شاشة البيع عند تفعيل ضبط المخزون لحساب المستخدم
         if ($request->boolean('for_sale') && (bool) $request->user()?->stock_control) {
@@ -69,20 +72,41 @@ class ItemController extends Controller
     }
 
     /**
-     * عرض تفاصيل الصنف بالكامل شجرياً مع مصفوفات الوحدات والباركودات والمكونات التجميعية
+     * عرض تفاصيل الصنف بالكامل شجرياً مع مصفوفات الوحدات والباركودات والمكونات التجميعية والتشغيلات
      */
-    public function show(Item $item): ItemResource
+    public function show(Request $request, Item $item): ItemResource
     {
         $this->authorize('view', $item);
 
-        return new ItemResource($item->load([
+        $storeId = $request->filled('store_id') ? (int) $request->input('store_id') : null;
+
+        $relations = [
             'units.unit',
             'units.barcodes',
             'units.prices.priceList',
             'baseUnit',
             'category',
-            'components.childItem' // [الإضافة الحالية]: شحن المكونات لضمان ظهورها في شاشة التعديل بالفرونت إند
-        ]));
+            'purchaseCurrency',
+            'components.childItem',
+            'stocks' => function ($q) use ($storeId) {
+                if ($storeId) {
+                    $q->where('store_id', $storeId);
+                }
+            },
+        ];
+
+        if (Setting::get('inventory_enable_batches', false)) {
+            $relations['batches'] = function ($q) use ($storeId) {
+                if ($storeId) {
+                    $q->where('store_id', $storeId);
+                }
+                $q->where('current_quantity', '>', 0.0001)
+                  ->orderBy('expiry_date', 'asc')
+                  ->orderBy('id', 'asc');
+            };
+        }
+
+        return new ItemResource($item->load($relations));
     }
 
     /**
