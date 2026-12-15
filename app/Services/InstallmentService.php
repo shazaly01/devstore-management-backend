@@ -198,9 +198,10 @@ class InstallmentService
             // إنشاء سند القبض والقيد المحاسبي عبر VoucherService المعتمد
             /** @var VoucherService $voucherService */
             $voucherService = app(VoucherService::class);
-            $voucher = $voucherService->createVoucher([
+            $voucherPayload = [
                 'voucher_type'                     => 'receipt',
                 'account_id'                       => $customerAccountId,
+                'cost_center_id'                   => $lockedInstallment->sale?->cost_center_id,
                 'sub_ledger_type'                  => Customer::class,
                 'sub_ledger_id'                    => $lockedInstallment->customer_id,
                 'payment_method'                   => $data['payment_method'],
@@ -211,7 +212,15 @@ class InstallmentService
                 'voucher_date'                     => $paymentDate,
                 'notes'                            => $notes,
                 'skip_auto_installment_settlement' => true,
-            ], $userId);
+            ];
+
+            if (Setting::get('sales_enable_representatives', false)) {
+                $voucherPayload['sales_representative_id'] = array_key_exists('sales_representative_id', $data)
+                    ? ($data['sales_representative_id'] ? (int) $data['sales_representative_id'] : null)
+                    : ($lockedInstallment->sale?->sales_representative_id ?? $customer?->sales_representative_id);
+            }
+
+            $voucher = $voucherService->createVoucher($voucherPayload, $userId);
 
             // بناء قائمة الأقساط المستهدفة بالتسوية (القسط المحدد أولاً ثم الأقساط التالية عند تفعيل توزيع الفائض)
             $targetInstallments = collect([$lockedInstallment]);
@@ -258,7 +267,7 @@ class InstallmentService
             }
 
             $lockedInstallment->refresh()->load(['sale', 'customer', 'payments.voucher']);
-            $voucher->load(['account', 'fundAccount', 'treasury', 'bank', 'user', 'installmentPayments.installment', 'installmentPayments.sale']);
+            $voucher->load(['account', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'user', 'installmentPayments.installment', 'installmentPayments.sale']);
 
             return [
                 'installment'                => $lockedInstallment,

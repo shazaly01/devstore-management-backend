@@ -3,8 +3,12 @@
 namespace App\Http\Requests\Voucher;
 
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
 use App\Models\Account;
+use App\Models\CostCenter;
+use App\Models\SalesRepresentative;
+use App\Models\Setting;
 use App\Models\User;
 
 class UpdateVoucherRequest extends FormRequest
@@ -30,8 +34,11 @@ class UpdateVoucherRequest extends FormRequest
             'treasury' => \App\Models\Treasury::class,
             'bank'     => \App\Models\Bank::class,
             'expense'  => \App\Models\Expense::class,
-            'user'     => \App\Models\User::class,
-            'designer' => \App\Models\User::class,
+            'user'                 => \App\Models\User::class,
+            'designer'             => \App\Models\User::class,
+            'sales_representative' => \App\Models\SalesRepresentative::class,
+            'sales_rep'            => \App\Models\SalesRepresentative::class,
+            'representative'       => \App\Models\SalesRepresentative::class,
         ];
 
         $subLedgerType = $this->input('sub_ledger_type');
@@ -70,6 +77,23 @@ class UpdateVoucherRequest extends FormRequest
                 'account_id' => $account ? $account->id : $this->input('account_id'),
             ]);
         }
+
+        // إذا كان نوع الحساب المساعد مندوب مبيعات، نقوم بدمج معرف حسابه التجميعي الرئيسي (2105) آلياً
+        if ($subLedgerType === \App\Models\SalesRepresentative::class) {
+            $account = Account::where('code', Account::CODE_SALES_REPS_LEDGER)->first();
+
+            $this->merge([
+                'account_id' => $account ? $account->id : $this->input('account_id'),
+            ]);
+        }
+
+        // تثبيت مركز التكلفة تلقائياً لموظف الفرع المربوط بمركز تكلفة محدد
+        $user = $this->user();
+        if ($user && !empty($user->cost_center_id)) {
+            $this->merge([
+                'cost_center_id' => $user->resolveDefaultCostCenterId(),
+            ]);
+        }
     }
 
     /**
@@ -79,7 +103,9 @@ class UpdateVoucherRequest extends FormRequest
     {
         return [
             'voucher_type'    => ['required', Rule::in(['payment', 'receipt'])],
-            'account_id'      => ['required', 'exists:accounts,id'],
+            'account_id'              => ['required', 'exists:accounts,id'],
+            'cost_center_id'          => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
+            'sales_representative_id' => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
 
             // التحقق من أن القيمة الممررة بعد الترجمة هي كلاس صريح ومعتمد للحسابات المساعدة
             'sub_ledger_type' => [
@@ -92,6 +118,7 @@ class UpdateVoucherRequest extends FormRequest
                     \App\Models\Bank::class,
                     \App\Models\Expense::class,
                     \App\Models\User::class,
+                    \App\Models\SalesRepresentative::class,
                 ])
             ],
             'sub_ledger_id'   => ['required', 'integer'],
@@ -120,6 +147,48 @@ class UpdateVoucherRequest extends FormRequest
         ];
     }
 
+    public function after(): array
+    {
+        return [
+            function (Validator $validator) {
+                $accountId = $this->input('account_id');
+                $costCenterId = $this->input('cost_center_id');
+
+                if (empty($costCenterId)) {
+                    $account = $accountId ? Account::find($accountId) : null;
+                    if ($account && $account->requires_cost_center) {
+                        $validator->errors()->add(
+                            'cost_center_id',
+                            "الحساب ({$account->name}) يتطلب تحديد مركز تكلفة."
+                        );
+                    } elseif (CostCenter::hasActiveLeafCenters()) {
+                        $validator->errors()->add('cost_center_id', 'يجب تحديد مركز التكلفة.');
+                    }
+                }
+
+                if (!empty($costCenterId)) {
+                    $costCenter = CostCenter::find($costCenterId);
+                    if ($costCenter && !$costCenter->is_active) {
+                        $validator->errors()->add('cost_center_id', 'مركز التكلفة المحدد غير مفعل حالياً.');
+                    } elseif ($costCenter && $costCenter->hasChildren()) {
+                        $validator->errors()->add('cost_center_id', 'لا يمكن الربط المباشر بمركز تكلفة رئيسي له فروع. يرجى اختيار مركز فرعي نهائي.');
+                    }
+                }
+
+                if ($this->filled('sales_representative_id') && Setting::get('sales_enable_representatives', false)) {
+                    $currentVoucher = $this->route('voucher');
+                    $incomingRepId = (int) $this->input('sales_representative_id');
+                    if (!$currentVoucher || (int) $currentVoucher->sales_representative_id !== $incomingRepId) {
+                        $rep = SalesRepresentative::find($incomingRepId);
+                        if ($rep && !$rep->is_active) {
+                            $validator->errors()->add('sales_representative_id', 'مندوب المبيعات المحدد غير مفعل حالياً.');
+                        }
+                    }
+                }
+            },
+        ];
+    }
+
     /**
      * تخصيص أسماء الحقول لتظهر الأخطاء واضحة للمستخدم باللغة العربية
      */
@@ -128,6 +197,8 @@ class UpdateVoucherRequest extends FormRequest
         return [
             'voucher_type'             => 'نوع السند المالي',
             'account_id'               => 'الحساب المستهدف الرئيسي',
+            'cost_center_id'           => 'مركز التكلفة',
+            'sales_representative_id'  => 'مندوب المبيعات',
             'sub_ledger_type'          => 'نوع الحساب المساعد',
             'sub_ledger_id'            => 'الجهة أو الحساب المساعد الفرعي',
             'payment_method'           => 'طريقة الدفع',

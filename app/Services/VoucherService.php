@@ -5,6 +5,8 @@ namespace App\Services;
 use App\Models\Voucher;
 use App\Models\JournalEntry;
 use App\Models\Account;
+use App\Models\Customer;
+use App\Models\SalesRepresentative;
 use App\Models\Treasury;
 use App\Models\Bank;
 use App\Models\Setting;
@@ -32,7 +34,7 @@ class VoucherService
      */
     public function getPaginatedVouchers(array $filters = [], int $perPage = 15)
     {
-        $relations = ['account', 'fundAccount', 'treasury', 'bank', 'subLedger', 'user', 'journalEntry'];
+        $relations = ['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'subLedger', 'user', 'journalEntry'];
 
         if (Setting::get('sales_enable_installments', false)) {
             $relations[] = 'installmentPayments.installment';
@@ -45,6 +47,12 @@ class VoucherService
             })
             ->when($filters['payment_method'] ?? null, function ($query, $paymentMethod) {
                 return $query->where('payment_method', $paymentMethod);
+            })
+            ->when($filters['cost_center_id'] ?? null, function ($query, $costCenterId) {
+                return $query->where('cost_center_id', $costCenterId);
+            })
+            ->when($filters['sales_representative_id'] ?? null, function ($query, $salesRepId) {
+                return $query->where('sales_representative_id', $salesRepId);
             })
             ->when($filters['search'] ?? null, function ($query, $search) {
                 return $query->where(function ($q) use ($search) {
@@ -68,6 +76,7 @@ class VoucherService
             unset($data['skip_auto_installment_settlement'], $data['auto_settle_installments']);
 
             $voucherData = array_merge($data, ['user_id' => $userId]);
+            $voucherData = array_merge($voucherData, $this->resolveSalesRepresentativeCommission($voucherData));
 
             // إنشاء السند المالي وتخزين قنوات الحسابات المساعدة
             $voucher = Voucher::create($voucherData);
@@ -81,7 +90,7 @@ class VoucherService
                 $this->installmentService->autoSettleFromReceiptVoucher($voucher);
             }
 
-            $relations = ['account', 'fundAccount', 'treasury', 'bank', 'user'];
+            $relations = ['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'user'];
             if (Setting::get('sales_enable_installments', false)) {
                 $relations[] = 'installmentPayments.installment';
                 $relations[] = 'installmentPayments.sale';
@@ -120,6 +129,7 @@ class VoucherService
             }
 
             // تحديث بيانات السند بالحسابات المساعدة الجديدة
+            $data = array_merge($data, $this->resolveSalesRepresentativeCommission($data, $voucher));
             $voucher->update($data);
 
             // إعادة بناء وتوليد القيد المالي الجديد بالقيم والأرصدة المحدثة
@@ -132,7 +142,7 @@ class VoucherService
                 $this->installmentService->autoSettleFromReceiptVoucher($voucher);
             }
 
-            $relations = ['account', 'fundAccount', 'treasury', 'bank', 'user'];
+            $relations = ['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'user'];
             if (Setting::get('sales_enable_installments', false)) {
                 $relations[] = 'installmentPayments.installment';
                 $relations[] = 'installmentPayments.sale';
@@ -164,6 +174,85 @@ class VoucherService
     }
 
     /**
+     * استنتاج مندوب المبيعات واحتساب لقطة عمولة التحصيل لسندات قبض العملاء فقط (عند تفعيل النظام)
+     *
+     * @return array{sales_representative_id: int|null, commission_rate: float|null, commission_amount: float}
+     */
+    protected function resolveSalesRepresentativeCommission(array $voucherData, ?Voucher $existingVoucher = null): array
+    {
+        if (!Setting::get('sales_enable_representatives', false)) {
+            if ($existingVoucher !== null) {
+                return [
+                    'sales_representative_id' => $existingVoucher->sales_representative_id,
+                    'commission_rate'         => $existingVoucher->commission_rate,
+                    'commission_amount'       => (float) ($existingVoucher->commission_amount ?? 0.00),
+                ];
+            }
+
+            return [
+                'sales_representative_id' => null,
+                'commission_rate'         => null,
+                'commission_amount'       => 0.00,
+            ];
+        }
+
+        $voucherType = $voucherData['voucher_type'] ?? ($existingVoucher?->voucher_type ?? null);
+        $subLedgerType = $voucherData['sub_ledger_type'] ?? ($existingVoucher?->sub_ledger_type ?? null);
+        $subLedgerId = $voucherData['sub_ledger_id'] ?? ($existingVoucher?->sub_ledger_id ?? null);
+
+        if ($voucherType !== 'receipt' || $subLedgerType !== Customer::class) {
+            return [
+                'sales_representative_id' => null,
+                'commission_rate'         => null,
+                'commission_amount'       => 0.00,
+            ];
+        }
+
+        if (array_key_exists('sales_representative_id', $voucherData)) {
+            $repId = !empty($voucherData['sales_representative_id']) ? (int) $voucherData['sales_representative_id'] : null;
+        } elseif ($existingVoucher !== null) {
+            $repId = $existingVoucher->sales_representative_id;
+        } else {
+            $repId = $subLedgerId ? Customer::whereKey($subLedgerId)->value('sales_representative_id') : null;
+            $repId = $repId ? (int) $repId : null;
+        }
+
+        if ($repId === null) {
+            return [
+                'sales_representative_id' => null,
+                'commission_rate'         => null,
+                'commission_amount'       => 0.00,
+            ];
+        }
+
+        $rep = SalesRepresentative::withTrashed()->find($repId);
+        if (!$rep) {
+            return [
+                'sales_representative_id' => null,
+                'commission_rate'         => null,
+                'commission_amount'       => 0.00,
+            ];
+        }
+
+        if ($existingVoucher && (int) $existingVoucher->sales_representative_id === $repId && $existingVoucher->commission_rate !== null) {
+            $rate = (float) $existingVoucher->commission_rate;
+        } else {
+            $rate = (float) $rep->commission_rate;
+        }
+
+        $amount = round((float) ($voucherData['amount'] ?? ($existingVoucher?->amount ?? 0)), 2);
+        $commissionAmount = ($rate > 0 && $amount > 0)
+            ? round($amount * ($rate / 100), 2)
+            : 0.00;
+
+        return [
+            'sales_representative_id' => $repId,
+            'commission_rate'         => round($rate, 2),
+            'commission_amount'       => $commissionAmount,
+        ];
+    }
+
+    /**
      * توليد القيد المالي المزدوج التلقائي بناءً على القواعد المحاسبية الصارمة للـ Sub-ledgers (صرف أو قبض)
      */
     private function generateJournalEntry(Voucher $voucher): JournalEntry
@@ -190,6 +279,7 @@ class VoucherService
              */
             $lines[] = [
                 'account_id'      => $voucher->account_id,
+                'cost_center_id'  => $voucher->cost_center_id,
                 'sub_ledger_type' => $voucher->sub_ledger_type,
                 'sub_ledger_id'   => $voucher->sub_ledger_id,
                 'debit'           => $voucher->amount,
@@ -222,12 +312,42 @@ class VoucherService
 
             $lines[] = [
                 'account_id'      => $voucher->account_id,
+                'cost_center_id'  => $voucher->cost_center_id,
                 'sub_ledger_type' => $voucher->sub_ledger_type,
                 'sub_ledger_id'   => $voucher->sub_ledger_id,
                 'debit'           => 0.00,
                 'credit'          => $voucher->amount,
                 'line_notes'      => 'تحصيل مالي بموجب سند رقم: ' . $voucher->voucher_number . ' - ' . $voucher->notes,
             ];
+
+            if (
+                $voucher->sub_ledger_type === Customer::class
+                && $voucher->sales_representative_id
+                && (float) $voucher->commission_amount > 0
+            ) {
+                $repLedgerAccount = Account::where('code', Account::CODE_SALES_REPS_LEDGER)->firstOrFail();
+                $repExpenseAccount = Account::where('code', Account::CODE_SALES_REP_COMMISSIONS)->firstOrFail();
+                $commissionAmount = round((float) $voucher->commission_amount, 2);
+
+                $lines[] = [
+                    'account_id'      => $repExpenseAccount->id,
+                    'cost_center_id'  => $voucher->cost_center_id,
+                    'sub_ledger_type' => null,
+                    'sub_ledger_id'   => null,
+                    'debit'           => $commissionAmount,
+                    'credit'          => 0.00,
+                    'line_notes'      => 'مصروف عمولة تحصيل مندوب مبيعات لسند قبض رقم: ' . $voucher->voucher_number,
+                ];
+
+                $lines[] = [
+                    'account_id'      => $repLedgerAccount->id,
+                    'sub_ledger_type' => SalesRepresentative::class,
+                    'sub_ledger_id'   => $voucher->sales_representative_id,
+                    'debit'           => 0.00,
+                    'credit'          => $commissionAmount,
+                    'line_notes'      => 'استحقاق عمولة تحصيل بموجب سند قبض رقم: ' . $voucher->voucher_number,
+                ];
+            }
         }
 
         return $this->journalService->createEntry([

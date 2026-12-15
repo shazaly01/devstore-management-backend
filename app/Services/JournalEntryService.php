@@ -4,26 +4,51 @@ namespace App\Services;
 
 use App\Models\JournalEntry;
 use App\Models\Account;
+use App\Models\CostCenter;
+use App\Models\Sequence;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Validation\ValidationException;
 use Carbon\Carbon;
 use Exception;
 
 class JournalEntryService
 {
+    protected FiscalYearService $fiscalYearService;
+    protected SequenceService $sequenceService;
+
+    public function __construct(
+        ?FiscalYearService $fiscalYearService = null,
+        ?SequenceService $sequenceService = null
+    ) {
+        $this->fiscalYearService = $fiscalYearService ?? app(FiscalYearService::class);
+        $this->sequenceService = $sequenceService ?? app(SequenceService::class);
+    }
+
     /**
      * إنشاء قيد أو سند مالي جديد مع تحديث الأرصدة الحالية والافتتاحية بأمان
      */
     public function createEntry(array $data): JournalEntry
     {
         return DB::transaction(function () use ($data) {
+            $fiscalYear = $this->fiscalYearService->resolveForEntryDate($data['entry_date']);
+
+            $entryNumber = !empty($data['entry_number'])
+                ? (string) $data['entry_number']
+                : $this->sequenceService->generateNumber(
+                    Sequence::MODEL_JOURNAL_ENTRY,
+                    null,
+                    $data['entry_date']
+                );
+
             // 1. إنشاء رأس القيد/السند
             $journalEntry = JournalEntry::create([
-                'entry_number' => $data['entry_number'],
-                'entry_date'   => $data['entry_date'],
-                'type'         => $data['type'],
-                'notes'        => $data['notes'] ?? null,
-                'user_id'      => Auth::id() ?? ($data['user_id'] ?? null),
+                'entry_number'   => $entryNumber,
+                'entry_date'     => $data['entry_date'],
+                'type'           => $data['type'],
+                'notes'          => $data['notes'] ?? null,
+                'user_id'        => Auth::id() ?? ($data['user_id'] ?? null),
+                'fiscal_year_id' => $fiscalYear?->id,
             ]);
 
             $accountChanges = [];
@@ -32,10 +57,14 @@ class JournalEntryService
             // جلب جميع الحسابات في الذاكرة لمرة واحدة لتسريع عملية تتبع شجرة الآباء
             $allAccounts = Account::all()->keyBy('id');
 
+            // التحقق الدفاعي من إلزامية وصلاحية مراكز التكلفة قبل تسجيل الأسطر
+            $this->validateLinesCostCenters($data['lines'], $allAccounts, (string) $data['type']);
+
             // 2. تسجيل الأسطر وتجميع الأثر المالي للحسابات العامة والمساندة
             foreach ($data['lines'] as $line) {
                 $journalEntry->lines()->create([
                     'account_id'      => $line['account_id'],
+                    'cost_center_id'  => $line['cost_center_id'] ?? null,
                     'debit'           => $line['debit'],
                     'credit'          => $line['credit'],
                     'line_notes'      => $line['line_notes'] ?? null,
@@ -81,8 +110,18 @@ class JournalEntryService
     public function updateEntry(
         JournalEntry $journalEntry,
         array $data,
-        bool $allowHistoricalUpdate = false
+        bool $allowHistoricalUpdate = false,
+        bool $allowClosingMutation = false
     ): JournalEntry {
+        if ($journalEntry->type === JournalEntry::TYPE_CLOSING && !$allowClosingMutation) {
+            throw ValidationException::withMessages([
+                'type' => ['لا يمكن تعديل قيد الإقفال السنوي مباشرة؛ يرجى إعادة فتح السنة المالية أولاً.'],
+            ]);
+        }
+
+        $this->fiscalYearService->assertEntryDateAllowed($journalEntry->entry_date);
+        $fiscalYear = $this->fiscalYearService->resolveForEntryDate($data['entry_date']);
+
         if (
             !$allowHistoricalUpdate
             && $journalEntry->type !== 'opening_balance'
@@ -91,7 +130,7 @@ class JournalEntryService
             throw new Exception('لا يمكن تعديل القيود أو السندات المالية العائدة لأيام سابقة مباشرة. يرجى إلغاؤها بقيد عكسي.');
         }
 
-        return DB::transaction(function () use ($journalEntry, $data) {
+        return DB::transaction(function () use ($journalEntry, $data, $fiscalYear) {
             $accountChanges = [];
             $subLedgerChanges = [];
             $allAccounts = Account::all()->keyBy('id');
@@ -128,16 +167,21 @@ class JournalEntryService
 
             // 3. تحديث بيانات رأس القيد/السند مع الإبقاء على السجل ورقمه
             $journalEntry->update([
-                'entry_number' => $data['entry_number'],
-                'entry_date'   => $data['entry_date'],
-                'type'         => $data['type'],
-                'notes'        => $data['notes'] ?? null,
+                'entry_number'   => !empty($data['entry_number']) ? $data['entry_number'] : $journalEntry->entry_number,
+                'entry_date'     => $data['entry_date'],
+                'type'           => $data['type'],
+                'notes'          => $data['notes'] ?? null,
+                'fiscal_year_id' => $fiscalYear?->id,
             ]);
+
+            // التحقق الدفاعي من إلزامية وصلاحية مراكز التكلفة للأسطر الجديدة قبل تعديل القيد
+            $this->validateLinesCostCenters($data['lines'], $allAccounts, (string) $data['type']);
 
             // 4. تطبيق الأثر المالي الجديد وتخزين الأسطر المعدلة
             foreach ($data['lines'] as $newLine) {
                 $journalEntry->lines()->create([
                     'account_id'      => $newLine['account_id'],
+                    'cost_center_id'  => $newLine['cost_center_id'] ?? null,
                     'debit'           => $newLine['debit'],
                     'credit'          => $newLine['credit'],
                     'line_notes'      => $newLine['line_notes'] ?? null,
@@ -175,8 +219,16 @@ class JournalEntryService
     /**
      * حذف قيد مالي (حذف ناعم) مع عكس الأثر من الأرصدة الافتتاحية والحالية تتابعياً
      */
-    public function deleteEntry(JournalEntry $journalEntry): bool
+    public function deleteEntry(JournalEntry $journalEntry, bool $allowClosingMutation = false): bool
     {
+        if ($journalEntry->type === JournalEntry::TYPE_CLOSING && !$allowClosingMutation) {
+            throw ValidationException::withMessages([
+                'type' => ['لا يمكن حذف قيد الإقفال السنوي مباشرة؛ يرجى إعادة فتح السنة المالية أولاً.'],
+            ]);
+        }
+
+        $this->fiscalYearService->assertEntryDateAllowed($journalEntry->entry_date);
+
         return DB::transaction(function () use ($journalEntry) {
             $accountChanges = [];
             $subLedgerChanges = [];
@@ -216,6 +268,58 @@ class JournalEntryService
             $journalEntry->lines()->delete();
             return $journalEntry->delete();
         });
+    }
+
+    /**
+     * التحقق الدفاعي من إلزامية مركز التكلفة للحسابات المفعّل عليها ومن صلاحية المركز المختار
+     *
+     * @throws ValidationException
+     */
+    private function validateLinesCostCenters(
+        array $lines,
+        \Illuminate\Support\Collection $allAccounts,
+        string $entryType = JournalEntry::TYPE_JOURNAL
+    ): void {
+        if ($entryType === JournalEntry::TYPE_CLOSING) {
+            return;
+        }
+
+        $costCenterIds = array_values(array_unique(array_filter(array_column($lines, 'cost_center_id'))));
+
+        $costCentersMap = !empty($costCenterIds)
+            ? CostCenter::whereIn('id', $costCenterIds)->get()->keyBy('id')
+            : collect();
+
+        $parentCostCenterIds = !empty($costCenterIds)
+            ? CostCenter::whereIn('parent_id', $costCenterIds)->pluck('parent_id')->unique()->all()
+            : [];
+
+        $errors = [];
+
+        foreach ($lines as $index => $line) {
+            $accountId = $line['account_id'] ?? null;
+            $costCenterId = !empty($line['cost_center_id']) ? (int) $line['cost_center_id'] : null;
+            $account = $accountId ? $allAccounts->get($accountId) : null;
+
+            if ($account && $account->requires_cost_center && !$costCenterId) {
+                $errors["lines.{$index}.cost_center_id"][] = "الحساب ({$account->name}) يتطلب تحديد مركز تكلفة.";
+            }
+
+            if ($costCenterId) {
+                $costCenter = $costCentersMap->get($costCenterId);
+                if (!$costCenter) {
+                    $errors["lines.{$index}.cost_center_id"][] = 'مركز التكلفة المحدد غير موجود.';
+                } elseif (!$costCenter->is_active) {
+                    $errors["lines.{$index}.cost_center_id"][] = 'مركز التكلفة المحدد غير مفعل حالياً.';
+                } elseif (in_array($costCenterId, $parentCostCenterIds, true)) {
+                    $errors["lines.{$index}.cost_center_id"][] = 'لا يمكن الربط المباشر بمركز تكلفة رئيسي له فروع. يرجى اختيار مركز فرعي نهائي.';
+                }
+            }
+        }
+
+        if (!empty($errors)) {
+            throw ValidationException::withMessages($errors);
+        }
     }
 
     /**
@@ -261,7 +365,11 @@ class JournalEntryService
         float $credit,
         array &$subChanges
     ): void {
-        if (str_contains(strtolower($type), 'supplier')) {
+        if (
+            str_contains(strtolower($type), 'supplier')
+            || $type === \App\Models\SalesRepresentative::class
+            || $type === \App\Models\Employee::class
+        ) {
             $netEffect = $credit - $debit;
         } else {
             $netEffect = $debit - $credit;

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\SequenceService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -18,6 +19,10 @@ class Voucher extends Model
         'voucher_sequence',
         'voucher_number',
         'account_id',
+        'cost_center_id',
+        'sales_representative_id',
+        'commission_rate',
+        'commission_amount',
         'sub_ledger_type',
         'sub_ledger_id',
         'payment_method',
@@ -32,9 +37,13 @@ class Voucher extends Model
     ];
 
     protected $casts = [
-        'voucher_sequence' => 'integer',
-        'amount'           => 'float',
-        'voucher_date'     => 'datetime',
+        'voucher_sequence'        => 'integer',
+        'cost_center_id'          => 'integer',
+        'sales_representative_id' => 'integer',
+        'commission_rate'         => 'float',
+        'commission_amount'       => 'float',
+        'amount'                  => 'float',
+        'voucher_date'            => 'datetime',
     ];
 
     /**
@@ -45,15 +54,18 @@ class Voucher extends Model
         parent::boot();
 
         static::creating(function ($voucher) {
-            $lastSequence = self::withTrashed()
-                ->where('voucher_type', $voucher->voucher_type)
-                ->max('voucher_sequence');
+            $documentCode = $voucher->voucher_type === 'receipt'
+                ? Sequence::MODEL_VOUCHER_RECEIPT
+                : Sequence::MODEL_VOUCHER_PAYMENT;
 
-            $nextSequence = $lastSequence ? $lastSequence + 1 : 1;
-            $voucher->voucher_sequence = $nextSequence;
+            $generated = app(SequenceService::class)->generate(
+                $documentCode,
+                $voucher->cost_center_id ? (int) $voucher->cost_center_id : null,
+                $voucher->voucher_date
+            );
 
-            $prefix = $voucher->voucher_type === 'payment' ? 'PAY-' : 'REC-';
-            $voucher->voucher_number = $prefix . str_pad($nextSequence, 4, '0', STR_PAD_LEFT);
+            $voucher->voucher_sequence = $generated['sequence'];
+            $voucher->voucher_number   = $generated['number'];
         });
     }
 
@@ -63,6 +75,22 @@ class Voucher extends Model
     public function account(): BelongsTo
     {
         return $this->belongsTo(Account::class, 'account_id');
+    }
+
+    /**
+     * ارتباط السند بمركز التكلفة (اختياري)
+     */
+    public function costCenter(): BelongsTo
+    {
+        return $this->belongsTo(CostCenter::class, 'cost_center_id');
+    }
+
+    /**
+     * ارتباط سند القبض بمندوب المبيعات المحصّل (اختياري)
+     */
+    public function salesRepresentative(): BelongsTo
+    {
+        return $this->belongsTo(SalesRepresentative::class, 'sales_representative_id');
     }
 
     /**

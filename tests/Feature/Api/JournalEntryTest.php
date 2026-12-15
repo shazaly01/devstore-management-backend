@@ -119,7 +119,8 @@ class JournalEntryTest extends ApiTestCase
                 'message' => 'تم تسجيل القيد المالي وتحديث أرصدة الحسابات بنجاح.'
             ]);
 
-        $this->assertDatabaseHas('journal_entries', ['entry_number' => 'JV-1001']);
+        $expectedEntryNumber = 'JE-' . now()->year . '-00001';
+        $this->assertDatabaseHas('journal_entries', ['entry_number' => $expectedEntryNumber]);
 
         $this->leafAccount1->refresh();
         $this->leafAccount2->refresh();

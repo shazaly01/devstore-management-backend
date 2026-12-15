@@ -49,7 +49,7 @@ class ImportDataService
                     'price_list_id'   => !empty($data['price_list_id']) ? (int)$data['price_list_id'] : null,
                 ]);
 
-                if ($openingBalance > 0) {
+                if (round($openingBalance, 2) != 0.0) {
                     $this->openingBalanceService->syncOpeningBalance($customer, $openingBalance);
                 }
 
@@ -83,7 +83,7 @@ class ImportDataService
                     'current_balance' => 0.00,
                 ]);
 
-                if ($openingBalance > 0) {
+                if (round($openingBalance, 2) != 0.0) {
                     $this->openingBalanceService->syncOpeningBalance($supplier, $openingBalance);
                 }
 

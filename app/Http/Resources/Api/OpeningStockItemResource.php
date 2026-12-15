@@ -38,6 +38,17 @@ class OpeningStockItemResource extends JsonResource
             'quantity'               => (float) $this->quantity,
             'unit_cost'              => (float) $this->unit_cost,
             'subtotal'               => (float) $this->subtotal,
+            'available_units'        => $this->when(
+                $this->item && $this->item->relationLoaded('units'),
+                fn () => $this->item->units->map(fn ($itemUnit) => [
+                    'id'                => $itemUnit->id,
+                    'unit_id'           => $itemUnit->unit_id,
+                    'unit_name'         => $itemUnit->unit?->name ?? null,
+                    'conversion_factor' => (float) $itemUnit->conversion_factor,
+                    'cost'              => (float) $itemUnit->cost,
+                    'price'             => (float) $itemUnit->price,
+                ])->values()
+            ),
         ];
     }
 }

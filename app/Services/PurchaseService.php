@@ -116,6 +116,7 @@ class PurchaseService
                 'items.itemUnit.unit',
                 'currency',
                 'store',
+                'costCenter',
                 'treasury',
                 'bank',
                 'supplier',
@@ -226,6 +227,7 @@ class PurchaseService
                 'items.itemUnit.unit',
                 'currency',
                 'store',
+                'costCenter',
                 'treasury',
                 'bank',
                 'supplier',
@@ -303,6 +305,7 @@ class PurchaseService
                 'items.itemUnit.unit',
                 'currency',
                 'store',
+                'costCenter',
                 'treasury',
                 'bank',
                 'supplier',
@@ -663,6 +666,7 @@ class PurchaseService
         if ($purchase->invoice_type === 'purchase') {
             $lines[] = [
                 'account_id'      => $inventoryAccount->id,
+                'cost_center_id'  => $purchase->cost_center_id,
                 'sub_ledger_type' => Store::class,
                 'sub_ledger_id'   => $purchase->store_id,
                 'debit'           => $purchase->grand_total,
@@ -690,6 +694,7 @@ class PurchaseService
 
             $lines[] = [
                 'account_id'      => $inventoryAccount->id,
+                'cost_center_id'  => $purchase->cost_center_id,
                 'sub_ledger_type' => Store::class,
                 'sub_ledger_id'   => $purchase->store_id,
                 'debit'           => 0.00,

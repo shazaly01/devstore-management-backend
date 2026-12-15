@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\SequenceService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -23,6 +24,7 @@ class Purchase extends Model
         'invoice_number',
         'parent_id',
         'store_id',
+        'cost_center_id',
         'treasury_id',      // [تحديث مالي]: إدراج الحقل ماليّاً لقنوات الصرف النقدي فور الحفظ
         'bank_id',          // [تحديث مالي]: إدراج الحقل ماليّاً لقنوات الصرف الإلكتروني (الشبكة)
         'supplier_id',
@@ -44,6 +46,7 @@ class Purchase extends Model
     protected $casts = [
         'update_pricing'   => 'boolean',
         'invoice_sequence' => 'integer',
+        'cost_center_id'   => 'integer',
         'currency_id'      => 'integer',
         'exchange_rate'    => 'float',
         'confirmed_by'     => 'integer',
@@ -67,26 +70,18 @@ class Purchase extends Model
                 $purchase->status = self::STATUS_CONFIRMED;
             }
 
-            // 1. الحصول على أعلى قيمة مسلسلة من الفواتير غير المحذوفة فقط
-            $lastSequence = self::where('invoice_type', $purchase->invoice_type)
-                ->whereNull('deleted_at')
-                ->max('invoice_sequence');
+            $documentCode = $purchase->invoice_type === 'return'
+                ? Sequence::MODEL_PURCHASE_RETURN
+                : Sequence::MODEL_PURCHASE_INVOICE;
 
-            $nextSequence = $lastSequence ? $lastSequence + 1 : 1;
+            $generated = app(SequenceService::class)->generate(
+                $documentCode,
+                $purchase->cost_center_id ? (int) $purchase->cost_center_id : null,
+                $purchase->invoice_date
+            );
 
-            // 2. التحقق الدفاعي: التأكد من أن الرقم المسلسل التالي غير مستخدم حتى في الفواتير المحذوفة ناعماً
-            while (self::withTrashed()
-                ->where('invoice_type', $purchase->invoice_type)
-                ->where('invoice_sequence', $nextSequence)
-                ->exists()
-            ) {
-                $nextSequence++;
-            }
-
-            // 3. تعيين القيم الجديدة
-            $purchase->invoice_sequence = $nextSequence;
-            $prefix = $purchase->invoice_type === 'purchase' ? 'PUR-' : 'PR-';
-            $purchase->invoice_number = $prefix . str_pad($nextSequence, 4, '0', STR_PAD_LEFT);
+            $purchase->invoice_sequence = $generated['sequence'];
+            $purchase->invoice_number   = $generated['number'];
         });
     }
 
@@ -144,6 +139,14 @@ class Purchase extends Model
     public function store(): BelongsTo
     {
         return $this->belongsTo(Store::class, 'store_id');
+    }
+
+    /**
+     * ارتباط الفاتورة بمركز التكلفة (اختياري)
+     */
+    public function costCenter(): BelongsTo
+    {
+        return $this->belongsTo(CostCenter::class, 'cost_center_id');
     }
 
     /**

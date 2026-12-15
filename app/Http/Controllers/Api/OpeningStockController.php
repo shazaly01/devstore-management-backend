@@ -12,6 +12,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Validation\ValidationException;
+use Exception;
 
 class OpeningStockController extends Controller
 {
@@ -31,15 +33,24 @@ class OpeningStockController extends Controller
     {
         $this->authorize('viewAny', OpeningStock::class);
 
-        $relations = ['store', 'user', 'journalEntry', 'items.item', 'items.itemUnit.unit'];
+        $relations = ['store', 'user', 'journalEntry', 'items.item.units.unit', 'items.itemUnit.unit'];
         if (Setting::get('inventory_enable_batches', false)) {
             $relations[] = 'items.batch';
         }
 
         // شحن الأصناف ومصفوفة وحداتها الجديدة مسبقاً لحماية الخادم من استعلامات N+1
         $openingStocks = OpeningStock::with($relations)
+            ->when($request->filled('store_id'), fn ($q) => $q->where('store_id', $request->integer('store_id')))
+            ->when($request->filled('search'), function ($q) use ($request) {
+                $search = trim((string) $request->input('search'));
+                $q->where(function ($sub) use ($search) {
+                    $sub->where('opening_number', 'like', "%{$search}%")
+                        ->orWhere('notes', 'like', "%{$search}%");
+                });
+            })
+            ->latest('opening_date')
             ->latest('id')
-            ->paginate($request->get('per_page', 15));
+            ->paginate((int) $request->get('per_page', 15));
 
         return OpeningStockResource::collection($openingStocks)->response();
     }
@@ -51,18 +62,33 @@ class OpeningStockController extends Controller
     {
         $this->authorize('create', OpeningStock::class);
 
-        $openingStock = $this->openingStockService->createOpeningStock(
-            $request->validated(),
-            Auth::id()
-        );
+        try {
+            $openingStock = $this->openingStockService->createOpeningStock(
+                $request->validated(),
+                Auth::id()
+            );
 
-        return (new OpeningStockResource($openingStock))
-            ->additional([
-                'success' => true,
-                'message' => 'تم حفظ مستند بضاعة أول المدة، وحقن الكميات بالمخازن وتوليد القيد التأسيسي بنجاح.'
-            ])
-            ->response()
-            ->setStatusCode(201);
+            return (new OpeningStockResource($openingStock))
+                ->additional([
+                    'success' => true,
+                    'message' => 'تم حفظ مستند بضاعة أول المدة، وحقن الكميات بالمخازن وتوليد القيد التأسيسي بنجاح.'
+                ])
+                ->response()
+                ->setStatusCode(201);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
     }
 
     /**
@@ -72,7 +98,7 @@ class OpeningStockController extends Controller
     {
         $this->authorize('view', $openingStock);
 
-        $relations = ['items.item', 'items.itemUnit.unit', 'store', 'user', 'journalEntry'];
+        $relations = ['items.item.units.unit', 'items.itemUnit.unit', 'store', 'user', 'journalEntry'];
         if (Setting::get('inventory_enable_batches', false)) {
             $relations[] = 'items.batch';
         }
@@ -91,18 +117,33 @@ class OpeningStockController extends Controller
     {
         $this->authorize('update', $openingStock);
 
-        $updatedStock = $this->openingStockService->updateOpeningStock(
-            $openingStock,
-            $request->validated(),
-            Auth::id()
-        );
+        try {
+            $updatedStock = $this->openingStockService->updateOpeningStock(
+                $openingStock,
+                $request->validated(),
+                Auth::id()
+            );
 
-        return (new OpeningStockResource($updatedStock))
-            ->additional([
-                'success' => true,
-                'message' => 'تم تحديث مستند بضاعة أول المدة وإعادة احتساب الأثر المخزني والمالي بنجاح.'
-            ])
-            ->response();
+            return (new OpeningStockResource($updatedStock))
+                ->additional([
+                    'success' => true,
+                    'message' => 'تم تحديث مستند بضاعة أول المدة وإعادة احتساب الأثر المخزني والمالي بنجاح.'
+                ])
+                ->response();
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
     }
 
     /**
@@ -112,11 +153,26 @@ class OpeningStockController extends Controller
     {
         $this->authorize('delete', $openingStock);
 
-        $this->openingStockService->deleteOpeningStock($openingStock);
+        try {
+            $this->openingStockService->deleteOpeningStock($openingStock);
 
-        return response()->json([
-            'success' => true,
-            'message' => 'تم حذف مستند بضاعة أول المدة ناعماً وعكس كامل أثره المالي واللوجستي من الدفاتر والمخازن.'
-        ]);
+            return response()->json([
+                'success' => true,
+                'message' => 'تم حذف مستند بضاعة أول المدة ناعماً وعكس كامل أثره المالي واللوجستي من الدفاتر والمخازن.'
+            ]);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
     }
 }

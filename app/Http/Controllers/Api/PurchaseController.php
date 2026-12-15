@@ -32,6 +32,7 @@ class PurchaseController extends Controller
     {
         $relations = [
             'store',
+            'costCenter',
             'treasury',
             'bank',
             'currency',
@@ -77,6 +78,12 @@ class PurchaseController extends Controller
             $query->where('store_id', $request->input('store_id'));
         }
 
+        if ($request->user()?->cost_center_id) {
+            $query->where('cost_center_id', (int) $request->user()->cost_center_id);
+        } elseif ($request->filled('cost_center_id')) {
+            $query->where('cost_center_id', $request->input('cost_center_id'));
+        }
+
         if ($request->filled('supplier_id')) {
             $query->where('supplier_id', $request->input('supplier_id'));
         }
@@ -100,7 +107,7 @@ class PurchaseController extends Controller
                 $request->user()->id
             );
 
-            $purchase->load(['store', 'treasury', 'bank', 'currency', 'supplier', 'user', 'confirmer']);
+            $purchase->load(['store', 'costCenter', 'treasury', 'bank', 'currency', 'supplier', 'user', 'confirmer']);
 
             $message = $purchase->isDraft()
                 ? 'تم حفظ فاتورة المشتريات في وضع المسودة بنجاح.'
@@ -130,14 +137,17 @@ class PurchaseController extends Controller
     /**
      * عرض تفاصيل فاتورة مشتريات معينة مع كافة سطورها وعلاقاتها الشجرية والمالية (للتعديل والطباعة)
      */
-    public function show(Purchase $purchase): JsonResponse
+    public function show(Request $request, Purchase $purchase): JsonResponse
     {
+        $this->assertUserCanAccessPurchase($request, $purchase);
+
         $relations = [
             'items.purchase',
             'items.item.stocks',
             'items.item.units.unit',
             'items.itemUnit.unit',
             'store',
+            'costCenter',
             'treasury',
             'bank',
             'currency',
@@ -165,6 +175,8 @@ class PurchaseController extends Controller
      */
     public function update(UpdatePurchaseRequest $request, Purchase $purchase): JsonResponse
     {
+        $this->assertUserCanAccessPurchase($request, $purchase);
+
         try {
             $updatedPurchase = $this->purchaseService->updatePurchase(
                 $purchase,
@@ -172,7 +184,7 @@ class PurchaseController extends Controller
                 $request->user()->id
             );
 
-            $updatedPurchase->load(['store', 'treasury', 'bank', 'currency', 'supplier', 'user', 'confirmer']);
+            $updatedPurchase->load(['store', 'costCenter', 'treasury', 'bank', 'currency', 'supplier', 'user', 'confirmer']);
 
             $message = $updatedPurchase->isDraft()
                 ? 'تم تحديث مسودة المشتريات بنجاح.'
@@ -205,6 +217,7 @@ class PurchaseController extends Controller
     public function confirm(Request $request, Purchase $purchase): JsonResponse
     {
         $this->authorize('confirm', $purchase);
+        $this->assertUserCanAccessPurchase($request, $purchase);
 
         $validated = $request->validate([
             'update_pricing' => ['nullable', 'boolean'],
@@ -221,7 +234,7 @@ class PurchaseController extends Controller
                 $updatePricing
             );
 
-            $confirmedPurchase->load(['store', 'treasury', 'bank', 'currency', 'supplier', 'user', 'confirmer']);
+            $confirmedPurchase->load(['store', 'costCenter', 'treasury', 'bank', 'currency', 'supplier', 'user', 'confirmer']);
 
             return response()->json([
                 'success' => true,
@@ -247,8 +260,10 @@ class PurchaseController extends Controller
     /**
      * الحذف الأرشيفي للفاتورة وعكس كافة حركاتها المخزنية والمالية من دفاتر اليومية (إن كانت مؤكدة)
      */
-    public function destroy(Purchase $purchase): JsonResponse
+    public function destroy(Request $request, Purchase $purchase): JsonResponse
     {
+        $this->assertUserCanAccessPurchase($request, $purchase);
+
         try {
             $wasDraft = $purchase->isDraft();
 
@@ -275,6 +290,17 @@ class PurchaseController extends Controller
                 'success' => false,
                 'message' => 'فشلت عملية الحذف: ' . $e->getMessage(),
             ], 500);
+        }
+    }
+
+    /**
+     * منع موظف الفرع المربوط بمركز تكلفة من الوصول لفواتير مشتريات فرع آخر
+     */
+    private function assertUserCanAccessPurchase(Request $request, Purchase $purchase): void
+    {
+        $userCostCenterId = $request->user()?->cost_center_id;
+        if ($userCostCenterId && (int) $purchase->cost_center_id !== (int) $userCostCenterId) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى فواتير تابعة لمركز تكلفة آخر.');
         }
     }
 }

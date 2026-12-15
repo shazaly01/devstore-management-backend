@@ -8,6 +8,7 @@ use App\Models\JournalEntry;
 use App\Models\Account;
 use App\Models\Item;
 use App\Models\ItemUnit;
+use App\Models\Store;
 use App\Models\Unit;
 use App\Services\StockMovementService;
 use App\Services\JournalEntryService;
@@ -130,7 +131,7 @@ class OpeningStockService
             $journalEntry = $this->generateOpeningStockJournal($openingStock, $totalValue, $userId);
             $openingStock->update(['journal_entry_id' => $journalEntry->id]);
 
-            return $openingStock->load(['items.item', 'items.batch', 'items.itemUnit.unit', 'store', 'user']);
+            return $openingStock->load(['items.item.units.unit', 'items.batch', 'items.itemUnit.unit', 'store', 'user', 'journalEntry']);
         });
     }
 
@@ -252,7 +253,7 @@ class OpeningStockService
             $journalEntry = $this->generateOpeningStockJournal($openingStock, $totalValue, $userId);
             $openingStock->update(['journal_entry_id' => $journalEntry->id]);
 
-            return $openingStock->refresh()->load(['items.item', 'items.batch', 'items.itemUnit.unit', 'store', 'user']);
+            return $openingStock->refresh()->load(['items.item.units.unit', 'items.batch', 'items.itemUnit.unit', 'store', 'user', 'journalEntry']);
         });
     }
 
@@ -292,10 +293,12 @@ class OpeningStockService
 
         $lines = [
             [
-                'account_id' => $inventoryAccount->id,
-                'debit'      => $totalValue,
-                'credit'     => 0.00,
-                'line_notes' => 'قيد مدين لإثبات قيمة بضاعة أول المدة الواردة للمستودع بموجب مستند: ' . $openingStock->opening_number,
+                'account_id'      => $inventoryAccount->id,
+                'sub_ledger_type' => Store::class,
+                'sub_ledger_id'   => $openingStock->store_id,
+                'debit'           => $totalValue,
+                'credit'          => 0.00,
+                'line_notes'      => 'قيد مدين لإثبات قيمة بضاعة أول المدة الواردة للمستودع بموجب مستند: ' . $openingStock->opening_number,
             ],
             [
                 'account_id' => $assetCapitalAccount->id,
@@ -308,7 +311,7 @@ class OpeningStockService
         return $this->journalService->createEntry([
             'entry_number' => $openingStock->opening_number,
             'entry_date'   => Carbon::parse($openingStock->opening_date)->format('Y-m-d'),
-            'type'         => 'journal',
+            'type'         => JournalEntry::TYPE_OPENING_BALANCE,
             'notes'        => $openingStock->notes ?? 'قيد تأسيسي تلقائي متوازن ناتج عن مستند بضاعة أول المدة',
             'user_id'      => $userId,
             'lines'        => $lines

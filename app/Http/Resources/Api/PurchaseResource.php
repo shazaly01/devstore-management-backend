@@ -39,6 +39,9 @@ class PurchaseResource extends JsonResource
             'store_id'          => $this->store_id,
             'store_name'        => $this->store->name ?? null,
 
+            'cost_center_id'    => $this->cost_center_id,
+            'cost_center_name'  => $this->whenLoaded('costCenter', fn () => $this->costCenter?->name),
+
             'treasury_id'       => $this->treasury_id,
             'treasury_name'     => $this->treasury->name ?? null, // اسم الخزنة الصارفة ماليّاً للسيولة النقدية
 

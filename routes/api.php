@@ -15,6 +15,8 @@ use App\Http\Controllers\Api\AccountController;
 use App\Http\Controllers\Api\TreasuryController;
 use App\Http\Controllers\Api\BankController;
 use App\Http\Controllers\Api\ExpenseController;
+use App\Http\Controllers\Api\FiscalYearController;
+use App\Http\Controllers\Api\CostCenterController;
 use App\Http\Controllers\Api\JournalEntryController;
 use App\Http\Controllers\Api\CategoryController;
 use App\Http\Controllers\Api\UnitController;
@@ -30,6 +32,7 @@ use App\Http\Controllers\Api\SaleInstallmentController;
 use App\Http\Controllers\Api\CustomerController;
 use App\Http\Controllers\Api\SupplierController;
 use App\Http\Controllers\Api\EmployeeController;
+use App\Http\Controllers\Api\SalesRepresentativeController;
 
 // --- استيراد متحكمات قسم التقارير الموحد المحدثة ---
 use App\Http\Controllers\Api\Reports\InventoryReportController;
@@ -137,10 +140,27 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('customers', CustomerController::class);
     Route::apiResource('suppliers', SupplierController::class);
     Route::apiResource('employees', EmployeeController::class);
+    Route::apiResource('sales-representatives', SalesRepresentativeController::class)->parameters([
+        'sales-representatives' => 'sales_representative'
+    ]);
 
     // 8. إدارة القيود اليومية وسندات الصرف والقبض المركبة
     Route::apiResource('journal-entries', JournalEntryController::class)->parameters([
         'journal-entries' => 'journal_entry'
+    ]);
+
+    // 8أ. إدارة السنوات المالية
+    Route::post('fiscal-years/{fiscal_year}/close', [FiscalYearController::class, 'close'])
+        ->name('fiscal-years.close');
+    Route::post('fiscal-years/{fiscal_year}/reopen', [FiscalYearController::class, 'reopen'])
+        ->name('fiscal-years.reopen');
+    Route::apiResource('fiscal-years', FiscalYearController::class)->parameters([
+        'fiscal-years' => 'fiscal_year'
+    ]);
+
+    // 8ب. إدارة مراكز التكلفة
+    Route::apiResource('cost-centers', CostCenterController::class)->parameters([
+        'cost-centers' => 'cost_center'
     ]);
 
     // -------------------------------------------------------------
@@ -251,14 +271,19 @@ Route::middleware('auth:sanctum')->group(function () {
         // ب. التقارير الماليّة والمحاسبيّة الحركية والقوائم الختامية
         Route::get('financial/account-ledger', [FinancialReportController::class, 'accountLedger']);
         Route::get('financial/sub-ledger', [FinancialReportController::class, 'subLedgerStatement']);
+        Route::get('financial/sub-ledger-summary', [FinancialReportController::class, 'subLedgerSummary']);
         Route::get('financial/trial-balance', [FinancialReportController::class, 'trialBalance']);
         Route::get('financial/income-statement', [FinancialReportController::class, 'incomeStatement']);
+        Route::get('financial/profit-and-loss', [FinancialReportController::class, 'profitAndLoss']);
         Route::get('financial/balance-sheet', [FinancialReportController::class, 'balanceSheet']);
+        Route::get('financial/cash-flow', [FinancialReportController::class, 'cashFlow']);
 
-        // جـ. تقارير المبيعات وتحليل الأصناف والخدمات
+        // جـ. تقارير المبيعات وتحليل الأصناف والخدمات وأداء المناديب
         Route::get('sales/items-search', [SalesReportController::class, 'searchItems'])
             ->middleware('can:report.financial');
         Route::get('sales/items-summary', [SalesReportController::class, 'itemsSummary'])
+            ->middleware('can:report.financial');
+        Route::get('sales/representatives-performance', [SalesReportController::class, 'representativesPerformance'])
             ->middleware('can:report.financial');
 
     });
@@ -267,7 +292,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // 11. بيانات المستخدم الحالي وتسجيل الخروج
     Route::get('/user', function (Request $request) {
-        $user = $request->user()->load('roles:id,name', 'roles.permissions:id,name');
+        $user = $request->user()->load('roles:id,name', 'roles.permissions:id,name', 'costCenter:id,code,name,is_active');
         return response()->json($user);
     });
     Route::post('/logout', [AuthController::class, 'logout']);

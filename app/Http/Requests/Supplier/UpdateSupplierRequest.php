@@ -23,7 +23,7 @@ class UpdateSupplierRequest extends FormRequest
             'name'            => ['required', 'string', 'max:255'],
             'phone'           => ['nullable', 'string', 'max:50'],
             'tax_number'      => ['nullable', 'string', 'max:50'],
-            'opening_balance' => ['nullable', 'numeric', 'min:0'], // استقبال وتأمين الرصيد الافتتاحي المعدل للمورد
+            'opening_balance' => ['nullable', 'numeric'], // استقبال وتأمين الرصيد الافتتاحي المعدل للمورد (يسمح بالسالب للدفعات المقدمة)
         ];
     }
 
@@ -39,7 +39,6 @@ class UpdateSupplierRequest extends FormRequest
             'phone.max'                => 'رقم الهاتف طويل جداً، الحد الأقصى 50 حرفاً.',
             'tax_number.max'           => 'الرقم الضريبي طويل جداً، الحد الأقصى 50 حرفاً.',
             'opening_balance.numeric'  => 'يجب أن يكون الرصيد الافتتاحي المعدل قيمة رقمية.',
-            'opening_balance.min'      => 'لا يمكن أن يكون الرصيد الافتتاحي المعدل بالسالب.',
         ];
     }
 }

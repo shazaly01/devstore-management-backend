@@ -62,12 +62,12 @@ class SupplierController extends Controller
                 'current_balance' => 0.00,
             ]);
 
-            // 2. استدعاء السرفيس الوسيط لتوليد القيد الدائن الموازن وتحديث الأرصدة الفيزيائية
-            if (isset($validatedData['opening_balance']) && (float)$validatedData['opening_balance'] > 0) {
+            // 2. استدعاء السرفيس الوسيط لتوليد القيد الموازن وتحديث الأرصدة الفيزيائية
+            if (isset($validatedData['opening_balance']) && round((float)$validatedData['opening_balance'], 2) != 0.0) {
                 $this->openingBalanceService->syncOpeningBalance($supplier, (float)$validatedData['opening_balance']);
             }
 
-            $supplier->load('account');
+            $supplier->refresh()->load('account');
 
             return response()->json([
                 'success' => true,
@@ -108,11 +108,11 @@ class SupplierController extends Controller
             ]);
 
             // 2. تحديث ومزامنة الرصيد الافتتاحي (استراتيجية مسح الأثر المحاسبي القديم وإعادة البناء)
-            if (isset($validatedData['opening_balance'])) {
-                $this->openingBalanceService->syncOpeningBalance($supplier, (float)$validatedData['opening_balance']);
+            if (array_key_exists('opening_balance', $validatedData)) {
+                $this->openingBalanceService->syncOpeningBalance($supplier, (float) ($validatedData['opening_balance'] ?? 0));
             }
 
-            $supplier->load('account')
+            $supplier->refresh()->load('account')
                      ->loadSum('journalLines', 'debit')
                      ->loadSum('journalLines', 'credit');
 

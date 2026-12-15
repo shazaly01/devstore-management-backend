@@ -10,6 +10,7 @@ use App\Models\Customer;
 use App\Models\Account;
 use App\Services\SubLedgerOpeningBalanceService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class CustomerController extends Controller
@@ -27,10 +28,13 @@ class CustomerController extends Controller
     /**
      * عرض قائمة العملاء مع حساب الأرصدة الفعلية برمجياً وتحميل فئة الأسعار
      */
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
-        // تم تضمين 'priceList' في الـ Eager Loading لشحن الفئة فوراً للفرونت إند
-        $customers = Customer::with(['account', 'priceList'])
+        // تم تضمين 'priceList' و 'salesRepresentative' في الـ Eager Loading لشحن البيانات فوراً للفرونت إند
+        $customers = Customer::with(['account', 'priceList', 'salesRepresentative'])
+                             ->when($request->filled('sales_representative_id'), function ($query) use ($request) {
+                                 $query->where('sales_representative_id', $request->input('sales_representative_id'));
+                             })
                              ->withSum('journalLines', 'debit')
                              ->withSum('journalLines', 'credit')
                              ->latest()
@@ -60,18 +64,19 @@ class CustomerController extends Controller
                 'email'           => $validatedData['email'] ?? null,
                 'credit_limit'    => $validatedData['credit_limit'] ?? 0.00,
                 'account_id'      => $parentAccount->id,
-                'opening_balance' => 0.00,
-                'current_balance' => 0.00,
-                'price_list_id'   => $validatedData['price_list_id'] ?? null,
+                'opening_balance'         => 0.00,
+                'current_balance'         => 0.00,
+                'price_list_id'           => $validatedData['price_list_id'] ?? null,
+                'sales_representative_id' => $validatedData['sales_representative_id'] ?? null,
             ]);
 
-            // 2. استدعاء السرفيس لتوليد القيد المدين الموازن وتحديث أرصدة الشجرة والعميل
-            if (isset($validatedData['opening_balance']) && (float)$validatedData['opening_balance'] > 0) {
+            // 2. استدعاء السرفيس لتوليد القيد الموازن وتحديث أرصدة الشجرة والعميل
+            if (isset($validatedData['opening_balance']) && round((float)$validatedData['opening_balance'], 2) != 0.0) {
                 $this->openingBalanceService->syncOpeningBalance($customer, (float)$validatedData['opening_balance']);
             }
 
-            // تحميل علاقة فئة السعر لعرض البيانات مكتملة في الاستجابة
-            $customer->load(['account', 'priceList']);
+            // تحميل علاقة فئة السعر والمندوب بعد تحديث الأرصدة الفعلية
+            $customer->refresh()->load(['account', 'priceList', 'salesRepresentative']);
 
             return response()->json([
                 'success' => true,
@@ -86,8 +91,8 @@ class CustomerController extends Controller
      */
     public function show(Customer $customer): JsonResponse
     {
-        // تحميل علاقة فئة السعر للعميل المستهدف
-        $customer->load(['account', 'priceList'])
+        // تحميل علاقة فئة السعر والمندوب للعميل المستهدف
+        $customer->load(['account', 'priceList', 'salesRepresentative'])
                  ->loadSum('journalLines', 'debit')
                  ->loadSum('journalLines', 'credit');
 
@@ -110,17 +115,18 @@ class CustomerController extends Controller
                 'name'          => $validatedData['name'],
                 'phone'         => array_key_exists('phone', $validatedData) ? $validatedData['phone'] : $customer->phone,
                 'email'         => array_key_exists('email', $validatedData) ? $validatedData['email'] : $customer->email,
-                'credit_limit'  => array_key_exists('credit_limit', $validatedData) ? ($validatedData['credit_limit'] ?? 0.00) : $customer->credit_limit,
-                'price_list_id' => array_key_exists('price_list_id', $validatedData) ? $validatedData['price_list_id'] : $customer->price_list_id,
+                'credit_limit'            => array_key_exists('credit_limit', $validatedData) ? ($validatedData['credit_limit'] ?? 0.00) : $customer->credit_limit,
+                'price_list_id'           => array_key_exists('price_list_id', $validatedData) ? $validatedData['price_list_id'] : $customer->price_list_id,
+                'sales_representative_id' => array_key_exists('sales_representative_id', $validatedData) ? $validatedData['sales_representative_id'] : $customer->sales_representative_id,
             ]);
 
             // 2. مزامنة الرصيد الافتتاحي المضمن (استراتيجية مسح الأثر المحاسبي القديم وإعادة البناء)
-            if (isset($validatedData['opening_balance'])) {
-                $this->openingBalanceService->syncOpeningBalance($customer, (float)$validatedData['opening_balance']);
+            if (array_key_exists('opening_balance', $validatedData)) {
+                $this->openingBalanceService->syncOpeningBalance($customer, (float) ($validatedData['opening_balance'] ?? 0));
             }
 
-            // إعادة تحميل الكائن بالروابط وفئة الأسعار المحدثة لوزن مصفوفة الـ JSON المرسلة
-            $customer->load(['account', 'priceList'])
+            // إعادة تحميل الكائن بالروابط وفئة الأسعار والمندوب لوزن مصفوفة الـ JSON المرسلة
+            $customer->refresh()->load(['account', 'priceList', 'salesRepresentative'])
                      ->loadSum('journalLines', 'debit')
                      ->loadSum('journalLines', 'credit');
 

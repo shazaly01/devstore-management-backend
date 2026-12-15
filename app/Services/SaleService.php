@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Sale;
 use App\Models\SaleItemBatch;
+use App\Models\SalesRepresentative;
 use App\Models\JournalEntry;
 use App\Models\Account;
 use App\Models\Customer;
@@ -57,7 +58,7 @@ class SaleService
      */
     public function getPaginatedSales(array $filters = [], int $perPage = 15)
     {
-        $relations = ['store', 'customer', 'user', 'items.item', 'items.itemUnit.unit', 'treasury', 'bank'];
+        $relations = ['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'items.item', 'items.itemUnit.unit', 'treasury', 'bank'];
 
         if (Setting::get('inventory_enable_batches', false)) {
             $relations[] = 'items.batch';
@@ -86,8 +87,16 @@ class SaleService
             $query->where('store_id', $filters['store_id']);
         }
 
+        if (!empty($filters['cost_center_id'])) {
+            $query->where('cost_center_id', $filters['cost_center_id']);
+        }
+
         if (!empty($filters['customer_id'])) {
             $query->where('customer_id', $filters['customer_id']);
+        }
+
+        if (!empty($filters['sales_representative_id'])) {
+            $query->where('sales_representative_id', $filters['sales_representative_id']);
         }
 
         if (!empty($filters['from_date'])) {
@@ -201,6 +210,7 @@ class SaleService
             );
 
             unset($saleData['items'], $saleData['installments']);
+            $saleData = array_merge($saleData, $this->resolveSalesRepresentativeCommission($saleData));
             $sale = Sale::create($saleData);
 
             // تجهيز سجل المرتجعات السابقة للفاتورة الأم في حال كان المستند مرتجع مبيعات
@@ -337,7 +347,7 @@ class SaleService
                 }
             }
 
-            $relations = ['items.itemUnit.unit'];
+            $relations = ['items.itemUnit.unit', 'salesRepresentative'];
             if (Setting::get('inventory_enable_batches', false)) {
                 $relations[] = 'items.batch';
                 $relations[] = 'items.batchAllocations';
@@ -402,6 +412,7 @@ class SaleService
             );
 
             unset($data['items'], $data['installments']);
+            $data = array_merge($data, $this->resolveSalesRepresentativeCommission($data, $sale));
             $sale->update($data);
 
             $sale->items()->delete();
@@ -565,7 +576,7 @@ class SaleService
             // مسح كاش الـ PDF القديم ليعاد توليد الفاتورة بالبيانات الجديدة فور فتحها
             $this->pdfService->clearPdfCache($sale);
 
-            $relations = ['items.itemUnit.unit'];
+            $relations = ['items.itemUnit.unit', 'salesRepresentative'];
             if (Setting::get('inventory_enable_batches', false)) {
                 $relations[] = 'items.batch';
                 $relations[] = 'items.batchAllocations';
@@ -761,6 +772,102 @@ class SaleService
     }
 
     /**
+     * استنتاج مندوب المبيعات واحتساب لقطة عمولة التحصيل الفعلي على الفاتورة (تُعطّل بالكامل إذا كان النظام مغلقاً)
+     *
+     * @return array{sales_representative_id: int|null, commission_rate: float|null, commission_amount: float}
+     */
+    protected function resolveSalesRepresentativeCommission(array $saleData, ?Sale $existingSale = null): array
+    {
+        if (!Setting::get('sales_enable_representatives', false)) {
+            if ($existingSale !== null) {
+                return [
+                    'sales_representative_id' => $existingSale->sales_representative_id,
+                    'commission_rate'         => $existingSale->commission_rate,
+                    'commission_amount'       => (float) ($existingSale->commission_amount ?? 0.00),
+                ];
+            }
+
+            return [
+                'sales_representative_id' => null,
+                'commission_rate'         => null,
+                'commission_amount'       => 0.00,
+            ];
+        }
+
+        $invoiceType = $saleData['invoice_type'] ?? ($existingSale?->invoice_type ?? 'sale');
+        $parentId = $saleData['parent_id'] ?? $existingSale?->parent_id;
+        $customerId = $saleData['customer_id'] ?? $existingSale?->customer_id;
+
+        $parentSale = ($invoiceType === 'return' && !empty($parentId))
+            ? Sale::find($parentId)
+            : null;
+
+        if (array_key_exists('sales_representative_id', $saleData)) {
+            $repId = !empty($saleData['sales_representative_id']) ? (int) $saleData['sales_representative_id'] : null;
+        } elseif ($existingSale !== null) {
+            $repId = $existingSale->sales_representative_id;
+        } elseif ($parentSale && $parentSale->sales_representative_id) {
+            $repId = (int) $parentSale->sales_representative_id;
+        } else {
+            $repId = $customerId ? Customer::whereKey($customerId)->value('sales_representative_id') : null;
+            $repId = $repId ? (int) $repId : null;
+        }
+
+        if ($repId === null) {
+            return [
+                'sales_representative_id' => null,
+                'commission_rate'         => null,
+                'commission_amount'       => 0.00,
+            ];
+        }
+
+        $rep = SalesRepresentative::withTrashed()->find($repId);
+        if (!$rep) {
+            return [
+                'sales_representative_id' => null,
+                'commission_rate'         => null,
+                'commission_amount'       => 0.00,
+            ];
+        }
+
+        // الحفاظ على لقطة النسبة التاريخية عند تعديل الفاتورة أو عند إرجاع فاتورة بنفس المندوب
+        if ($existingSale && (int) $existingSale->sales_representative_id === $repId && $existingSale->commission_rate !== null) {
+            $rate = (float) $existingSale->commission_rate;
+        } elseif ($parentSale && (int) $parentSale->sales_representative_id === $repId && $parentSale->commission_rate !== null) {
+            $rate = (float) $parentSale->commission_rate;
+        } else {
+            $rate = (float) $rep->commission_rate;
+        }
+
+        $grandTotal = round((float) ($saleData['grand_total'] ?? ($existingSale?->grand_total ?? 0)), 2);
+        $paymentType = $saleData['payment_type'] ?? ($existingSale?->payment_type ?? 'cash');
+
+        if ($invoiceType === 'sale') {
+            $hasCash = array_key_exists('cash_amount', $saleData) && $saleData['cash_amount'] !== null;
+            $hasBank = array_key_exists('bank_amount', $saleData) && $saleData['bank_amount'] !== null;
+
+            if ($hasCash || $hasBank) {
+                $collectedAmount = round((float) ($saleData['cash_amount'] ?? 0) + (float) ($saleData['bank_amount'] ?? 0), 2);
+            } else {
+                $collectedAmount = in_array($paymentType, ['cash', 'card'], true) ? $grandTotal : 0.0;
+            }
+        } else {
+            // في المرتجع: تُعكس العمولة فقط على الجزء المسترد نقداً أو بنكياً للعميل
+            $collectedAmount = in_array($paymentType, ['cash', 'card'], true) ? $grandTotal : 0.0;
+        }
+
+        $commissionAmount = ($rate > 0 && $collectedAmount > 0)
+            ? round($collectedAmount * ($rate / 100), 2)
+            : 0.00;
+
+        return [
+            'sales_representative_id' => $repId,
+            'commission_rate'         => round($rate, 2),
+            'commission_amount'       => $commissionAmount,
+        ];
+    }
+
+    /**
      * توليد القيد المحاسبي المزدوج وتصعيد حساب تكلفة المكونات المباعة بدقة
      */
     private function generateJournalEntry(Sale $sale, ?JournalEntry $existingEntry = null): JournalEntry
@@ -853,6 +960,7 @@ class SaleService
 
             $lines[] = [
                 'account_id'      => $incomeAccount->id,
+                'cost_center_id'  => $sale->cost_center_id,
                 'sub_ledger_type' => null,
                 'sub_ledger_id'   => null,
                 'debit'           => 0.00,
@@ -863,6 +971,7 @@ class SaleService
             if ($totalInvoiceCost > 0) {
                 $lines[] = [
                     'account_id'      => $cogsAccount->id,
+                    'cost_center_id'  => $sale->cost_center_id,
                     'sub_ledger_type' => null,
                     'sub_ledger_id'   => null,
                     'debit'           => $totalInvoiceCost,
@@ -878,9 +987,34 @@ class SaleService
                     'line_notes'      => 'تخفيض قيمة المستودعات بالبضاعة المباعة بموجب فاتورة رقم: ' . $sale->invoice_number,
                 ];
             }
+
+            if ($sale->sales_representative_id && (float) $sale->commission_amount > 0) {
+                $repLedgerAccount = Account::where('code', Account::CODE_SALES_REPS_LEDGER)->firstOrFail();
+                $repExpenseAccount = Account::where('code', Account::CODE_SALES_REP_COMMISSIONS)->firstOrFail();
+                $commissionAmount = round((float) $sale->commission_amount, 2);
+
+                $lines[] = [
+                    'account_id'      => $repExpenseAccount->id,
+                    'cost_center_id'  => $sale->cost_center_id,
+                    'sub_ledger_type' => null,
+                    'sub_ledger_id'   => null,
+                    'debit'           => $commissionAmount,
+                    'credit'          => 0.00,
+                    'line_notes'      => 'مصروف عمولة تحصيل مندوب مبيعات لفاتورة رقم: ' . $sale->invoice_number,
+                ];
+                $lines[] = [
+                    'account_id'      => $repLedgerAccount->id,
+                    'sub_ledger_type' => SalesRepresentative::class,
+                    'sub_ledger_id'   => $sale->sales_representative_id,
+                    'debit'           => 0.00,
+                    'credit'          => $commissionAmount,
+                    'line_notes'      => 'استحقاق عمولة تحصيل بموجب فاتورة مبيعات رقم: ' . $sale->invoice_number,
+                ];
+            }
         } else {
             $lines[] = [
                 'account_id'      => $incomeAccount->id,
+                'cost_center_id'  => $sale->cost_center_id,
                 'sub_ledger_type' => null,
                 'sub_ledger_id'   => null,
                 'debit'           => $sale->grand_total,
@@ -928,11 +1062,36 @@ class SaleService
                 ];
                 $lines[] = [
                     'account_id'      => $cogsAccount->id,
+                    'cost_center_id'  => $sale->cost_center_id,
                     'sub_ledger_type' => null,
                     'sub_ledger_id'   => null,
                     'debit'           => 0.00,
                     'credit'          => $totalInvoiceCost,
                     'line_notes'      => 'تخفيض مصروف تكلفة البضاعة المباعة بالمرتجع رقم: ' . $sale->invoice_number,
+                ];
+            }
+
+            if ($sale->sales_representative_id && (float) $sale->commission_amount > 0) {
+                $repLedgerAccount = Account::where('code', Account::CODE_SALES_REPS_LEDGER)->firstOrFail();
+                $repExpenseAccount = Account::where('code', Account::CODE_SALES_REP_COMMISSIONS)->firstOrFail();
+                $commissionAmount = round((float) $sale->commission_amount, 2);
+
+                $lines[] = [
+                    'account_id'      => $repLedgerAccount->id,
+                    'sub_ledger_type' => SalesRepresentative::class,
+                    'sub_ledger_id'   => $sale->sales_representative_id,
+                    'debit'           => $commissionAmount,
+                    'credit'          => 0.00,
+                    'line_notes'      => 'عكس عمولة تحصيل بموجب مرتجع مبيعات نقدي/بنكي رقم: ' . $sale->invoice_number,
+                ];
+                $lines[] = [
+                    'account_id'      => $repExpenseAccount->id,
+                    'cost_center_id'  => $sale->cost_center_id,
+                    'sub_ledger_type' => null,
+                    'sub_ledger_id'   => null,
+                    'debit'           => 0.00,
+                    'credit'          => $commissionAmount,
+                    'line_notes'      => 'تخفيض مصروف عمولات مناديب المبيعات بموجب مرتجع رقم: ' . $sale->invoice_number,
                 ];
             }
         }

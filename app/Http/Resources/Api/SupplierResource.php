@@ -19,6 +19,7 @@ class SupplierResource extends JsonResource
             'name' => $this->name,
             'phone' => $this->phone,
             'tax_number' => $this->tax_number,
+            'opening_balance' => $this->opening_balance,
             'current_balance' => $this->current_balance,
             'account_id' => $this->account_id,
 

@@ -2,10 +2,12 @@
 
 namespace App\Http\Requests\Sale;
 
+use App\Models\CostCenter;
 use App\Models\Item;
 use App\Models\ItemBatch;
 use App\Models\ItemUnit;
 use App\Models\Sale;
+use App\Models\SalesRepresentative;
 use App\Models\Setting;
 use Carbon\Carbon;
 use Illuminate\Foundation\Http\FormRequest;
@@ -22,6 +24,26 @@ class StoreSaleRequest extends FormRequest
         return $this->user()->can('create', Sale::class);
     }
 
+    protected function prepareForValidation(): void
+    {
+        $user = $this->user();
+        if ($user && !empty($user->cost_center_id)) {
+            $this->merge([
+                'cost_center_id' => $user->resolveDefaultCostCenterId(),
+            ]);
+            return;
+        }
+
+        if ($this->input('invoice_type') === 'return' && !$this->filled('cost_center_id') && $this->filled('parent_id')) {
+            $parentSale = Sale::find($this->input('parent_id'));
+            if ($parentSale && $parentSale->cost_center_id) {
+                $this->merge([
+                    'cost_center_id' => $parentSale->cost_center_id,
+                ]);
+            }
+        }
+    }
+
     /**
      * قواعد التحقق الصارمة لإنشاء رأس وسطور المبيعات
      */
@@ -36,6 +58,7 @@ class StoreSaleRequest extends FormRequest
                 'exists:sales,id'
             ],
             'store_id'           => ['required', 'exists:stores,id'],
+            'cost_center_id'     => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
 
             // الفاتورة القديمة: تعتمد شروط الخزينة والبنك على payment_type.
             // الفاتورة الجديدة المرسلة بمبالغ منفصلة: تعتمد الشروط على المبلغ المستخدم فعلياً.
@@ -55,8 +78,9 @@ class StoreSaleRequest extends FormRequest
             ],
 
             // معلومات العميل والتاريخ
-            'customer_id'        => ['required', 'exists:customers,id'],
-            'invoice_date'       => ['required', 'date'],
+            'customer_id'             => ['required', 'exists:customers,id'],
+            'sales_representative_id' => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
+            'invoice_date'            => ['required', 'date'],
 
             // تُبقى طريقة الدفع لأجل التوافق مع الفواتير والطلبات القديمة.
             'payment_type'       => ['required', Rule::in(['cash', 'card', 'credit'])],
@@ -101,6 +125,24 @@ class StoreSaleRequest extends FormRequest
     public function withValidator($validator): void
     {
         $validator->after(function ($validator) {
+            if ($this->filled('cost_center_id')) {
+                $costCenter = CostCenter::find($this->input('cost_center_id'));
+                if ($costCenter && !$costCenter->is_active) {
+                    $validator->errors()->add('cost_center_id', 'مركز التكلفة المحدد غير مفعل حالياً.');
+                } elseif ($costCenter && $costCenter->hasChildren()) {
+                    $validator->errors()->add('cost_center_id', 'لا يمكن الربط المباشر بمركز تكلفة رئيسي له فروع. يرجى اختيار مركز فرعي نهائي.');
+                }
+            } elseif (CostCenter::hasActiveLeafCenters()) {
+                $validator->errors()->add('cost_center_id', 'يجب تحديد مركز التكلفة.');
+            }
+
+            if ($this->filled('sales_representative_id') && Setting::get('sales_enable_representatives', false)) {
+                $rep = SalesRepresentative::find($this->input('sales_representative_id'));
+                if ($rep && !$rep->is_active) {
+                    $validator->errors()->add('sales_representative_id', 'مندوب المبيعات المحدد غير مفعل حالياً.');
+                }
+            }
+
             $this->validateDiscountPermission($validator);
             $this->validatePaymentSplit($validator);
             $this->validateInstallments($validator);
@@ -516,11 +558,13 @@ class StoreSaleRequest extends FormRequest
             'invoice_type'            => 'نوع الفاتورة',
             'parent_id'               => 'فاتورة المبيعات الأصلية',
             'store_id'                => 'المخزن',
+            'cost_center_id'          => 'مركز التكلفة',
             'treasury_id'             => 'الخزنة المالية المستلمة',
             'bank_id'                 => 'الحساب البنكي المستلم',
             'cash_amount'             => 'المبلغ النقدي المدفوع',
             'bank_amount'             => 'المبلغ البنكي المدفوع',
             'customer_id'             => 'حساب العميل',
+            'sales_representative_id' => 'مندوب المبيعات',
             'sale_type'               => 'نوع حركة البيع (داخلي / خارجي)',
             'customer_name_text'      => 'اسم العميل الخارجي (النصي)',
             'invoice_date'            => 'تاريخ الفاتورة',

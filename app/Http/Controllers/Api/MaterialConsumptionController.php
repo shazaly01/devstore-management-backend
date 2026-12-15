@@ -8,6 +8,7 @@ use App\Models\MaterialConsumption;
 use App\Services\MaterialConsumptionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 class MaterialConsumptionController extends Controller
 {
@@ -58,6 +59,14 @@ class MaterialConsumptionController extends Controller
                 'message' => 'تم تسجيل حركة استهلاك الخامة وتحديث الأرصدة والقيود المالية التلقائية بنجاح.',
                 'data'    => $consumption
             ], 201);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
@@ -87,6 +96,14 @@ class MaterialConsumptionController extends Controller
                 'success' => true,
                 'message' => 'تم حذف مستند الاستهلاك وعكس حركات المخازن وتطهير القيود المالية التلقائية بنجاح.'
             ], 200);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,

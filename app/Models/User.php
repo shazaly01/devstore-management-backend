@@ -31,6 +31,7 @@ class User extends Authenticatable
         'store_id',
         'treasury_id',
         'bank_id',
+        'cost_center_id',
         'stock_control',
     ];
 
@@ -54,6 +55,7 @@ class User extends Authenticatable
         return [
             'email_verified_at' => 'datetime',
             'password'          => 'hashed',
+            'cost_center_id'    => 'integer',
             'stock_control'      => 'boolean',
         ];
     }
@@ -84,6 +86,34 @@ class User extends Authenticatable
     public function bank(): BelongsTo
     {
         return $this->belongsTo(Bank::class, 'bank_id');
+    }
+
+    /**
+     * مركز التكلفة المعين للمستخدم (null للمدير / المحاسب العام، وقيمة محددة لموظف الفرع)
+     */
+    public function costCenter(): BelongsTo
+    {
+        return $this->belongsTo(CostCenter::class, 'cost_center_id');
+    }
+
+    /**
+     * إرجاع معرف مركز التكلفة الافتراضي للمستخدم بشرط أن يكون قائماً ونشطاً وطرفياً
+     */
+    public function resolveDefaultCostCenterId(): ?int
+    {
+        if (empty($this->cost_center_id)) {
+            return null;
+        }
+
+        $costCenter = $this->relationLoaded('costCenter')
+            ? $this->costCenter
+            : CostCenter::find($this->cost_center_id);
+
+        if (!$costCenter || !$costCenter->is_active || $costCenter->hasChildren()) {
+            return null;
+        }
+
+        return (int) $costCenter->id;
     }
 
     /**

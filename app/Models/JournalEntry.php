@@ -13,12 +13,20 @@ class JournalEntry extends Model
 {
     use HasFactory, SoftDeletes;
 
+    public const TYPE_JOURNAL         = 'journal';
+    public const TYPE_RECEIPT         = 'receipt';
+    public const TYPE_PAYMENT         = 'payment';
+    public const TYPE_OPENING_BALANCE = 'opening_balance';
+    public const TYPE_ADJUSTMENT      = 'adjustment';
+    public const TYPE_CLOSING         = 'closing';
+
     protected $fillable = [
         'entry_number',
         'entry_date',
         'type',
         'notes',
         'user_id',
+        'fiscal_year_id',
     ];
 
     protected $casts = [
@@ -39,6 +47,14 @@ class JournalEntry extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id')->withDefault();
+    }
+
+    /**
+     * السنة المالية التي ينتمي إليها القيد المالي (اختياري لدعم القيود التاريخية)
+     */
+    public function fiscalYear(): BelongsTo
+    {
+        return $this->belongsTo(FiscalYear::class, 'fiscal_year_id');
     }
 
     /**

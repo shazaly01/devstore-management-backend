@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Customer;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class StoreCustomerRequest extends FormRequest
 {
@@ -24,8 +25,9 @@ class StoreCustomerRequest extends FormRequest
             'phone'           => ['nullable', 'string', 'max:50'],
             'email'           => ['nullable', 'email', 'max:255'],
             'credit_limit'    => ['nullable', 'numeric', 'min:0'],
-            'opening_balance' => ['nullable', 'numeric', 'min:0'], // استقبال وتأمين الرصيد الافتتاحي للعميل الجديد
-            'price_list_id'   => ['nullable', 'exists:price_lists,id'], // التحقق من وجود فئة السعر في قاعدة البيانات
+            'opening_balance'         => ['nullable', 'numeric'], // استقبال وتأمين الرصيد الافتتاحي للعميل الجديد (موجب: له/عليه، سالب: دفعة مقدمة)
+            'price_list_id'           => ['nullable', 'exists:price_lists,id'], // التحقق من وجود فئة السعر في قاعدة البيانات
+            'sales_representative_id' => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
         ];
     }
 
@@ -44,8 +46,8 @@ class StoreCustomerRequest extends FormRequest
             'credit_limit.numeric'     => 'يجب أن يكون الحد الائتماني قيمة رقمية صحيحة.',
             'credit_limit.min'         => 'لا يمكن أن يكون الحد الائتماني أقل من صفر.',
             'opening_balance.numeric'  => 'يجب أن يكون الرصيد الافتتاحي للعميل قيمة رقمية.',
-            'opening_balance.min'      => 'لا يمكن أن يكون الرصيد الافتتاحي للعميل بالسالب.',
-            'price_list_id.exists'     => 'فئة قائمة الأسعار المحددة غير موجودة بالنظام.',
+            'price_list_id.exists'           => 'فئة قائمة الأسعار المحددة غير موجودة بالنظام.',
+            'sales_representative_id.exists' => 'مندوب المبيعات المحدد غير موجود بالنظام.',
         ];
     }
 }

@@ -24,7 +24,7 @@ class ImportSuppliersRequest extends FormRequest
             'suppliers.*.name'            => ['required', 'string', 'max:255'],
             'suppliers.*.phone'           => ['nullable', 'string', 'max:50'],
             'suppliers.*.tax_number'      => ['nullable', 'string', 'max:50'],
-            'suppliers.*.opening_balance' => ['nullable', 'numeric', 'min:0'],
+            'suppliers.*.opening_balance' => ['nullable', 'numeric'],
         ];
     }
 
@@ -43,7 +43,6 @@ class ImportSuppliersRequest extends FormRequest
             'suppliers.*.phone.max'                => 'رقم الهاتف لا يمكن أن يتجاوز 50 حرفاً.',
             'suppliers.*.tax_number.max'           => 'الرقم الضريبي لا يمكن أن يتجاوز 50 حرفاً.',
             'suppliers.*.opening_balance.numeric'  => 'الرصيد الافتتاحي يجب أن يكون قيمة رقمية.',
-            'suppliers.*.opening_balance.min'      => 'الرصيد الافتتاحي للمورد لا يمكن أن يكون بالسالب.',
         ];
     }
 

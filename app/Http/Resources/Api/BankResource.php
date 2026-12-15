@@ -20,6 +20,7 @@ class BankResource extends JsonResource
             'is_active'       => (bool) $this->is_active,
 
             // [التعديل]: قراءة الرصيد الفعلي الخاص بهذا البنك فقط بناءً على حركاته المالية
+            'opening_balance' => $this->opening_balance,
             'current_balance' => $this->current_balance,
 
             'account_id'      => $this->account_id,

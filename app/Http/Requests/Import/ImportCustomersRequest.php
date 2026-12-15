@@ -25,7 +25,7 @@ class ImportCustomersRequest extends FormRequest
             'customers.*.phone'             => ['nullable', 'string', 'max:50'],
             'customers.*.email'             => ['nullable', 'email', 'max:255'],
             'customers.*.credit_limit'      => ['nullable', 'numeric', 'min:0'],
-            'customers.*.opening_balance'   => ['nullable', 'numeric', 'min:0'],
+            'customers.*.opening_balance'   => ['nullable', 'numeric'],
             'customers.*.price_list_id'     => ['nullable', 'exists:price_lists,id'],
         ];
     }
@@ -48,7 +48,6 @@ class ImportCustomersRequest extends FormRequest
             'customers.*.credit_limit.numeric'     => 'الحد الائتماني يجب أن يكون قيمة رقمية.',
             'customers.*.credit_limit.min'         => 'الحد الائتماني لا يمكن أن يكون سالباً.',
             'customers.*.opening_balance.numeric'  => 'الرصيد الافتتاحي يجب أن يكون قيمة رقمية.',
-            'customers.*.opening_balance.min'      => 'الرصيد الافتتاحي لا يمكن أن يكون بالسالب.',
             'customers.*.price_list_id.exists'     => 'فئة السعر المحددة للعميل غير موجودة بالنظام.',
         ];
     }

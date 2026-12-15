@@ -2,6 +2,10 @@
 ├── [DIR] Console
 │   ├── [DIR] Commands
 │   │   ├── AutoBackupCommand.php
+│   │   ├── ExportCriticalDataCommand.php
+│   │   ├── GenerateLicenseCommand.php
+│   │   ├── GenerateLicenseKeysCommand.php
+│   │   ├── GetHardwareIdCommand.php
 │   │   ├── SyncToDistributionCommand.php
 ├── [DIR] Http
 │   ├── [DIR] Controllers
@@ -11,25 +15,35 @@
 │   │   │   ├── BackupController.php
 │   │   │   ├── BankController.php
 │   │   │   ├── CategoryController.php
+│   │   │   ├── CostCenterController.php
 │   │   │   ├── CustomerController.php
 │   │   │   ├── DashboardController.php
 │   │   │   ├── EmployeeController.php
 │   │   │   ├── ExchangeRateController.php
 │   │   │   ├── ExpenseController.php
+│   │   │   ├── FiscalYearController.php
+│   │   │   ├── ImportController.php
+│   │   │   ├── ItemBatchController.php
 │   │   │   ├── ItemController.php
 │   │   │   ├── ItemDisassemblyController.php
 │   │   │   ├── JournalEntryController.php
+│   │   │   ├── LicenseController.php
 │   │   │   ├── MaterialConsumptionController.php
 │   │   │   ├── MessageController.php
 │   │   │   ├── OpeningStockController.php
 │   │   │   ├── PriceListController.php
 │   │   │   ├── PricingController.php
+│   │   │   ├── PublicInvoiceController.php
 │   │   │   ├── PurchaseController.php
 │   │   │   ├── [DIR] Reports
 │   │   │   │   ├── FinancialReportController.php
 │   │   │   │   ├── InventoryReportController.php
+│   │   │   │   ├── SalesReportController.php
 │   │   │   ├── RoleController.php
 │   │   │   ├── SaleController.php
+│   │   │   ├── SaleInstallmentController.php
+│   │   │   ├── SalesRepresentativeController.php
+│   │   │   ├── SettingController.php
 │   │   │   ├── StockAdjustmentController.php
 │   │   │   ├── StoreController.php
 │   │   │   ├── SupplierController.php
@@ -41,6 +55,7 @@
 │   │   │   ├── WhatsAppWebhookController.php
 │   │   ├── Controller.php
 │   ├── [DIR] Middleware
+│   │   ├── CheckLicenseStatus.php
 │   │   ├── ValidateWhatsAppSender.php
 │   ├── [DIR] Requests
 │   │   ├── [DIR] Account
@@ -52,6 +67,9 @@
 │   │   ├── [DIR] Category
 │   │   │   ├── StoreCategoryRequest.php
 │   │   │   ├── UpdateCategoryRequest.php
+│   │   ├── [DIR] CostCenter
+│   │   │   ├── StoreCostCenterRequest.php
+│   │   │   ├── UpdateCostCenterRequest.php
 │   │   ├── [DIR] Customer
 │   │   │   ├── StoreCustomerRequest.php
 │   │   │   ├── UpdateCustomerRequest.php
@@ -62,6 +80,15 @@
 │   │   ├── [DIR] Expense
 │   │   │   ├── StoreExpenseRequest.php
 │   │   │   ├── UpdateExpenseRequest.php
+│   │   ├── [DIR] FiscalYear
+│   │   │   ├── StoreFiscalYearRequest.php
+│   │   │   ├── UpdateFiscalYearRequest.php
+│   │   ├── [DIR] Import
+│   │   │   ├── ImportCustomersRequest.php
+│   │   │   ├── ImportItemsRequest.php
+│   │   │   ├── ImportSuppliersRequest.php
+│   │   ├── [DIR] Installment
+│   │   │   ├── CollectInstallmentRequest.php
 │   │   ├── [DIR] Item
 │   │   │   ├── RefreshStockRequest.php
 │   │   │   ├── StoreItemRequest.php
@@ -73,6 +100,8 @@
 │   │   ├── [DIR] JournalEntry
 │   │   │   ├── StoreJournalEntryRequest.php
 │   │   │   ├── UpdateJournalEntryRequest.php
+│   │   ├── [DIR] License
+│   │   │   ├── ActivateLicenseRequest.php
 │   │   ├── [DIR] MaterialConsumption
 │   │   │   ├── StoreMaterialConsumptionRequest.php
 │   │   ├── [DIR] Message
@@ -96,6 +125,12 @@
 │   │   │   ├── StoreSaleRequest.php
 │   │   │   ├── SwapRawMaterialRequest.php
 │   │   │   ├── UpdateSaleRequest.php
+│   │   ├── [DIR] SalesRepresentative
+│   │   │   ├── StoreSalesRepresentativeRequest.php
+│   │   │   ├── UpdateSalesRepresentativeRequest.php
+│   │   ├── [DIR] Setting
+│   │   │   ├── UpdateSettingsRequest.php
+│   │   │   ├── UploadCompanyLogoRequest.php
 │   │   ├── [DIR] StockAdjustment
 │   │   │   ├── StoreStockAdjustmentRequest.php
 │   │   │   ├── UpdateStockAdjustmentRequest.php
@@ -122,10 +157,13 @@
 │   │   │   ├── AccountResource.php
 │   │   │   ├── BankResource.php
 │   │   │   ├── CategoryResource.php
+│   │   │   ├── CostCenterResource.php
 │   │   │   ├── CustomerResource.php
 │   │   │   ├── DashboardStatsResource.php
 │   │   │   ├── EmployeeResource.php
 │   │   │   ├── ExpenseResource.php
+│   │   │   ├── FiscalYearResource.php
+│   │   │   ├── ItemBatchResource.php
 │   │   │   ├── ItemDisassemblyResource.php
 │   │   │   ├── ItemResource.php
 │   │   │   ├── JournalEntryLineResource.php
@@ -144,8 +182,11 @@
 │   │   │   ├── PurchaseItemResource.php
 │   │   │   ├── PurchaseResource.php
 │   │   │   ├── RoleResource.php
+│   │   │   ├── SaleInstallmentResource.php
 │   │   │   ├── SaleItemResource.php
 │   │   │   ├── SaleResource.php
+│   │   │   ├── SalesRepresentativeResource.php
+│   │   │   ├── SettingResource.php
 │   │   │   ├── StockAdjustmentResource.php
 │   │   │   ├── StoreResource.php
 │   │   │   ├── SupplierResource.php
@@ -154,19 +195,23 @@
 │   │   │   ├── UserResource.php
 │   │   │   ├── VoucherResource.php
 ├── [DIR] Jobs
+│   ├── ExportCriticalDataJob.php
 │   ├── ProcessWhatsAppMessageJob.php
 │   ├── SendSmsJob.php
 ├── [DIR] Models
 │   ├── Account.php
 │   ├── Bank.php
 │   ├── Category.php
+│   ├── CostCenter.php
 │   ├── Currency.php
 │   ├── Customer.php
 │   ├── Employee.php
 │   ├── ExchangeRate.php
 │   ├── Expense.php
+│   ├── FiscalYear.php
 │   ├── Item.php
 │   ├── ItemBarcode.php
+│   ├── ItemBatch.php
 │   ├── ItemComponent.php
 │   ├── ItemDisassembly.php
 │   ├── ItemDisassemblyItem.php
@@ -186,11 +231,17 @@
 │   ├── Purchase.php
 │   ├── PurchaseItem.php
 │   ├── Sale.php
+│   ├── SaleInstallment.php
+│   ├── SaleInstallmentPayment.php
 │   ├── SaleItem.php
+│   ├── SaleItemBatch.php
+│   ├── SalesRepresentative.php
+│   ├── Setting.php
 │   ├── StockAdjustment.php
 │   ├── StockAdjustmentItem.php
 │   ├── Store.php
 │   ├── Supplier.php
+│   ├── SystemLicense.php
 │   ├── Treasury.php
 │   ├── Unit.php
 │   ├── User.php
@@ -199,10 +250,13 @@
 │   ├── AccountPolicy.php
 │   ├── BankPolicy.php
 │   ├── CategoryPolicy.php
+│   ├── CostCenterPolicy.php
 │   ├── CustomerPolicy.php
 │   ├── DashboardPolicy.php
 │   ├── EmployeePolicy.php
 │   ├── ExpensePolicy.php
+│   ├── FiscalYearPolicy.php
+│   ├── ItemBatchPolicy.php
 │   ├── ItemDisassemblyPolicy.php
 │   ├── ItemPolicy.php
 │   ├── JournalEntryPolicy.php
@@ -211,7 +265,10 @@
 │   ├── PricingPolicy.php
 │   ├── PurchasePolicy.php
 │   ├── RolePolicy.php
+│   ├── SaleInstallmentPolicy.php
 │   ├── SalePolicy.php
+│   ├── SalesRepresentativePolicy.php
+│   ├── SettingPolicy.php
 │   ├── StockAdjustmentPolicy.php
 │   ├── StorePolicy.php
 │   ├── SupplierPolicy.php
@@ -222,12 +279,21 @@
 ├── [DIR] Providers
 │   ├── AppServiceProvider.php
 │   ├── AuthServiceProvider.php
+│   ├── LicenseServiceProvider.php
 ├── [DIR] Services
+│   ├── BatchStockService.php
+│   ├── CompanyLogoService.php
+│   ├── CriticalDataExportService.php
 │   ├── DashboardService.php
 │   ├── FinancialDashboardService.php
+│   ├── FiscalYearService.php
+│   ├── ImportDataService.php
+│   ├── InstallmentService.php
+│   ├── InvoicePdfService.php
 │   ├── ItemDisassemblyService.php
 │   ├── ItemService.php
 │   ├── JournalEntryService.php
+│   ├── LicenseService.php
 │   ├── MaterialConsumptionService.php
 │   ├── OnlineBackupService.php
 │   ├── OpeningStockService.php
@@ -266,6 +332,8 @@
 │   │   ├── [DIR] Traits
 │   │   │   ├── HandlesBranchConnections.php
 │   │   ├── WhatsAppResponseService.php
+├── [DIR] core_src
+│   ├── PandaSecurityEngine.php
 
 ============ [ DATABASE FOLDER ] ============
 ├── .gitignore
@@ -376,6 +444,27 @@
 │   ├── 2026_10_29_181945_create_item_disassemblies_table.php
 │   ├── 2026_10_29_182011_create_item_disassembly_items_table.php
 │   ├── 2026_10_29_191954_alter_columns_precision_in_item_disassemblies_tables.php
+│   ├── 2026_11_02_082630_add_uuid_to_sales_table.php
+│   ├── 2026_11_04_134322_create_system_licenses_table.php
+│   ├── 2026_11_06_194139_create_settings_table.php
+│   ├── 2026_12_03_112443_add_workflow_and_margin_fields_to_purchases_tables.php
+│   ├── 2026_12_03_112515_add_purchase_workflow_permissions.php
+│   ├── 2026_12_05_172754_create_item_batches_table.php
+│   ├── 2026_12_05_172757_create_sale_item_batches_table.php
+│   ├── 2026_12_05_172902_add_batch_tracking_columns_to_inventory_tables.php
+│   ├── 2026_12_07_045837_create_sale_installments_table.php
+│   ├── 2026_12_07_045844_create_sale_installment_payments_table.php
+│   ├── 2026_12_07_120008_add_company_logo_setting_to_settings_table.php
+│   ├── 2026_12_14_090834_create_fiscal_years_table.php
+│   ├── 2026_12_14_090837_add_fiscal_year_id_to_journal_entries_table.php
+│   ├── 2026_12_14_090839_add_fiscal_year_permissions.php
+│   ├── 2026_12_14_093506_create_cost_centers_table.php
+│   ├── 2026_12_14_093507_add_requires_cost_center_to_accounts_table.php
+│   ├── 2026_12_14_093509_add_cost_center_id_to_accounting_tables.php
+│   ├── 2026_12_14_104105_create_sales_representatives_table.php
+│   ├── 2026_12_14_104108_add_sales_representative_to_operational_tables.php
+│   ├── 2026_12_14_104222_add_sales_representatives_feature_setup.php
+│   ├── 2026_12_14_112405_add_cost_center_id_to_users_table.php
 ├── [DIR] seeders
 │   ├── CurrencySeeder.php
 │   ├── DatabaseSeeder.php
@@ -383,6 +472,8 @@
 │   ├── FinancialStructureSeeder.php
 │   ├── PermissionSeeder.php
 │   ├── PriceListSeeder.php
+│   ├── SaleUuidSeeder.php
+│   ├── SettingSeeder.php
 │   ├── UserSeeder.php
 
 ============ [ ROUTES FOLDER ] ============

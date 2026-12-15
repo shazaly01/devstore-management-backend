@@ -22,7 +22,9 @@ class OpeningStockResource extends JsonResource
             'journal_entry_id' => $this->journal_entry_id,
             'journal_entry_no' => $this->journalEntry->entry_number ?? null,
             'user_id'          => $this->user_id,
-            'user_name'        => $this->user->name ?? null,
+            'user_name'        => $this->user->full_name ?? $this->user->name ?? null,
+            'items_count'      => $this->whenLoaded('items', fn () => $this->items->count()),
+            'total_value'      => $this->whenLoaded('items', fn () => round((float) $this->items->sum('subtotal'), 2)),
             'created_at'       => $this->created_at ? $this->created_at->format('Y-m-d H:i:s') : null,
 
             // استدعاء مجمّع الأصناف بالـ Namespace الصحيح تماماً لحسم الخطأ

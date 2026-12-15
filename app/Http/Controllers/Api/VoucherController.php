@@ -11,6 +11,7 @@ use App\Http\Resources\Api\VoucherResource;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 use Exception;
 
 class VoucherController extends Controller
@@ -28,8 +29,13 @@ class VoucherController extends Controller
      */
     public function index(Request $request): AnonymousResourceCollection
     {
+        $filters = $request->all();
+        if ($request->user()?->cost_center_id) {
+            $filters['cost_center_id'] = (int) $request->user()->cost_center_id;
+        }
+
         // استقبال كائن الطلب وتفويض الفلترة والبحث لطبقة الـ Service
-        $vouchers = $this->voucherService->getPaginatedVouchers($request->all(), 15);
+        $vouchers = $this->voucherService->getPaginatedVouchers($filters, 15);
 
         return VoucherResource::collection($vouchers);
     }
@@ -51,6 +57,15 @@ class VoucherController extends Controller
                 'data'    => new VoucherResource($voucher)
             ], 201);
 
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
@@ -62,10 +77,12 @@ class VoucherController extends Controller
     /**
      * عرض تفاصيل سند مالي مفرد مع روابط حساباته العامة والمساعدة
      */
-    public function show(Voucher $voucher): JsonResponse
+    public function show(Request $request, Voucher $voucher): JsonResponse
     {
+        $this->assertUserCanAccessVoucher($request, $voucher);
+
         // ترطيب السند المفرد بالعلاقات التحليلية المساعدة للنقدية فوراً
-        $voucher->load(['account', 'fundAccount', 'treasury', 'bank', 'user', 'journalEntry']);
+        $voucher->load(['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'user', 'journalEntry']);
 
         return response()->json([
             'success' => true,
@@ -78,6 +95,8 @@ class VoucherController extends Controller
      */
     public function update(UpdateVoucherRequest $request, Voucher $voucher): JsonResponse
     {
+        $this->assertUserCanAccessVoucher($request, $voucher);
+
         try {
             $updatedVoucher = $this->voucherService->updateVoucher($voucher, $request->validated());
 
@@ -86,6 +105,15 @@ class VoucherController extends Controller
                 'message' => 'تم تحديث السند المالي وإعادة موازنة وترحيل القيود المالية بنجاح.',
                 'data'    => new VoucherResource($updatedVoucher)
             ]);
+
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
 
         } catch (Exception $e) {
             return response()->json([
@@ -98,8 +126,10 @@ class VoucherController extends Controller
     /**
      * حذف المستند وعكس الأثر المالي من دفاتر اليومية فوراً
      */
-    public function destroy(Voucher $voucher): JsonResponse
+    public function destroy(Request $request, Voucher $voucher): JsonResponse
     {
+        $this->assertUserCanAccessVoucher($request, $voucher);
+
         try {
             $this->voucherService->deleteVoucher($voucher);
 
@@ -108,11 +138,31 @@ class VoucherController extends Controller
                 'message' => 'تم حذف السند المالي الموحد وعكس أثره المحاسبي من النظام بالكامل.'
             ]);
 
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
                 'message' => 'فشلت عملية حذف السند: ' . $e->getMessage()
             ], 500);
+        }
+    }
+
+    /**
+     * منع موظف الفرع المربوط بمركز تكلفة من الوصول لسندات فرع آخر
+     */
+    private function assertUserCanAccessVoucher(Request $request, Voucher $voucher): void
+    {
+        $userCostCenterId = $request->user()?->cost_center_id;
+        if ($userCostCenterId && (int) $voucher->cost_center_id !== (int) $userCostCenterId) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى سندات تابعة لمركز تكلفة آخر.');
         }
     }
 }

@@ -12,8 +12,15 @@ return new class extends Migration
      */
     public function up(): void
     {
-        // استخدام الاستعلام المباشر (Raw SQL) لتعديل عمود الـ ENUM وإضافة النوع الجديد بأمان وموثوقية عالية في محرك MySQL
-        DB::statement("ALTER TABLE `journal_entries` MODIFY COLUMN `type` ENUM('journal', 'receipt', 'payment', 'opening_balance') NOT NULL DEFAULT 'journal'");
+        if (DB::getDriverName() === 'mysql') {
+            // استخدام الاستعلام المباشر (Raw SQL) لتعديل عمود الـ ENUM وإضافة النوع الجديد بأمان وموثوقية عالية في محرك MySQL
+            DB::statement("ALTER TABLE `journal_entries` MODIFY COLUMN `type` ENUM('journal', 'receipt', 'payment', 'opening_balance') NOT NULL DEFAULT 'journal'");
+            return;
+        }
+
+        Schema::table('journal_entries', function (Blueprint $table) {
+            $table->enum('type', ['journal', 'receipt', 'payment', 'opening_balance'])->default('journal')->change();
+        });
     }
 
     /**
@@ -21,7 +28,14 @@ return new class extends Migration
      */
     public function down(): void
     {
-        // إعادة الحقل إلى حالته الأصلية عند التراجع (تأكد محاسبياً من عدم وجود قيود 'opening_balance' قبل التراجع)
-        DB::statement("ALTER TABLE `journal_entries` MODIFY COLUMN `type` ENUM('journal', 'receipt', 'payment') NOT NULL DEFAULT 'journal'");
+        if (DB::getDriverName() === 'mysql') {
+            // إعادة الحقل إلى حالته الأصلية عند التراجع (تأكد محاسبياً من عدم وجود قيود 'opening_balance' قبل التراجع)
+            DB::statement("ALTER TABLE `journal_entries` MODIFY COLUMN `type` ENUM('journal', 'receipt', 'payment') NOT NULL DEFAULT 'journal'");
+            return;
+        }
+
+        Schema::table('journal_entries', function (Blueprint $table) {
+            $table->enum('type', ['journal', 'receipt', 'payment'])->default('journal')->change();
+        });
     }
 };

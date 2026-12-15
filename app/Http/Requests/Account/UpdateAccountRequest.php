@@ -20,8 +20,9 @@ class UpdateAccountRequest extends FormRequest
         return [
             'name'            => ['required', 'string', 'max:255'],
             'parent_id'       => ['nullable', 'exists:accounts,id'],
-            'type'            => ['required', 'string', Rule::in(['cash', 'bank', 'customer', 'supplier', 'expense', 'income', 'normal'])],
-            'opening_balance' => ['nullable', 'numeric', 'min:0'],
+            'type'                 => ['required', 'string', Rule::in(['cash', 'bank', 'customer', 'supplier', 'expense', 'income', 'normal'])],
+            'requires_cost_center' => ['sometimes', 'boolean'],
+            'opening_balance'      => ['nullable', 'numeric', 'min:0'],
         ];
     }
 

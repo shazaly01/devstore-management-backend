@@ -17,7 +17,7 @@ class UpdateBankRequest extends FormRequest
             'name'            => ['required', 'string', 'max:255'],
             'account_number'  => ['nullable', 'string', 'max:50'],
             'iban'            => ['nullable', 'string', 'max:50'],
-            'opening_balance' => ['nullable', 'numeric', 'min:0'], // السماح بتعديل الرصيد الافتتاحي لتشغيل استراتيجية الحذف وإعادة البناء
+            'opening_balance' => ['nullable', 'numeric'], // السماح بتعديل الرصيد الافتتاحي لتشغيل استراتيجية الحذف وإعادة البناء (يسمح بالسالب)
         ];
     }
 
@@ -28,7 +28,6 @@ class UpdateBankRequest extends FormRequest
             'name.string'              => 'يجب أن يكون اسم البنك نصاً صحيحاً.',
             'account_number.max'       => 'رقم الحساب البنكي طويل جداً.',
             'opening_balance.numeric'  => 'يجب أن يكون الرصيد الافتتاحي المعدل قيمة رقمية.',
-            'opening_balance.min'      => 'لا يمكن أن يكون الرصيد الافتتاحي المعدل بالسالب.',
         ];
     }
 }

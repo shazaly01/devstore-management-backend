@@ -17,6 +17,7 @@ class TreasuryResource extends JsonResource
             'name'       => $this->name,
             'is_active'  => (bool) $this->is_active,
 
+            'opening_balance' => $this->opening_balance,
             'current_balance' => $this->current_balance,
             // جلب تفاصيل الحساب المالي المرتبط بالشجرة مباشرة
             'account_id' => $this->account_id,

@@ -47,6 +47,9 @@ class PermissionSeeder extends Seeder
             // إدارة حسابات الموظفين
             'employee.view', 'employee.create', 'employee.update', 'employee.delete',
 
+            // إدارة مناديب المبيعات والعمولات
+            'sales_representative.view', 'sales_representative.create', 'sales_representative.update', 'sales_representative.delete',
+
             // إدارة بنود المصروفات التشغيلية
             'expense.view', 'expense.create', 'expense.update', 'expense.delete',
 
@@ -93,6 +96,12 @@ class PermissionSeeder extends Seeder
             // إدارة القيود اليومية المركبة
             'journal_entry.view', 'journal_entry.create', 'journal_entry.update', 'journal_entry.delete',
 
+            // إدارة السنوات المالية
+            'fiscal_year.view', 'fiscal_year.create', 'fiscal_year.update', 'fiscal_year.delete',
+
+            // إدارة مراكز التكلفة
+            'cost_center.view', 'cost_center.create', 'cost_center.update', 'cost_center.delete',
+
             // --- قسم التقارير الموحد المعزول ---
             'report.financial',         // التقارير المالية الإدارية الحساسة (ميزانية، أرباح وخسائر)
             'report.inventory',         // التقارير المخزنية الإدارية (تقييم المخزون)
@@ -105,48 +114,81 @@ class PermissionSeeder extends Seeder
             'setting.view', 'setting.update',
         ];
 
-        // 3. إنبات وإنشاء الصلاحيات ذرياً في قاعدة البيانات
+        // 3. إنبات وإنشاء الصلاحيات ذرياً في قاعدة البيانات مع تتبع المستجد منها فقط
+        $newlyCreatedPermissions = [];
         foreach ($permissions as $permission) {
-            Permission::firstOrCreate(['name' => $permission, 'guard_name' => $guardName]);
+            $permissionModel = Permission::firstOrCreate(['name' => $permission, 'guard_name' => $guardName]);
+            if ($permissionModel->wasRecentlyCreated) {
+                $newlyCreatedPermissions[] = $permissionModel->name;
+            }
         }
 
-        // --- 4. إنشاء الأدوار وتوزيع الصلاحيات هندسياً ---
+        // --- 4. إنشاء الأدوار وتوزيع الصلاحيات بأمان (تأسيس كامل لأول مرة، وإضافة المستجد فقط لاحقاً) ---
 
         // أ. دور الـ Super Admin السيادي
         Role::firstOrCreate(['name' => 'Super Admin', 'guard_name' => $guardName]);
 
-        // ب. دور الـ Admin (يرث كافة الصلاحيات المنبتة تلقائياً)
+        // ب. دور الـ Admin (يرث كافة الصلاحيات عند التأسيس، ويُمنح المستجد فقط عند إعادة التشغيل)
         $adminRole = Role::firstOrCreate(['name' => 'Admin', 'guard_name' => $guardName]);
-        $adminRole->syncPermissions(Permission::where('guard_name', $guardName)->get());
+        $allPermissionNames = Permission::where('guard_name', $guardName)->pluck('name')->all();
+        $this->applyRolePermissionsSafely($adminRole, $allPermissionNames, $newlyCreatedPermissions);
 
         // ج. دور مدخل البيانات (Data Entry)
         $dataEntryRole = Role::firstOrCreate(['name' => 'Data Entry', 'guard_name' => $guardName]);
-        $dataEntryRole->syncPermissions([
+        $dataEntryPermissions = [
             'dashboard.view',
             'treasury.view', 'treasury.create',
             'bank.view', 'bank.create',
             'customer.view', 'customer.create', 'customer.update',
             'supplier.view', 'supplier.create', 'supplier.update',
             'employee.view', 'employee.create', 'employee.update',
+            'sales_representative.view',
             'expense.view', 'expense.create',
             'store.view', 'store.create',
             'category.view',
             'unit.view',
             'item.view', 'item.create',
             'journal_entry.view', 'journal_entry.create',
+            'cost_center.view',
             'report.sub_ledger',
-        ]);
+        ];
+        $this->applyRolePermissionsSafely($dataEntryRole, $dataEntryPermissions, $newlyCreatedPermissions);
 
         // د. دور المراجع (Auditor)
         $auditorRole = Role::firstOrCreate(['name' => 'Auditor', 'guard_name' => $guardName]);
-
         $viewPermissions = Permission::where('guard_name', $guardName)
             ->where(function ($query) {
                 $query->where('name', 'like', '%.view')
                     ->orWhere('name', 'like', 'report.%');
             })
-            ->pluck('name');
+            ->pluck('name')
+            ->all();
+        $this->applyRolePermissionsSafely($auditorRole, $viewPermissions, $newlyCreatedPermissions);
 
-        $auditorRole->syncPermissions($viewPermissions);
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
+    }
+
+    /**
+     * مزامنة الصلاحيات الافتراضية عند إنشاء الدور لأول مرة فقط،
+     * وإضافة الصلاحيات الجديدة المستحدثة فقط دون المساس بتخصيصات العميل في الإنتاج.
+     *
+     * @param  array<int, string>  $defaultPermissionNames
+     * @param  array<int, string>  $newlyCreatedPermissions
+     */
+    private function applyRolePermissionsSafely(
+        Role $role,
+        array $defaultPermissionNames,
+        array $newlyCreatedPermissions
+    ): void {
+        if ($role->wasRecentlyCreated) {
+            $role->syncPermissions($defaultPermissionNames);
+
+            return;
+        }
+
+        $permissionsToGrant = array_values(array_intersect($defaultPermissionNames, $newlyCreatedPermissions));
+        if (! empty($permissionsToGrant)) {
+            $role->givePermissionTo($permissionsToGrant);
+        }
     }
 }

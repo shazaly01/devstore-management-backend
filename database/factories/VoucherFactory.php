@@ -18,8 +18,7 @@ class VoucherFactory extends Factory
     {
         return [
             'voucher_type'     => 'payment', // الافتراضي سند صرف
-            'voucher_sequence' => 1,         // يتم إعادة احتسابه تلقائياً في الموديل بوت
-            'voucher_number'   => 'PAY-0001', // يتم توليده تلقائياً في الموديل بوت
+            // لا نولد التسلسل والرقم هنا لأن دالة boot في موديل Voucher تتولى ذلك برمجياً عند الحفظ الفعلي
             'account_id'       => Account::factory(), // بناء حساب مستهدف تلقائي
             'payment_method'   => 'cash',
             'fund_account_id'  => Account::factory(), // بناء حساب نقدية تلقائي

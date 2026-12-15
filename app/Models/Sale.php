@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use App\Services\SequenceService;
 use Illuminate\Support\Str;
 
 class Sale extends Model
@@ -26,11 +27,15 @@ class Sale extends Model
         'invoice_number',
         'parent_id',
         'store_id',
+        'cost_center_id',
         'treasury_id',
         'bank_id',
         'cash_amount',
         'bank_amount',
         'customer_id',
+        'sales_representative_id',
+        'commission_rate',
+        'commission_amount',
         'user_id',
         'designer_id', // [إضافة]: معرف المصمم المسؤول ماليّاً
         'journal_entry_id',
@@ -51,14 +56,18 @@ class Sale extends Model
     protected $casts = [
         'uuid'                 => 'string',
         'invoice_sequence'     => 'integer',
+        'cost_center_id'       => 'integer',
         'invoice_date'         => 'datetime',
         'subtotal'             => 'float',
         'discount_amount'      => 'float',
         'tax_amount'           => 'float',
         'grand_total'          => 'float',
-        'cash_amount'          => 'decimal:2',
-        'bank_amount'          => 'decimal:2',
-        'designer_id'          => 'integer',
+        'cash_amount'             => 'decimal:2',
+        'bank_amount'             => 'decimal:2',
+        'sales_representative_id' => 'integer',
+        'commission_rate'         => 'float',
+        'commission_amount'       => 'float',
+        'designer_id'             => 'integer',
         'designer_meter_price' => 'float',
         'design_commission'    => 'float',
         'production_status'    => 'string',
@@ -75,16 +84,18 @@ class Sale extends Model
                 $sale->uuid = (string) Str::uuid();
             }
 
-            // استخدام withTrashed() لتشمل الفواتير المحذوفة ناعماً
-            $lastSequence = self::withTrashed()
-                ->where('invoice_type', $sale->invoice_type)
-                ->max('invoice_sequence');
+            $documentCode = $sale->invoice_type === 'return'
+                ? Sequence::MODEL_SALES_RETURN
+                : Sequence::MODEL_SALES_INVOICE;
 
-            $nextSequence = $lastSequence ? $lastSequence + 1 : 1;
-            $sale->invoice_sequence = $nextSequence;
+            $generated = app(SequenceService::class)->generate(
+                $documentCode,
+                $sale->cost_center_id ? (int) $sale->cost_center_id : null,
+                $sale->invoice_date
+            );
 
-            $prefix = $sale->invoice_type === 'sale' ? 'INV-' : 'SR-';
-            $sale->invoice_number = $prefix . str_pad($nextSequence, 4, '0', STR_PAD_LEFT);
+            $sale->invoice_sequence = $generated['sequence'];
+            $sale->invoice_number   = $generated['number'];
         });
     }
 
@@ -133,6 +144,11 @@ class Sale extends Model
         return $this->belongsTo(Store::class, 'store_id');
     }
 
+    public function costCenter(): BelongsTo
+    {
+        return $this->belongsTo(CostCenter::class, 'cost_center_id');
+    }
+
     public function treasury(): BelongsTo
     {
         return $this->belongsTo(Treasury::class, 'treasury_id');
@@ -146,6 +162,14 @@ class Sale extends Model
     public function customer(): BelongsTo
     {
         return $this->belongsTo(Customer::class, 'customer_id');
+    }
+
+    /**
+     * مندوب المبيعات المرتبط بالفاتورة (اختياري)
+     */
+    public function salesRepresentative(): BelongsTo
+    {
+        return $this->belongsTo(SalesRepresentative::class, 'sales_representative_id');
     }
 
     public function user(): BelongsTo

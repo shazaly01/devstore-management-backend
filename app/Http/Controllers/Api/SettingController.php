@@ -56,6 +56,7 @@ class SettingController extends Controller
                 'inventory_block_expired_sale'            => (bool) Setting::get('inventory_block_expired_sale', true),
                 'sales_enable_installments'               => (bool) Setting::get('sales_enable_installments', false),
                 'sales_installment_default_interval_days' => (int) Setting::get('sales_installment_default_interval_days', 7),
+                'sales_enable_representatives'            => (bool) Setting::get('sales_enable_representatives', false),
             ],
         ]);
     }

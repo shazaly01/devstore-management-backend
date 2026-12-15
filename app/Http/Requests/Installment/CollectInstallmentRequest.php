@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Installment;
 
 use App\Models\SaleInstallment;
+use App\Models\SalesRepresentative;
 use App\Models\Setting;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -39,8 +40,9 @@ class CollectInstallmentRequest extends FormRequest
             ],
             'amount'            => ['required', 'numeric', 'gt:0'],
             'payment_date'      => ['required', 'date'],
-            'distribute_excess' => ['sometimes', 'nullable', 'boolean'],
-            'notes'             => ['nullable', 'string', 'max:1000'],
+            'distribute_excess'       => ['sometimes', 'nullable', 'boolean'],
+            'sales_representative_id' => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
+            'notes'                   => ['nullable', 'string', 'max:1000'],
         ];
     }
 
@@ -56,6 +58,13 @@ class CollectInstallmentRequest extends FormRequest
                     'نظام جدولة الأقساط وتحصيل السدادات غير مفعّل حالياً في إعدادات النظام.'
                 );
                 return;
+            }
+
+            if ($this->filled('sales_representative_id') && Setting::get('sales_enable_representatives', false)) {
+                $rep = SalesRepresentative::find($this->input('sales_representative_id'));
+                if ($rep && !$rep->is_active) {
+                    $validator->errors()->add('sales_representative_id', 'مندوب المبيعات المحدد غير مفعل حالياً.');
+                }
             }
 
             /** @var SaleInstallment|null $installment */
@@ -120,8 +129,9 @@ class CollectInstallmentRequest extends FormRequest
             'bank_id'           => 'الحساب البنكي المستلم',
             'amount'            => 'المبلغ المحصّل',
             'payment_date'      => 'تاريخ التحصيل',
-            'distribute_excess' => 'توزيع الفائض على الأقساط التالية',
-            'notes'             => 'ملاحظات التحصيل',
+            'distribute_excess'       => 'توزيع الفائض على الأقساط التالية',
+            'sales_representative_id' => 'مندوب المبيعات',
+            'notes'                   => 'ملاحظات التحصيل',
         ];
     }
 }

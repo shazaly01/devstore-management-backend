@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Purchase;
 
+use App\Models\CostCenter;
 use App\Models\Item;
 use App\Models\ItemBatch;
 use App\Models\Purchase;
@@ -30,6 +31,26 @@ class UpdatePurchaseRequest extends FormRequest
         }
 
         return true;
+    }
+
+    protected function prepareForValidation(): void
+    {
+        $user = $this->user();
+        if ($user && !empty($user->cost_center_id)) {
+            $this->merge([
+                'cost_center_id' => $user->resolveDefaultCostCenterId(),
+            ]);
+            return;
+        }
+
+        if ($this->input('invoice_type') === 'return' && !$this->filled('cost_center_id') && $this->filled('parent_id')) {
+            $parentPurchase = Purchase::find($this->input('parent_id'));
+            if ($parentPurchase && $parentPurchase->cost_center_id) {
+                $this->merge([
+                    'cost_center_id' => $parentPurchase->cost_center_id,
+                ]);
+            }
+        }
     }
 
     /**
@@ -63,6 +84,7 @@ class UpdatePurchaseRequest extends FormRequest
                     ->whereNull('deleted_at'),
             ],
             'store_id'        => ['required', 'exists:stores,id'],
+            'cost_center_id'  => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
 
             // التحقق المشروط من الخزنة في حالة الدفع النقدي والتعديل الجاري
             'treasury_id'     => [
@@ -119,6 +141,17 @@ class UpdatePurchaseRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator) {
+            if ($this->filled('cost_center_id')) {
+                $costCenter = CostCenter::find($this->input('cost_center_id'));
+                if ($costCenter && !$costCenter->is_active) {
+                    $validator->errors()->add('cost_center_id', 'مركز التكلفة المحدد غير مفعل حالياً.');
+                } elseif ($costCenter && $costCenter->hasChildren()) {
+                    $validator->errors()->add('cost_center_id', 'لا يمكن الربط المباشر بمركز تكلفة رئيسي له فروع. يرجى اختيار مركز فرعي نهائي.');
+                }
+            } elseif (CostCenter::hasActiveLeafCenters()) {
+                $validator->errors()->add('cost_center_id', 'يجب تحديد مركز التكلفة.');
+            }
+
             $items = $this->input('items', []);
             if (!is_array($items) || empty($items)) {
                 return;

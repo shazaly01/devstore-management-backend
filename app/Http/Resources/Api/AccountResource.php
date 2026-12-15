@@ -18,8 +18,9 @@ class AccountResource extends JsonResource
             'id'              => $this->id,
             'name'            => $this->name,
             'code'            => $this->code,
-            'type'            => $this->type,
-            'opening_balance' => (float) $this->opening_balance,
+            'type'                 => $this->type,
+            'requires_cost_center' => (bool) $this->requires_cost_center,
+            'opening_balance'      => (float) $this->opening_balance,
             'current_balance' => (float) $this->current_balance,
             'parent_id'       => $this->parent_id,
 

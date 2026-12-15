@@ -15,6 +15,7 @@ class JournalEntryLine extends Model
     protected $fillable = [
         'journal_entry_id',
         'account_id',
+        'cost_center_id',
         'debit',
         'credit',
         'line_notes',
@@ -23,8 +24,9 @@ class JournalEntryLine extends Model
     ];
 
     protected $casts = [
-        'debit'  => 'decimal:2',
-        'credit' => 'decimal:2',
+        'cost_center_id' => 'integer',
+        'debit'          => 'decimal:2',
+        'credit'         => 'decimal:2',
     ];
 
     /**
@@ -41,6 +43,14 @@ class JournalEntryLine extends Model
     public function account(): BelongsTo
     {
         return $this->belongsTo(Account::class, 'account_id');
+    }
+
+    /**
+     * مركز التكلفة المرتبط بهذا السطر المالي (اختياري)
+     */
+    public function costCenter(): BelongsTo
+    {
+        return $this->belongsTo(CostCenter::class, 'cost_center_id');
     }
 
     /**

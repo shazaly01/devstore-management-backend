@@ -4,6 +4,7 @@ namespace App\Http\Resources\Api;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Str;
 
 class VoucherResource extends JsonResource
 {
@@ -27,9 +28,16 @@ class VoucherResource extends JsonResource
             // الحساب المستهدف: يظهر اسم الحساب المساعد الفعلي بدلاً من الاسم التجميعي الإجمالي
             'account_id'         => $this->account_id,
             'account_name'       => $this->subLedger->name ?? $this->account->name ?? null,
+            'cost_center_id'            => $this->cost_center_id,
+            'cost_center_name'          => $this->whenLoaded('costCenter', fn () => $this->costCenter?->name),
+            'sales_representative_id'   => $this->sales_representative_id,
+            'sales_representative_name' => $this->whenLoaded('salesRepresentative', fn () => $this->salesRepresentative?->name),
+            'sales_representative_code' => $this->whenLoaded('salesRepresentative', fn () => $this->salesRepresentative?->code),
+            'commission_rate'           => $this->commission_rate !== null ? (float) $this->commission_rate : null,
+            'commission_amount'         => (float) ($this->commission_amount ?? 0),
 
-            // [تعديل جوهري]: تنظيف اسم الكلاس وإرجاع الاسم الصغير للفرونت إند (مثل customer) لحماية الشروط والأيقونات
-            'sub_ledger_type'    => $this->sub_ledger_type ? strtolower(class_basename($this->sub_ledger_type)) : null,
+            // [تعديل جوهري]: تنظيف اسم الكلاس وإرجاع الاسم الصغير للفرونت إند (مثل customer أو sales_representative) لحماية الشروط والأيقونات
+            'sub_ledger_type'    => $this->sub_ledger_type ? Str::snake(class_basename($this->sub_ledger_type)) : null,
             'sub_ledger_id'      => $this->sub_ledger_id,
             'sub_ledger_name'    => $this->subLedger->name ?? null,
 

@@ -7,12 +7,18 @@ use App\Models\Treasury;
 use App\Models\Message;
 use App\Models\Purchase;
 use App\Models\Sale;
+use App\Models\FiscalYear;
+use App\Models\CostCenter;
+use App\Models\SalesRepresentative;
 use App\Policies\UserPolicy;
 use App\Policies\RolePolicy;
 use App\Policies\TreasuryPolicy;
 use App\Policies\MessagePolicy;
 use App\Policies\PurchasePolicy;
 use App\Policies\SalePolicy;
+use App\Policies\FiscalYearPolicy;
+use App\Policies\CostCenterPolicy;
+use App\Policies\SalesRepresentativePolicy;
 use App\Policies\DashboardPolicy;
 use Spatie\Permission\Models\Role;
 use Illuminate\Foundation\Support\Providers\AuthServiceProvider as ServiceProvider;
@@ -39,6 +45,9 @@ class AuthServiceProvider extends ServiceProvider
         \App\Models\JournalEntry::class => \App\Policies\JournalEntryPolicy::class,
         \App\Models\StockAdjustment::class => \App\Policies\StockAdjustmentPolicy::class,
         \App\Models\OpeningStock::class => \App\Policies\OpeningStockPolicy::class,
+        FiscalYear::class => FiscalYearPolicy::class,
+        CostCenter::class => CostCenterPolicy::class,
+        SalesRepresentative::class => SalesRepresentativePolicy::class,
 
         // تسجيل سياسة لوحة التحكم لتعمل بشكل مستقل بدون موديل مرتبك
         DashboardPolicy::class => DashboardPolicy::class,

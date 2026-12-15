@@ -168,6 +168,14 @@ class SettingSeeder extends Seeder
                 'label' => 'الفاصل الزمني الافتراضي بين الأقساط (بالأيام)',
                 'description' => 'عدد الأيام الافتراضي بين كل دفعة والتي تليها عند توليد جدول الأقساط تلقائياً (مثلاً 7 أيام لأسبوعي).',
             ],
+            [
+                'key' => 'sales_enable_representatives',
+                'value' => false,
+                'group' => 'sales',
+                'type' => 'boolean',
+                'label' => 'تفعيل نظام مناديب المبيعات والعمولات',
+                'description' => 'تمكين إدارة مناديب المبيعات والمناطق وربطهم بالعملاء والفواتير وسندات القبض واحتساب عمولات التحصيل تلقائياً.',
+            ],
         ];
 
         foreach ($settings as $settingData) {

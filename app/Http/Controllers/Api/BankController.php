@@ -63,11 +63,11 @@ class BankController extends Controller
             ]);
 
             // 2. استدعاء السرفيس الوسيط لتوليد القيد المزدوج المتوازن وتحديث الأرصدة الفيزيائية
-            if (isset($validatedData['opening_balance']) && (float)$validatedData['opening_balance'] > 0) {
+            if (isset($validatedData['opening_balance']) && round((float)$validatedData['opening_balance'], 2) != 0.0) {
                 $this->openingBalanceService->syncOpeningBalance($bank, (float)$validatedData['opening_balance']);
             }
 
-            $bank->load('account');
+            $bank->refresh()->load('account');
 
             return response()->json([
                 'success' => true,
@@ -108,11 +108,11 @@ class BankController extends Controller
             ]);
 
             // 2. تحديث ومزامنة الرصيد الافتتاحي (استراتيجية مسح الأثر القديم وإعادة البناء داخل السرفيس)
-            if (isset($validatedData['opening_balance'])) {
-                $this->openingBalanceService->syncOpeningBalance($bank, (float)$validatedData['opening_balance']);
+            if (array_key_exists('opening_balance', $validatedData)) {
+                $this->openingBalanceService->syncOpeningBalance($bank, (float) ($validatedData['opening_balance'] ?? 0));
             }
 
-            $bank->load('account')
+            $bank->refresh()->load('account')
                  ->loadSum('journalLines', 'debit')
                  ->loadSum('journalLines', 'credit');
 

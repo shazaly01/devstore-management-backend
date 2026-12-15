@@ -34,8 +34,13 @@ class SaleController extends Controller
      */
     public function index(Request $request): AnonymousResourceCollection
     {
+        $filters = $request->all();
+        if ($request->user()?->cost_center_id) {
+            $filters['cost_center_id'] = (int) $request->user()->cost_center_id;
+        }
+
         // تمرير جميع معاملات التصفية المرسلة من الواجهة الأمامية مباشرة إلى محرك الخدمة
-        $sales = $this->saleService->getPaginatedSales($request->all(), 15);
+        $sales = $this->saleService->getPaginatedSales($filters, 15);
 
         return SaleResource::collection($sales);
     }
@@ -78,7 +83,7 @@ class SaleController extends Controller
             );
 
             // تأمين تحميل العلاقات الأساسية التي يتوقعها الـ Resource للعرض النظيف
-            $sale->load(['store', 'customer', 'user', 'treasury', 'bank']);
+            $sale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'treasury', 'bank']);
 
             return response()->json([
                 'success' => true,
@@ -106,13 +111,17 @@ class SaleController extends Controller
     /**
      * عرض تفاصيل فاتورة مبيعات معينة مع كافة سطورها وأصنافها المباعة وعلاقتها الشجرية مجهزة للطباعة
      */
-    public function show(Sale $sale): JsonResponse
+    public function show(Request $request, Sale $sale): JsonResponse
     {
+        $this->assertUserCanAccessSale($request, $sale);
+
         $relations = [
             'items.item',
             'items.itemUnit.unit',
             'store',
+            'costCenter',
             'customer',
+            'salesRepresentative',
             'parentInvoice',
             'journalEntry',
             'user',
@@ -142,11 +151,13 @@ class SaleController extends Controller
      */
     public function update(UpdateSaleRequest $request, Sale $sale): JsonResponse
     {
+        $this->assertUserCanAccessSale($request, $sale);
+
         try {
             $updatedSale = $this->saleService->updateSale($sale, $request->validated());
 
             // إعادة ترطيب العلاقات الأساسية بعد التعديل لمنع الكراش في الـ Resource
-            $updatedSale->load(['store', 'customer', 'user', 'treasury', 'bank']);
+            $updatedSale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'treasury', 'bank']);
 
             return response()->json([
                 'success' => true,
@@ -174,8 +185,10 @@ class SaleController extends Controller
     /**
      * الحذف الأرشيفي (Soft Delete) وعكس كافة حركات المخازن والحسابات المرتبطة بالفاتورة
      */
-    public function destroy(Sale $sale): JsonResponse
+    public function destroy(Request $request, Sale $sale): JsonResponse
     {
+        $this->assertUserCanAccessSale($request, $sale);
+
         try {
             $this->saleService->deleteSale($sale);
 
@@ -210,6 +223,7 @@ class SaleController extends Controller
     ): JsonResponse {
         // 1. التحقق من صلاحية الفني عبر الـ Policy
         $this->authorize('swapRawMaterials', $sale);
+        $this->assertUserCanAccessSale($request, $sale);
 
         // 2. تمرير المعاملات الثلاثة كاملة (الفاتورة، مصفوفة الأصناف، والحالة التشغيلية الجديدة)
         $updatedSale = $this->saleService->swapRawMaterials(
@@ -219,7 +233,7 @@ class SaleController extends Controller
         );
 
         // 3. شحن الفاتورة بالعلاقات الجردية والتحليلية المعتمدة قبل الترحيل للواجهة الأمامية
-        $updatedSale->load(['store', 'customer', 'user', 'items.item', 'items.itemUnit.unit', 'treasury', 'bank']);
+        $updatedSale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'items.item', 'items.itemUnit.unit', 'treasury', 'bank']);
 
         // 4. إعادة الاستجابة الموحدة بنظام الحسابات المساعدة المتسق
         return response()->json([
@@ -227,5 +241,16 @@ class SaleController extends Controller
             'message' => 'تم تبديل خامات الفاتورة وتحديث حالتها التشغيلية والأرصدة التكليفية والمخزنية بنجاح.',
             'data'    => new SaleResource($updatedSale)
         ]);
+    }
+
+    /**
+     * منع موظف الفرع المربوط بمركز تكلفة من الوصول لفواتير فرع آخر
+     */
+    private function assertUserCanAccessSale(Request $request, Sale $sale): void
+    {
+        $userCostCenterId = $request->user()?->cost_center_id;
+        if ($userCostCenterId && (int) $sale->cost_center_id !== (int) $userCostCenterId) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى فواتير تابعة لمركز تكلفة آخر.');
+        }
     }
 }

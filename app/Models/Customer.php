@@ -21,13 +21,15 @@ class Customer extends Model
         'opening_balance', // حقل الرصيد الافتتاحي للتأسيس
         'current_balance', // حقل الرصيد الحالي الفيزيائي لحل مشكلة الأداء N+1
         'price_list_id',   // [الإضافة الحالية]: لربط العميل بفئة الأسعار المستهدفة A أو B
+        'sales_representative_id', // المندوب الافتراضي المسند للعميل (اختياري)
     ];
 
     protected $casts = [
-        'credit_limit'    => 'decimal:2',
-        'opening_balance' => 'decimal:2',
-        'current_balance' => 'decimal:2',
-        'price_list_id'   => 'integer', // [الإضافة الحالية]: لضمان عودة المعرف كرقماً صحيحاً
+        'credit_limit'            => 'decimal:2',
+        'opening_balance'         => 'decimal:2',
+        'current_balance'         => 'decimal:2',
+        'price_list_id'           => 'integer', // [الإضافة الحالية]: لضمان عودة المعرف كرقماً صحيحاً
+        'sales_representative_id' => 'integer',
     ];
 
     /**
@@ -44,6 +46,14 @@ class Customer extends Model
     public function priceList(): BelongsTo
     {
         return $this->belongsTo(PriceList::class, 'price_list_id');
+    }
+
+    /**
+     * المندوب الافتراضي المسند لهذا العميل (عند تفعيل نظام المناديب)
+     */
+    public function salesRepresentative(): BelongsTo
+    {
+        return $this->belongsTo(SalesRepresentative::class, 'sales_representative_id');
     }
 
     /**

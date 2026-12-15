@@ -61,16 +61,26 @@ class SaleResource extends JsonResource
             'store_id'            => $this->store_id,
             'store_name'          => $this->store->name ?? null,
 
+            'cost_center_id'      => $this->cost_center_id,
+            'cost_center_name'    => $this->whenLoaded('costCenter', fn () => $this->costCenter?->name),
+
             'treasury_id'         => $this->treasury_id,
             'treasury_name'       => $this->treasury->name ?? null,
 
             'bank_id'             => $this->bank_id,
             'bank_name'           => $this->bank->name ?? null,
 
-            'customer_id'         => $this->customer_id,
-            'customer_name'       => $this->customer->name ?? null,
-            'customer_name_text'  => $this->customer_name_text,
-            'customer_phone'      => $this->customer->phone ?? null,
+            'customer_id'               => $this->customer_id,
+            'customer_name'             => $this->customer->name ?? null,
+            'customer_name_text'        => $this->customer_name_text,
+            'customer_phone'            => $this->customer->phone ?? null,
+
+            'sales_representative_id'   => $this->sales_representative_id,
+            'sales_representative_name' => $this->whenLoaded('salesRepresentative', fn () => $this->salesRepresentative?->name),
+            'sales_representative_code' => $this->whenLoaded('salesRepresentative', fn () => $this->salesRepresentative?->code),
+            'commission_rate'           => $this->commission_rate !== null ? (float) $this->commission_rate : null,
+            'commission_amount'         => (float) ($this->commission_amount ?? 0),
+
             'user_id'             => $this->user_id,
             'user_name'           => $this->user->name ?? null,
 

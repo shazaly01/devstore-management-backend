@@ -21,9 +21,23 @@ class CustomerResource extends JsonResource
             'display_label'   => $this->phone ? "{$this->name} - {$this->phone}" : $this->name,
             'email'           => $this->email,
             'credit_limit'    => $this->credit_limit,
+            'opening_balance' => $this->opening_balance,
             'current_balance' => $this->current_balance,
-            'account_id'      => $this->account_id,
-            'price_list_id'   => $this->price_list_id,
+            'account_id'              => $this->account_id,
+            'price_list_id'           => $this->price_list_id,
+            'sales_representative_id' => $this->sales_representative_id,
+
+            // جلب تفاصيل المندوب الافتراضي المرتبط بالعميل عند تحميل العلاقة
+            'sales_representative' => $this->whenLoaded('salesRepresentative', function () {
+                return [
+                    'id'              => $this->salesRepresentative->id,
+                    'code'            => $this->salesRepresentative->code,
+                    'name'            => $this->salesRepresentative->name,
+                    'territory'       => $this->salesRepresentative->territory,
+                    'commission_rate' => (float) $this->salesRepresentative->commission_rate,
+                    'is_active'       => (bool) $this->salesRepresentative->is_active,
+                ];
+            }),
 
             // جلب تفاصيل فئة الأسعار المرتبطة بالعميل في حال تم عمل Eager Loading لها
             'price_list' => $this->whenLoaded('priceList', function () {

@@ -1,6 +1,7 @@
 <?php
 
-function buildTree($dir, $prefix = '') {
+function buildTree($dir, $prefix = '')
+{
     $output = '';
     if (!is_dir($dir)) {
         return '';

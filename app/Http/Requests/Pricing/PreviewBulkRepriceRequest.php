@@ -27,7 +27,7 @@ class PreviewBulkRepriceRequest extends FormRequest
             'currency_id'     => ['required_if:criterion_type,exchange_rate', 'nullable', 'integer', 'exists:currencies,id'],
             'exchange_rate'   => ['required_if:criterion_type,exchange_rate', 'nullable', 'numeric', 'gt:0'],
             'percentage'      => ['required_if:criterion_type,percentage', 'nullable', 'numeric'],
-            'target_margin'   => ['required_if:criterion_type,target_margin', 'nullable', 'numeric', 'min:0', 'max:100'],
+            'target_margin'   => ['required_if:criterion_type,target_margin', 'nullable', 'numeric', 'min:0'],
             'profit_margin'   => ['sometimes', 'nullable', 'numeric', 'min:0'],
             'rounding_rule'   => ['required', 'string', 'in:none,nearest_50,nearest_100,nearest_500,psychological_90,psychological_900'],
         ];
@@ -69,7 +69,6 @@ class PreviewBulkRepriceRequest extends FormRequest
             'percentage.numeric'        => 'نسبة التعديل يجب أن تكون قيمة رقمية.',
             'target_margin.required_if' => 'يرجى تحديد هامش الربح المستهدف.',
             'target_margin.min'         => 'لا يمكن أن يقل هامش الربح المستهدف عن 0%.',
-            'target_margin.max'         => 'لا يمكن أن يتجاوز هامش الربح المستهدف 100%.',
             'profit_margin.numeric'     => 'هامش الربح يجب أن يكون قيمة رقمية.',
             'profit_margin.min'         => 'لا يمكن أن يقل هامش الربح عن 0%.',
             'rounding_rule.required'    => 'قاعدة التقريب مطلوبة.',

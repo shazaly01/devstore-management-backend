@@ -23,6 +23,7 @@ class Account extends Model
     // حسابات رأس المال المعتمدة للإقفال الافتتاحي المباشر بناءً على توجيهك المحاسبي
     public const CODE_PAID_CAPITAL       = '2201'; // حساب رأس المال المدفوع والمستثمر نقداً
     public const CODE_ASSET_CAPITAL      = '2202'; // حساب رأس مال الأصول الثابتة والمخزنية الافتتاحية
+    public const CODE_RETAINED_EARNINGS  = '2203'; // حساب الأرباح والخسائر المرحلة / المبقاة المتراكمة
 
     public const CODE_INCOME             = '3101'; // حساب الإيرادات التشغيلية
     public const CODE_SURPLUS_INCOME     = '3201'; // أرباح وفروقات جرد المخازن
@@ -37,6 +38,10 @@ class Account extends Model
     public const CODE_EMPLOYEE_LOANS     = '1106'; // حساب ذمم سلف الموظفين (أصول متداولة)
     public const CODE_EMPLOYEE_PAYROLL   = '2104'; // حساب مستحقات رواتب وأجور الموظفين (التزامات متداولة)
     public const CODE_EMPLOYEE_EXPENSES  = '4104'; // حساب مصروف الأجور والمرتبات (مصروفات تشغيلية)
+
+    // [ثوابت حسابات مناديب المبيعات والعمولات]
+    public const CODE_SALES_REPS_LEDGER      = '2105'; // حساب ذمم ومستحقات مناديب المبيعات الإجمالي (التزامات متداولة)
+    public const CODE_SALES_REP_COMMISSIONS  = '4105'; // حساب مصروف عمولات مناديب المبيعات (مصروفات تشغيلية)
     // -----------------------------------------------------------
 
     protected $fillable = [
@@ -45,13 +50,15 @@ class Account extends Model
         'code',
         'type',
         'nature',
+        'requires_cost_center',
         'opening_balance',
         'current_balance',
     ];
 
     protected $casts = [
-        'opening_balance' => 'decimal:2',
-        'current_balance' => 'decimal:2',
+        'requires_cost_center' => 'boolean',
+        'opening_balance'      => 'decimal:2',
+        'current_balance'      => 'decimal:2',
     ];
 
     /**
@@ -132,5 +139,13 @@ class Account extends Model
     public function employees(): HasMany
     {
         return $this->hasMany(Employee::class, 'account_id');
+    }
+
+    /**
+     * مناديب المبيعات المرتبطون بهذا الحساب الحاكم إن وجد
+     */
+    public function salesRepresentatives(): HasMany
+    {
+        return $this->hasMany(SalesRepresentative::class, 'account_id');
     }
 }

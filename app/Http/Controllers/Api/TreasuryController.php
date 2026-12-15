@@ -62,11 +62,11 @@ class TreasuryController extends Controller
             ]);
 
             // 2. استدعاء السرفيس الوسيط لتوليد القيد الصامت الموازن وتحديث الأرصدة الفيزيائية
-            if (isset($validatedData['opening_balance']) && (float)$validatedData['opening_balance'] > 0) {
+            if (isset($validatedData['opening_balance']) && round((float)$validatedData['opening_balance'], 2) != 0.0) {
                 $this->openingBalanceService->syncOpeningBalance($treasury, (float)$validatedData['opening_balance']);
             }
 
-            $treasury->load('account');
+            $treasury->refresh()->load('account');
 
             return response()->json([
                 'success' => true,
@@ -105,11 +105,11 @@ class TreasuryController extends Controller
             ]);
 
             // 2. تحديث الرصيد الافتتاحي المضمن (عكس القديم وإعادة بناء الجديد عبر السرفيس)
-            if (isset($validatedData['opening_balance'])) {
-                $this->openingBalanceService->syncOpeningBalance($treasury, (float)$validatedData['opening_balance']);
+            if (array_key_exists('opening_balance', $validatedData)) {
+                $this->openingBalanceService->syncOpeningBalance($treasury, (float) ($validatedData['opening_balance'] ?? 0));
             }
 
-            $treasury->load('account')
+            $treasury->refresh()->load('account')
                  ->loadSum('journalLines', 'debit')
                  ->loadSum('journalLines', 'credit');
 
