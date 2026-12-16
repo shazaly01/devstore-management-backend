@@ -6,6 +6,7 @@ use App\Models\Account;
 use App\Models\Bank;
 use App\Models\Customer;
 use App\Models\ItemStock;
+use App\Models\JournalEntry;
 use App\Models\JournalEntryLine;
 use App\Models\Purchase;
 use App\Models\Sale;
@@ -284,6 +285,7 @@ class DashboardService
             Account::CODE_SHORTAGE_EXPENSE,
             Account::CODE_DESIGN_EXPENSES,
             Account::CODE_EMPLOYEE_EXPENSES,
+            Account::CODE_SALES_REP_COMMISSIONS,
         ];
 
         $revenueAccountIds = $this->resolveAccountTreeIds($revenueCodes);
@@ -314,7 +316,7 @@ class DashboardService
 
         $currentLines = JournalEntryLine::join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
             ->whereNull('journal_entries.deleted_at')
-            ->where('journal_entries.type', '!=', 'opening_balance')
+            ->whereNotIn('journal_entries.type', [JournalEntry::TYPE_OPENING_BALANCE, JournalEntry::TYPE_CLOSING])
             ->whereIn('journal_entry_lines.account_id', $allTargetIds)
             ->whereBetween('journal_entries.entry_date', [$from->toDateString(), $to->toDateString()])
             ->select([
@@ -359,7 +361,7 @@ class DashboardService
 
         $prevLines = JournalEntryLine::join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
             ->whereNull('journal_entries.deleted_at')
-            ->where('journal_entries.type', '!=', 'opening_balance')
+            ->whereNotIn('journal_entries.type', [JournalEntry::TYPE_OPENING_BALANCE, JournalEntry::TYPE_CLOSING])
             ->whereIn('journal_entry_lines.account_id', $allTargetIds)
             ->whereBetween('journal_entries.entry_date', [$prevFrom->toDateString(), $prevTo->toDateString()])
             ->select([

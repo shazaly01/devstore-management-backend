@@ -882,7 +882,7 @@ class SaleService
         $cogsAccount      = Account::where('code', Account::CODE_COGS)->firstOrFail();
 
         $totalInvoiceCost = 0.00;
-        foreach ($sale->items()->with(['item', 'itemUnit'])->get() as $saleItem) {
+        foreach ($sale->items()->with(['item', 'itemUnit', 'batchAllocations.batch'])->get() as $saleItem) {
             $unitFactor = (float) ($saleItem->itemUnit->conversion_factor ?? 1.00);
             $costQuantity = (float) $saleItem->quantity;
             $baseQuantity = $costQuantity * $unitFactor;
@@ -902,6 +902,22 @@ class SaleService
                     $childBaseQtyConsumed = $baseQuantity * (float) $component->quantity;
                     $totalInvoiceCost += ($childBaseQtyConsumed * $childCost);
                 }
+            } elseif (
+                $saleItem->item
+                && $saleItem->item->usesBatchTracking()
+                && $saleItem->batchAllocations->isNotEmpty()
+            ) {
+                $baseUnitRow = ItemUnit::where('item_id', $saleItem->item_id)
+                    ->where('unit_id', $saleItem->item->base_unit_id)
+                    ->first();
+                $fallbackBaseCost = $baseUnitRow ? (float) $baseUnitRow->cost : 0.00;
+
+                foreach ($saleItem->batchAllocations as $allocation) {
+                    $batchUnitCost = $allocation->batch && (float) $allocation->batch->unit_cost > 0
+                        ? (float) $allocation->batch->unit_cost
+                        : $fallbackBaseCost;
+                    $totalInvoiceCost += ((float) $allocation->base_quantity * $batchUnitCost);
+                }
             } else {
                 $baseUnitRow = ItemUnit::where('item_id', $saleItem->item_id)
                     ->where('unit_id', $saleItem->item->base_unit_id)
@@ -911,6 +927,7 @@ class SaleService
                 $totalInvoiceCost += ($baseQuantity * $itemUnitCost);
             }
         }
+        $totalInvoiceCost = round($totalInvoiceCost, 2);
 
         if ($sale->invoice_type === 'sale') {
             $invoiceTotal = (float) $sale->grand_total;

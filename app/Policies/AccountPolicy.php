@@ -34,14 +34,11 @@ class AccountPolicy
 
     /**
      * Determine whether the user can update the model.
+     * ملاحظة: حماية الحقول الهيكلية للحسابات القياسية والمرتبطة تتم بدقة داخل AccountController::update
+     * للسماح فقط بتبديل خيار requires_cost_center مع منع أي تعديل هيكلي.
      */
     public function update(User $user, Account $account): bool
     {
-        // الحسابات النظامية الثابتة (System) لا يمكن تعديلها لحماية هيكل النظام
-        if ($account->type === 'system') {
-            return false;
-        }
-
         return $user->hasPermissionTo('account.update');
     }
 
@@ -50,13 +47,13 @@ class AccountPolicy
      */
     public function delete(User $user, Account $account): bool
     {
-        // الحسابات النظامية الثابتة أو التي تحتوي على حسابات أبناء لا يمكن حذفها
-        if ($account->type === 'system' || $account->children()->exists()) {
-            return false;
-        }
-
-        // إذا كان الحساب قد سجل حركات مالية سابقة يمنع حذفه منعاً باتاً لسلامة الدفاتر
-        if ($account->journalLines()->exists()) {
+        // الحسابات القياسية المثبتة أو التي تحتوي على أبناء أو قيود أو ارتباطات مساعدة لا يمكن حذفها
+        if (
+            $account->isProtectedSystemAccount()
+            || $account->children()->exists()
+            || $account->journalLines()->exists()
+            || $account->hasSubLedgerLinks()
+        ) {
             return false;
         }
 

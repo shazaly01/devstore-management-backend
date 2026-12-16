@@ -316,6 +316,7 @@ class FinancialStructureSeeder extends Seeder
             $account->fill([
                 'parent_id' => $attributes['parent_id'],
                 'type'      => $attributes['type'],
+                'is_system' => true,
                 'nature'    => $attributes['nature'],
             ]);
 
@@ -328,6 +329,7 @@ class FinancialStructureSeeder extends Seeder
 
         return Account::create(array_merge([
             'code'            => $code,
+            'is_system'       => true,
             'opening_balance' => 0.00,
             'current_balance' => 0.00,
         ], $attributes));

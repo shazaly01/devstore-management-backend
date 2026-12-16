@@ -6,6 +6,7 @@ use App\Models\Account;
 use App\Models\FiscalYear;
 use App\Models\JournalEntry;
 use App\Models\JournalEntryLine;
+use App\Models\Purchase;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -211,6 +212,20 @@ class FiscalYearService
                 ]);
             }
 
+            $laterClosed = FiscalYear::where('status', FiscalYear::STATUS_CLOSED)
+                ->where('id', '!=', $locked->id)
+                ->whereDate('start_date', '>', $locked->start_date->toDateString())
+                ->orderBy('start_date')
+                ->first();
+
+            if ($laterClosed) {
+                throw ValidationException::withMessages([
+                    'fiscal_year' => [
+                        "لا يمكن إعادة فتح السنة المالية ({$locked->name}) لوجود سنة مالية لاحقة مغلقة ({$laterClosed->name})."
+                    ],
+                ]);
+            }
+
             $closingEntryId = $locked->closing_journal_entry_id;
 
             // فتح السنة أولاً حتى يسمح محرك القيود بعكس وحذف قيد الإقفال داخل نطاقها
@@ -349,6 +364,19 @@ class FiscalYearService
                 ],
             ]);
         }
+
+        $pendingDraftPurchasesCount = Purchase::where('status', Purchase::STATUS_DRAFT)
+            ->whereDate('invoice_date', '>=', $fiscalYear->start_date->toDateString())
+            ->whereDate('invoice_date', '<=', $fiscalYear->end_date->toDateString())
+            ->count();
+
+        if ($pendingDraftPurchasesCount > 0) {
+            throw ValidationException::withMessages([
+                'fiscal_year' => [
+                    "لا يمكن إقفال السنة المالية ({$fiscalYear->name}) لوجود ({$pendingDraftPurchasesCount}) فواتير مشتريات في وضع المسودة داخل نطاقها؛ يرجى اعتمادها أو حذفها أولاً."
+                ],
+            ]);
+        }
     }
 
     /**
@@ -366,8 +394,15 @@ class FiscalYearService
                 $q->where('accounts.code', 'like', '3%')
                   ->orWhere('accounts.code', 'like', '4%');
             })
-            ->groupBy('journal_entry_lines.account_id', 'journal_entry_lines.cost_center_id', 'accounts.code', 'accounts.name')
-            ->selectRaw('journal_entry_lines.account_id, journal_entry_lines.cost_center_id, accounts.code as account_code, accounts.name as account_name, COALESCE(SUM(journal_entry_lines.debit), 0) as total_debit, COALESCE(SUM(journal_entry_lines.credit), 0) as total_credit')
+            ->groupBy(
+                'journal_entry_lines.account_id',
+                'journal_entry_lines.cost_center_id',
+                'journal_entry_lines.sub_ledger_type',
+                'journal_entry_lines.sub_ledger_id',
+                'accounts.code',
+                'accounts.name'
+            )
+            ->selectRaw('journal_entry_lines.account_id, journal_entry_lines.cost_center_id, journal_entry_lines.sub_ledger_type, journal_entry_lines.sub_ledger_id, accounts.code as account_code, accounts.name as account_name, COALESCE(SUM(journal_entry_lines.debit), 0) as total_debit, COALESCE(SUM(journal_entry_lines.credit), 0) as total_credit')
             ->orderBy('accounts.code')
             ->get();
 
@@ -381,23 +416,30 @@ class FiscalYearService
                 continue;
             }
 
+            $subLedgerType = !empty($row->sub_ledger_type) ? (string) $row->sub_ledger_type : null;
+            $subLedgerId = !empty($row->sub_ledger_id) ? (int) $row->sub_ledger_id : null;
+
             if ($netDebit > 0) {
                 $lines[] = [
-                    'account_id'     => (int) $row->account_id,
-                    'cost_center_id' => $row->cost_center_id ? (int) $row->cost_center_id : null,
-                    'debit'          => 0.00,
-                    'credit'         => $netDebit,
-                    'line_notes'     => "إقفال حساب ({$row->account_name}) للسنة المالية {$fiscalYear->name}",
+                    'account_id'      => (int) $row->account_id,
+                    'cost_center_id'  => $row->cost_center_id ? (int) $row->cost_center_id : null,
+                    'sub_ledger_type' => $subLedgerType,
+                    'sub_ledger_id'   => $subLedgerId,
+                    'debit'           => 0.00,
+                    'credit'          => $netDebit,
+                    'line_notes'      => "إقفال حساب ({$row->account_name}) للسنة المالية {$fiscalYear->name}",
                 ];
                 $totalClosingCredit += $netDebit;
             } else {
                 $amount = abs($netDebit);
                 $lines[] = [
-                    'account_id'     => (int) $row->account_id,
-                    'cost_center_id' => $row->cost_center_id ? (int) $row->cost_center_id : null,
-                    'debit'          => $amount,
-                    'credit'         => 0.00,
-                    'line_notes'     => "إقفال حساب ({$row->account_name}) للسنة المالية {$fiscalYear->name}",
+                    'account_id'      => (int) $row->account_id,
+                    'cost_center_id'  => $row->cost_center_id ? (int) $row->cost_center_id : null,
+                    'sub_ledger_type' => $subLedgerType,
+                    'sub_ledger_id'   => $subLedgerId,
+                    'debit'           => $amount,
+                    'credit'          => 0.00,
+                    'line_notes'      => "إقفال حساب ({$row->account_name}) للسنة المالية {$fiscalYear->name}",
                 ];
                 $totalClosingDebit += $amount;
             }

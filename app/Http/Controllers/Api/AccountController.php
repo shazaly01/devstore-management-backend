@@ -27,7 +27,9 @@ class AccountController extends Controller
     public function index(Request $request): JsonResponse
     {
         if ($request->boolean('flat')) {
-            $accounts = Account::orderBy('code')->get();
+            $accounts = Account::withCount(['children', 'journalLines'])
+                ->orderBy('code')
+                ->get();
             $parentIds = $accounts->pluck('parent_id')->filter()->flip()->all();
 
             if ($request->boolean('leaves_only')) {
@@ -40,7 +42,8 @@ class AccountController extends Controller
             ]);
         }
 
-        $rootAccounts = Account::with('children.children.children')
+        $rootAccounts = Account::withCount(['children', 'journalLines'])
+            ->with('childrenRecursive')
             ->whereNull('parent_id')
             ->orderBy('code')
             ->get();
@@ -52,15 +55,22 @@ class AccountController extends Controller
     }
 
     /**
-     * إنشاء حساب جديد يدوي في الشجرة (للحسابات العامة والنظامية)
+     * إنشاء حساب جديد يدوي في الشجرة (مع توليد الكود التلقائي ووراثة الطبيعة والنوع من الأب)
      */
     public function store(StoreAccountRequest $request): JsonResponse
     {
         $data = $request->validated();
+        $parent = Account::findOrFail($data['parent_id']);
+
+        $data['code'] = Account::generateNextCode($parent);
+        $data['nature'] = $data['nature'] ?? ($parent->nature ?: 'debit');
+        $data['type'] = $data['type'] ?? Account::inferDefaultTypeForParent($parent);
+        $data['is_system'] = false;
         $data['opening_balance'] = 0.00;
         $data['current_balance'] = 0.00;
 
         $account = Account::create($data);
+        $account->loadCount(['children', 'journalLines']);
 
         return response()->json([
             'success' => true,
@@ -76,19 +86,54 @@ class AccountController extends Controller
     {
         return response()->json([
             'success' => true,
-            'data'    => new AccountResource($account->load(['parent', 'children']))
+            'data'    => new AccountResource(
+                $account->loadCount(['children', 'journalLines'])->load(['parent', 'children'])
+            )
         ]);
     }
 
     /**
-     * تحديث بيانات حساب مالي في الشجرة
+     * تحديث بيانات حساب مالي مخصص في الشجرة (مع حماية قاطعة للحسابات القياسية والمستخدمة،
+     * مع الإبقاء على إمكانية تبديل خيار requires_cost_center وحده للتوافقية الخلفية)
      */
     public function update(UpdateAccountRequest $request, Account $account): JsonResponse
     {
         $data = $request->validated();
-        unset($data['opening_balance']);
+        unset($data['opening_balance'], $data['parent_id'], $data['code'], $data['is_system']);
 
-        $account->update($data);
+        $isProtected = $account->isProtectedSystemAccount();
+        $isLinkedOrUsed = $account->children()->exists()
+            || $account->journalLines()->exists()
+            || $account->hasSubLedgerLinks();
+
+        if ($isProtected || $isLinkedOrUsed) {
+            $nameChanged = array_key_exists('name', $data) && $data['name'] !== $account->name;
+            $typeChanged = array_key_exists('type', $data) && $data['type'] !== $account->type;
+            $natureChanged = array_key_exists('nature', $data) && $data['nature'] !== $account->nature;
+            $onlyTogglingCostCenter = array_key_exists('requires_cost_center', $data)
+                && !$nameChanged
+                && !$typeChanged
+                && !$natureChanged;
+
+            if (!$onlyTogglingCostCenter) {
+                $message = $isProtected
+                    ? 'لا يمكن تعديل هذا الحساب لأنه جزء من شجرة الحسابات القياسية المثبتة في النظام.'
+                    : 'لا يمكن تعديل هذا الحساب لارتباطه بحسابات تابعة أو قيود مالية أو حسابات مساعدة.';
+
+                return response()->json([
+                    'success' => false,
+                    'message' => $message,
+                ], 422);
+            }
+
+            $account->update([
+                'requires_cost_center' => (bool) $data['requires_cost_center'],
+            ]);
+        } else {
+            $account->update($data);
+        }
+
+        $account->loadCount(['children', 'journalLines']);
 
         return response()->json([
             'success' => true,
@@ -98,12 +143,19 @@ class AccountController extends Controller
     }
 
     /**
-     * حذف حساب مالي من الشجرة (ناعم)
+     * حذف حساب مالي مخصص من الشجرة (ناعم) مع حماية قاطعة للحسابات القياسية والمرتبطة
      */
     public function destroy(Account $account): JsonResponse
     {
-        // ميكانيكية حماية: منع حذف الحساب إذا كان لديه أبناء أو حركات مالية مسجلة
-        if ($account->children()->exists() || $account->journalLines()->exists()) {
+        if ($account->isProtectedSystemAccount()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'لا يمكن حذف هذا الحساب لأنه جزء من شجرة الحسابات القياسية المثبتة في النظام.',
+            ], 422);
+        }
+
+        // ميكانيكية حماية: منع حذف الحساب إذا كان لديه أبناء أو حركات مالية أو حسابات مساعدة
+        if ($account->children()->exists() || $account->journalLines()->exists() || $account->hasSubLedgerLinks()) {
             return response()->json([
                 'success' => false,
                 'message' => 'لا يمكن حذف هذا الحساب لارتباطه بحسابات تابعة أو قيود مالية مسجلة بالدفاتر.'

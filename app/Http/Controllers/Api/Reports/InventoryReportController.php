@@ -102,6 +102,9 @@ class InventoryReportController extends Controller
             $sellableQuantityBase = $baseQty;
             $batchesList = [];
 
+            $effectiveTotalCostValue = round($baseQty * $baseCost, 2);
+            $effectiveUnitCost = $baseCost;
+
             if ($usesBatchTracking && $item->relationLoaded('batches')) {
                 $storeBatches = $item->batches
                     ->where('store_id', (int) $stock->store_id)
@@ -146,6 +149,15 @@ class InventoryReportController extends Controller
                         'is_active'         => (bool) $b->is_active,
                     ];
                 })->values()->all();
+
+                if ($storeBatches->isNotEmpty()) {
+                    $effectiveTotalCostValue = round((float) $storeBatches->sum(
+                        fn ($b) => (float) $b->current_quantity * (float) $b->unit_cost
+                    ), 2);
+                    $effectiveUnitCost = $baseQty > 0.0001
+                        ? round($effectiveTotalCostValue / $baseQty, 4)
+                        : $baseCost;
+                }
             }
 
             return [
@@ -182,10 +194,10 @@ class InventoryReportController extends Controller
                     ];
                 }),
 
-                'unit_cost'               => $baseCost,
+                'unit_cost'               => $effectiveUnitCost,
                 'unit_price'              => $basePrice,
                 'profit_margin_percentage'=> $profitMarginPercentage,
-                'total_cost_value'        => round($baseQty * $baseCost, 2),
+                'total_cost_value'        => $effectiveTotalCostValue,
                 'total_sale_value'        => round($baseQty * $basePrice, 2)
             ];
         })->filter()->values();
@@ -360,8 +372,20 @@ class InventoryReportController extends Controller
      */
     public function stockValuation(Request $request): JsonResponse
     {
+        $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
+        $relations = ['item.baseUnit', 'item.units', 'store'];
+
+        if ($batchesEnabled) {
+            $relations['item.batches'] = function ($q) use ($request) {
+                $q->where('current_quantity', '>', 0.0001);
+                if ($request->filled('store_id')) {
+                    $q->where('store_id', $request->store_id);
+                }
+            };
+        }
+
         $query = ItemStock::whereHas('item')
-            ->with(['item.baseUnit', 'item.units', 'store']);
+            ->with($relations);
 
         if ($request->filled('store_id')) {
             $query->where('store_id', $request->store_id);
@@ -370,7 +394,7 @@ class InventoryReportController extends Controller
         $stocks = $query->get();
 
         $totalValuation = 0.00;
-        $itemsData = $stocks->map(function ($stock) use (&$totalValuation) {
+        $itemsData = $stocks->map(function ($stock) use (&$totalValuation, $batchesEnabled) {
             $item = $stock->item;
             if (!$item) {
                 return null;
@@ -381,8 +405,21 @@ class InventoryReportController extends Controller
 
             $baseUnitConfig = $units->firstWhere('unit_id', $item->base_unit_id);
             $cost = $baseUnitConfig ? (float) $baseUnitConfig->cost : 0.00;
-
             $lineValue = $qty * $cost;
+
+            if ($batchesEnabled && $item->usesBatchTracking() && $item->relationLoaded('batches')) {
+                $storeBatches = $item->batches
+                    ->where('store_id', (int) $stock->store_id)
+                    ->values();
+
+                if ($storeBatches->isNotEmpty()) {
+                    $lineValue = (float) $storeBatches->sum(
+                        fn ($b) => (float) $b->current_quantity * (float) $b->unit_cost
+                    );
+                    $cost = $qty > 0.0001 ? round($lineValue / $qty, 4) : $cost;
+                }
+            }
+
             $totalValuation += $lineValue;
 
             return [

@@ -532,6 +532,7 @@ class FinancialReportController extends Controller
 
         $fromDate = $request->from_date ? Carbon::parse($request->from_date)->startOfDay() : null;
         $toDate = $request->to_date ? Carbon::parse($request->to_date)->endOfDay() : null;
+        $excludeClosing = $request->boolean('exclude_closing', false);
         $openingCutoff = $this->resolveOpeningCutoffDate($fromDate, $fiscalYear);
         $periodEnd = $toDate ?? ($fiscalYear?->end_date ? $fiscalYear->end_date->copy()->endOfDay() : null);
 
@@ -563,6 +564,7 @@ class FinancialReportController extends Controller
             ->join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
             ->whereNull('journal_entries.deleted_at')
             ->where('journal_entries.type', '!=', JournalEntry::TYPE_OPENING_BALANCE)
+            ->when($excludeClosing, fn ($q) => $q->where('journal_entries.type', '!=', JournalEntry::TYPE_CLOSING))
             ->when($fiscalYearId, fn ($q) => $q->where('journal_entries.fiscal_year_id', $fiscalYearId))
             ->when($fromDate, fn ($q) => $q->whereDate('journal_entries.entry_date', '>=', $fromDate->toDateString()))
             ->when($toDate, fn ($q) => $q->whereDate('journal_entries.entry_date', '<=', $toDate->toDateString()))

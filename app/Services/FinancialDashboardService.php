@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Account;
 use App\Models\Customer;
 use App\Models\Expense;
+use App\Models\JournalEntry;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
@@ -67,6 +68,7 @@ class FinancialDashboardService
             })
             ->whereNull('journal_entries.deleted_at')
             ->whereNull('journal_entry_lines.deleted_at')
+            ->where('journal_entries.type', '!=', JournalEntry::TYPE_CLOSING)
             ->where('accounts.code', Account::CODE_EXPENSES)
             ->whereBetween('journal_entries.entry_date', [$from->format('Y-m-d'), $to->format('Y-m-d')])
             ->select([
