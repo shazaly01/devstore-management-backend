@@ -29,20 +29,47 @@ class UpdateSaleRequest extends FormRequest
     protected function prepareForValidation(): void
     {
         $user = $this->user();
-        if ($user && !empty($user->cost_center_id)) {
-            $this->merge([
-                'cost_center_id' => $user->resolveDefaultCostCenterId(),
-            ]);
+        if (!$user) {
             return;
         }
 
-        if ($this->input('invoice_type') === 'return' && !$this->filled('cost_center_id') && $this->filled('parent_id')) {
+        $overrides = [];
+
+        if (!empty($user->cost_center_id)) {
+            $overrides['cost_center_id'] = $user->resolveDefaultCostCenterId();
+        } elseif ($this->input('invoice_type') === 'return' && !$this->filled('cost_center_id') && $this->filled('parent_id')) {
             $parentSale = Sale::find($this->input('parent_id'));
             if ($parentSale && $parentSale->cost_center_id) {
-                $this->merge([
-                    'cost_center_id' => $parentSale->cost_center_id,
-                ]);
+                $overrides['cost_center_id'] = $parentSale->cost_center_id;
             }
+        }
+
+        if (!empty($user->store_id)) {
+            $overrides['store_id'] = (int) $user->store_id;
+        }
+
+        if (!empty($user->treasury_id)) {
+            $usesTreasury = $this->usesSplitPaymentAmounts()
+                ? $this->paymentAmountIsPositive('cash_amount')
+                : $this->input('payment_type') === 'cash';
+
+            if ($usesTreasury || $this->filled('treasury_id')) {
+                $overrides['treasury_id'] = (int) $user->treasury_id;
+            }
+        }
+
+        if (!empty($user->bank_id)) {
+            $usesBank = $this->usesSplitPaymentAmounts()
+                ? $this->paymentAmountIsPositive('bank_amount')
+                : $this->input('payment_type') === 'card';
+
+            if ($usesBank || $this->filled('bank_id')) {
+                $overrides['bank_id'] = (int) $user->bank_id;
+            }
+        }
+
+        if (!empty($overrides)) {
+            $this->merge($overrides);
         }
     }
 

@@ -140,6 +140,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('customers', CustomerController::class);
     Route::apiResource('suppliers', SupplierController::class);
     Route::apiResource('employees', EmployeeController::class);
+    Route::get('sales-representatives/{sales_representative}/statement', [SalesRepresentativeController::class, 'statement'])
+        ->name('sales-representatives.statement');
     Route::apiResource('sales-representatives', SalesRepresentativeController::class)->parameters([
         'sales-representatives' => 'sales_representative'
     ]);

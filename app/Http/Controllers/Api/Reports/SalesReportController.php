@@ -221,7 +221,7 @@ class SalesReportController extends Controller
         ]);
 
         $repsQuery = SalesRepresentative::query()
-            ->select(['id', 'code', 'name', 'phone', 'territory', 'commission_rate', 'opening_balance', 'current_balance', 'is_active'])
+            ->select(['id', 'account_id', 'code', 'name', 'phone', 'territory', 'commission_rate', 'opening_balance', 'current_balance', 'is_active'])
             ->when(!empty($validated['sales_representative_id']), fn ($q) => $q->where('id', (int) $validated['sales_representative_id']))
             ->when(!empty($validated['territory']), function ($q) use ($validated) {
                 $territory = trim((string) $validated['territory']);
@@ -300,7 +300,7 @@ class SalesReportController extends Controller
 
             $payoutsQuery = DB::table('vouchers')
                 ->whereNull('deleted_at')
-                ->where('voucher_type', 'payment')
+                ->whereIn('voucher_type', ['payment', 'receipt'])
                 ->where('sub_ledger_type', SalesRepresentative::class)
                 ->whereIn('sub_ledger_id', $repIds);
 
@@ -314,7 +314,8 @@ class SalesReportController extends Controller
             $payoutStats = $payoutsQuery
                 ->select([
                     'sub_ledger_id',
-                    DB::raw('COALESCE(SUM(amount), 0) as paid_out_total'),
+                    DB::raw("COALESCE(SUM(CASE WHEN voucher_type = 'payment' THEN amount ELSE 0 END), 0) as paid_out_total"),
+                    DB::raw("COALESCE(SUM(CASE WHEN voucher_type = 'receipt' THEN amount ELSE 0 END), 0) as recovered_total"),
                 ])
                 ->groupBy('sub_ledger_id')
                 ->get()
@@ -341,9 +342,12 @@ class SalesReportController extends Controller
             $earnedCommission = round($salesCommission + $vouchersCommission - $returnsCommission, 2);
 
             $paidOutAmount = round((float) ($p->paid_out_total ?? 0), 2);
+            $recoveredAmount = round((float) ($p->recovered_total ?? 0), 2);
+            $netPaidOutAmount = round($paidOutAmount - $recoveredAmount, 2);
 
             return [
                 'sales_representative_id' => $rep->id,
+                'account_id'              => $rep->account_id,
                 'code'                    => $rep->code,
                 'name'                    => $rep->name,
                 'phone'                   => $rep->phone,
@@ -362,6 +366,8 @@ class SalesReportController extends Controller
                 'net_collections'         => $netCollections,
                 'earned_commission'       => $earnedCommission,
                 'paid_out_amount'         => $paidOutAmount,
+                'recovered_amount'        => $recoveredAmount,
+                'net_paid_out_amount'     => $netPaidOutAmount,
                 'opening_balance'         => round((float) $rep->opening_balance, 2),
                 'current_balance'         => round((float) $rep->current_balance, 2),
             ];
@@ -378,6 +384,8 @@ class SalesReportController extends Controller
             'total_net_collections'  => round((float) $reportData->sum('net_collections'), 2),
             'total_earned_commission'=> round((float) $reportData->sum('earned_commission'), 2),
             'total_paid_out_amount'  => round((float) $reportData->sum('paid_out_amount'), 2),
+            'total_recovered_amount' => round((float) $reportData->sum('recovered_amount'), 2),
+            'total_net_paid_out_amount' => round((float) $reportData->sum('net_paid_out_amount'), 2),
             'total_opening_balance'  => round((float) $reportData->sum('opening_balance'), 2),
             'total_current_balance'  => round((float) $reportData->sum('current_balance'), 2),
         ];

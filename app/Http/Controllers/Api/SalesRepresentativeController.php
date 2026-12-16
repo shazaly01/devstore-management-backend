@@ -7,8 +7,12 @@ use App\Http\Requests\SalesRepresentative\StoreSalesRepresentativeRequest;
 use App\Http\Requests\SalesRepresentative\UpdateSalesRepresentativeRequest;
 use App\Http\Resources\Api\SalesRepresentativeResource;
 use App\Models\Account;
+use App\Models\Customer;
+use App\Models\Sale;
 use App\Models\SalesRepresentative;
+use App\Models\Voucher;
 use App\Services\SubLedgerOpeningBalanceService;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -124,6 +128,217 @@ class SalesRepresentativeController extends Controller
         return response()->json([
             'success' => true,
             'data'    => new SalesRepresentativeResource($salesRepresentative),
+        ]);
+    }
+
+    /**
+     * عرض ملف وحساب المندوب التفصيلي: ملخص الحساب، سجل السدادات والسلف، مصادر العمولات، والعملاء المسندين
+     */
+    public function statement(Request $request, SalesRepresentative $salesRepresentative): JsonResponse
+    {
+        $this->authorize('view', $salesRepresentative);
+
+        $validated = $request->validate([
+            'from_date' => ['nullable', 'date'],
+            'to_date'   => ['nullable', 'date', 'after_or_equal:from_date'],
+        ]);
+
+        $fromDate = !empty($validated['from_date']) ? Carbon::parse($validated['from_date'])->startOfDay() : null;
+        $toDate = !empty($validated['to_date']) ? Carbon::parse($validated['to_date'])->endOfDay() : null;
+
+        $salesRepresentative->load('account')->loadCount('customers');
+
+        // 1. سجل السدادات والسلف (سندات الصرف والقبض المباشرة على حساب المندوب)
+        $settlementsQuery = Voucher::query()
+            ->with(['treasury:id,name', 'bank:id,name', 'fundAccount:id,name', 'user:id,full_name'])
+            ->where('sub_ledger_type', SalesRepresentative::class)
+            ->where('sub_ledger_id', $salesRepresentative->id);
+
+        if ($fromDate) {
+            $settlementsQuery->where('voucher_date', '>=', $fromDate);
+        }
+        if ($toDate) {
+            $settlementsQuery->where('voucher_date', '<=', $toDate);
+        }
+
+        $settlements = $settlementsQuery
+            ->orderByDesc('voucher_date')
+            ->orderByDesc('id')
+            ->get()
+            ->map(function (Voucher $v) {
+                $fundName = $v->treasury?->name ?? $v->bank?->name ?? $v->fundAccount?->name ?? '-';
+                $paymentMethodLbl = match ($v->payment_method) {
+                    'cash' => 'نقدي (خزينة)',
+                    'bank', 'card', 'bank_transfer' => 'بنكي / تحويل',
+                    default => $v->payment_method ?? '-',
+                };
+
+                return [
+                    'id'                 => $v->id,
+                    'voucher_number'     => $v->voucher_number,
+                    'voucher_type'       => $v->voucher_type,
+                    'voucher_type_lbl'   => $v->voucher_type === 'payment' ? 'صرف مستحقات / سلفة' : 'استرداد سلفة / قبض',
+                    'voucher_date'       => $v->voucher_date?->format('Y-m-d'),
+                    'amount'             => round((float) $v->amount, 2),
+                    'payment_method'     => $v->payment_method,
+                    'payment_method_lbl' => $paymentMethodLbl,
+                    'fund_name'          => $fundName,
+                    'notes'              => $v->notes,
+                    'user_name'          => $v->user?->full_name ?? '-',
+                ];
+            })
+            ->values();
+
+        // 2. مصادر العمولات: فواتير البيع والمرتجعات
+        $salesQuery = Sale::query()
+            ->with(['customer:id,name'])
+            ->where('sales_representative_id', $salesRepresentative->id)
+            ->select([
+                'id', 'invoice_number', 'invoice_type', 'invoice_date', 'payment_type',
+                'grand_total', 'cash_amount', 'bank_amount', 'commission_rate',
+                'commission_amount', 'customer_id', 'notes',
+            ]);
+
+        if ($fromDate) {
+            $salesQuery->where('invoice_date', '>=', $fromDate);
+        }
+        if ($toDate) {
+            $salesQuery->where('invoice_date', '<=', $toDate);
+        }
+
+        $sales = $salesQuery->orderByDesc('invoice_date')->orderByDesc('id')->get();
+
+        // 3. مصادر العمولات: سندات قبض العملاء المحصّلة عبر المندوب
+        $receiptsQuery = Voucher::query()
+            ->with(['subLedger'])
+            ->where('voucher_type', 'receipt')
+            ->where('sub_ledger_type', Customer::class)
+            ->where('sales_representative_id', $salesRepresentative->id)
+            ->select([
+                'id', 'voucher_number', 'voucher_date', 'amount', 'commission_rate',
+                'commission_amount', 'payment_method', 'notes', 'sub_ledger_type', 'sub_ledger_id',
+            ]);
+
+        if ($fromDate) {
+            $receiptsQuery->where('voucher_date', '>=', $fromDate);
+        }
+        if ($toDate) {
+            $receiptsQuery->where('voucher_date', '<=', $toDate);
+        }
+
+        $receipts = $receiptsQuery->orderByDesc('voucher_date')->orderByDesc('id')->get();
+
+        $totalSalesAmount = 0.0;
+        $totalReturnsAmount = 0.0;
+        $totalCollectedAmount = 0.0;
+        $earnedCommission = 0.0;
+
+        $commissionItems = collect();
+
+        foreach ($sales as $sale) {
+            $isReturn = $sale->invoice_type === 'return';
+            $grandTotal = round((float) $sale->grand_total, 2);
+
+            if ($isReturn) {
+                $totalReturnsAmount += $grandTotal;
+                $collected = in_array($sale->payment_type, ['cash', 'card'], true) ? -$grandTotal : 0.0;
+                $signedCommission = -round((float) ($sale->commission_amount ?? 0), 2);
+            } else {
+                $totalSalesAmount += $grandTotal;
+                if ($sale->cash_amount !== null || $sale->bank_amount !== null) {
+                    $collected = round((float) ($sale->cash_amount ?? 0) + (float) ($sale->bank_amount ?? 0), 2);
+                } elseif (in_array($sale->payment_type, ['cash', 'card'], true)) {
+                    $collected = $grandTotal;
+                } else {
+                    $collected = 0.0;
+                }
+                $signedCommission = round((float) ($sale->commission_amount ?? 0), 2);
+            }
+
+            $totalCollectedAmount += $collected;
+            $earnedCommission += $signedCommission;
+
+            $commissionItems->push([
+                'source_type'       => $isReturn ? 'return' : 'sale',
+                'source_type_lbl'   => $isReturn ? 'مرتجع مبيعات' : 'فاتورة مبيعات',
+                'source_id'         => $sale->id,
+                'document_number'   => $sale->invoice_number,
+                'date'              => $sale->invoice_date ? Carbon::parse($sale->invoice_date)->format('Y-m-d') : null,
+                'customer_name'     => $sale->customer?->name ?? 'عميل نقدي',
+                'invoice_total'     => $grandTotal,
+                'collected_amount'  => round($collected, 2),
+                'commission_rate'   => round((float) ($sale->commission_rate ?? 0), 2),
+                'commission_amount' => round($signedCommission, 2),
+                'notes'             => $sale->notes,
+            ]);
+        }
+
+        foreach ($receipts as $voucher) {
+            $collected = round((float) $voucher->amount, 2);
+            $comm = round((float) ($voucher->commission_amount ?? 0), 2);
+
+            $totalCollectedAmount += $collected;
+            $earnedCommission += $comm;
+
+            $commissionItems->push([
+                'source_type'       => 'receipt_voucher',
+                'source_type_lbl'   => 'سند قبض تحصيل',
+                'source_id'         => $voucher->id,
+                'document_number'   => $voucher->voucher_number,
+                'date'              => $voucher->voucher_date?->format('Y-m-d'),
+                'customer_name'     => $voucher->subLedger?->name ?? '-',
+                'invoice_total'     => $collected,
+                'collected_amount'  => $collected,
+                'commission_rate'   => round((float) ($voucher->commission_rate ?? 0), 2),
+                'commission_amount' => $comm,
+                'notes'             => $voucher->notes,
+            ]);
+        }
+
+        $commissionItems = $commissionItems
+            ->sortByDesc(fn ($row) => ($row['date'] ?? '0000-00-00') . '-' . str_pad((string) $row['source_id'], 10, '0', STR_PAD_LEFT))
+            ->values();
+
+        // 4. العملاء المسندون للمندوب
+        $customers = $salesRepresentative->customers()
+            ->select(['id', 'name', 'phone', 'credit_limit', 'current_balance'])
+            ->orderBy('name')
+            ->get()
+            ->map(fn ($c) => [
+                'id'              => $c->id,
+                'name'            => $c->name,
+                'phone'           => $c->phone,
+                'credit_limit'    => round((float) ($c->credit_limit ?? 0), 2),
+                'current_balance' => round((float) ($c->current_balance ?? 0), 2),
+            ])
+            ->values();
+
+        $totalPaidOut = round((float) $settlements->where('voucher_type', 'payment')->sum('amount'), 2);
+        $totalRecovered = round((float) $settlements->where('voucher_type', 'receipt')->sum('amount'), 2);
+
+        return response()->json([
+            'success' => true,
+            'data'    => [
+                'representative'   => new SalesRepresentativeResource($salesRepresentative),
+                'summary'          => [
+                    'opening_balance'        => round((float) $salesRepresentative->opening_balance, 2),
+                    'current_balance'        => round((float) $salesRepresentative->current_balance, 2),
+                    'total_sales_amount'     => round($totalSalesAmount, 2),
+                    'total_returns_amount'   => round($totalReturnsAmount, 2),
+                    'net_sales'              => round($totalSalesAmount - $totalReturnsAmount, 2),
+                    'total_collected_amount' => round($totalCollectedAmount, 2),
+                    'earned_commission'      => round($earnedCommission, 2),
+                    'total_paid_out'         => $totalPaidOut,
+                    'total_recovered'        => $totalRecovered,
+                    'net_paid_out'           => round($totalPaidOut - $totalRecovered, 2),
+                    'customers_count'        => $customers->count(),
+                    'settlements_count'      => $settlements->count(),
+                    'commission_items_count' => $commissionItems->count(),
+                ],
+                'settlements'      => $settlements,
+                'commission_items' => $commissionItems,
+                'customers'        => $customers,
+            ],
         ]);
     }
 

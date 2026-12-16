@@ -887,6 +887,27 @@ class PharmaFullLifecycleTest extends TestCase
         $this->checkAssertion($stage3, 'Rep 1 balance after Payout == 0', 0.0, (float) SalesRepresentative::find($rep1Id)->current_balance);
         $this->assertAccountingInvariants($stage3);
 
+        // 3.7 Verify Sales Representative Statement & Performance Report endpoints
+        $rep1StmtRes = $this->getJson("/api/sales-representatives/{$rep1Id}/statement");
+        $this->checkApiResponse($stage3, 'Fetch Rep 1 Detailed Statement', $rep1StmtRes);
+        $this->checkAssertion($stage3, 'Rep 1 Statement earned_commission == 40', 40.0, (float) $rep1StmtRes->json('data.summary.earned_commission'));
+        $this->checkAssertion($stage3, 'Rep 1 Statement total_paid_out == 40', 40.0, (float) $rep1StmtRes->json('data.summary.total_paid_out'));
+        $this->checkAssertion($stage3, 'Rep 1 Statement settlements_count == 1', 1, (int) $rep1StmtRes->json('data.summary.settlements_count'));
+        $this->checkAssertion($stage3, 'Rep 1 Statement customers_count == 2', 2, (int) $rep1StmtRes->json('data.summary.customers_count'));
+
+        $rep2StmtRes = $this->getJson("/api/sales-representatives/{$rep2Id}/statement");
+        $this->checkApiResponse($stage3, 'Fetch Rep 2 Detailed Statement', $rep2StmtRes);
+        $this->checkAssertion($stage3, 'Rep 2 Statement earned_commission == 60', 60.0, (float) $rep2StmtRes->json('data.summary.earned_commission'));
+        $this->checkAssertion($stage3, 'Rep 2 Statement current_balance == 60', 60.0, (float) $rep2StmtRes->json('data.summary.current_balance'));
+        $this->checkAssertion($stage3, 'Rep 2 Statement customers_count == 1', 1, (int) $rep2StmtRes->json('data.summary.customers_count'));
+
+        $repPerfRes = $this->getJson('/api/reports/sales/representatives-performance?from_date=2026-01-01&to_date=2026-12-31');
+        $this->checkApiResponse($stage3, 'Fetch Representatives Performance Report', $repPerfRes);
+        $perfRows = collect($repPerfRes->json('data'))->keyBy('sales_representative_id');
+        $this->checkAssertion($stage3, 'Rep 1 Perf Report has account_id', $this->accountId(Account::CODE_SALES_REPS_LEDGER), (int) ($perfRows[$rep1Id]['account_id'] ?? 0));
+        $this->checkAssertion($stage3, 'Rep 1 Perf Report paid_out_amount == 40', 40.0, (float) ($perfRows[$rep1Id]['paid_out_amount'] ?? -1));
+        $this->checkAssertion($stage3, 'Rep 2 Perf Report earned_commission == 60', 60.0, (float) ($perfRows[$rep2Id]['earned_commission'] ?? -1));
+
         // =========================================================================
         // STAGE 4: Operating Expenses & Cost Centers
         // =========================================================================
@@ -1313,5 +1334,183 @@ class PharmaFullLifecycleTest extends TestCase
 
         $this->assertAccountingInvariants('PharmaDemoScenarioSeeder');
         $this->assertEmpty($this->findings, json_encode($this->findings, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+    }
+
+    /**
+     * Audit Sales Representative detailed statement, advance payout (negative balance),
+     * advance recovery receipt, date filtering, and performance report reconciliation.
+     */
+    public function test_sales_representative_statement_advance_and_recovery_audit(): void
+    {
+        $stageRep = 'Rep Statement, Advance & Recovery Audit';
+        $this->seedAndAuthenticate();
+
+        $this->postJson('/api/fiscal-years', [
+            'name'       => 'سنة اختبار المناديب 2026',
+            'start_date' => '2026-01-01',
+            'end_date'   => '2026-12-31',
+            'status'     => 'open',
+        ]);
+
+        $ccId = $this->extractId($this->postJson('/api/cost-centers', [
+            'code'      => 'CC-REP',
+            'name'      => 'مركز توزيع المناديب',
+            'is_active' => true,
+        ]));
+
+        $storeId = $this->extractId($this->postJson('/api/stores', ['name' => 'مخزن اختبار المناديب']));
+        $catId = $this->extractId($this->postJson('/api/categories', ['name' => 'أدوية مناديب']));
+        $unitId = $this->extractId($this->postJson('/api/units', ['name' => 'علبة', 'short_name' => 'علبة']));
+
+        $itemId = $this->extractId($this->postJson('/api/items', [
+            'name'          => 'صنف اختبار المناديب',
+            'item_type'     => 'product',
+            'category_id'   => $catId,
+            'base_unit_id'  => $unitId,
+            'is_active'     => true,
+            'is_composite'  => false,
+            'track_batches' => true,
+            'units'         => [
+                [
+                    'unit_id'           => $unitId,
+                    'conversion_factor' => 1,
+                    'cost'              => 50,
+                    'price'             => 100,
+                ],
+            ],
+        ]));
+        $itemUnitId = (int) DB::table('item_units')->where('item_id', $itemId)->value('id');
+
+        $repId = $this->extractId($this->postJson('/api/sales-representatives', [
+            'code'            => 'REP-ADV',
+            'name'            => 'مندوب السلف والتسوية',
+            'commission_rate' => 5,
+            'is_active'       => true,
+        ]));
+
+        $customerId = $this->extractId($this->postJson('/api/customers', [
+            'name'                    => 'صيدلية العميل المسند',
+            'credit_limit'            => 50000,
+            'sales_representative_id' => $repId,
+        ]));
+
+        $treasuryId = $this->extractId($this->postJson('/api/treasuries', [
+            'name'            => 'خزينة المناديب',
+            'opening_balance' => 10000,
+        ]));
+
+        $this->postJson('/api/opening-stocks', [
+            'store_id'     => $storeId,
+            'opening_date' => '2026-01-05',
+            'items'        => [
+                [
+                    'item_id'      => $itemId,
+                    'item_unit_id' => $itemUnitId,
+                    'batch_number' => 'REP-B1',
+                    'expiry_date'  => '2027-12-31',
+                    'quantity'     => 20,
+                    'unit_cost'    => 50,
+                ],
+            ],
+        ]);
+
+        // 1. Cash sale of 1,000 on 2026-03-01 -> earned commission = 50
+        $saleRes = $this->postJson('/api/sales', [
+            'invoice_type'            => 'sale',
+            'store_id'                => $storeId,
+            'cost_center_id'          => $ccId,
+            'treasury_id'             => $treasuryId,
+            'customer_id'             => $customerId,
+            'sales_representative_id' => $repId,
+            'invoice_date'            => '2026-03-01',
+            'payment_type'            => 'cash',
+            'subtotal'                => 1000,
+            'discount_amount'         => 0,
+            'tax_amount'              => 0,
+            'grand_total'             => 1000,
+            'items'                   => [
+                [
+                    'item_id'         => $itemId,
+                    'item_unit_id'    => $itemUnitId,
+                    'quantity'        => 10,
+                    'unit_price'      => 100,
+                    'subtotal'        => 1000,
+                    'discount_amount' => 0,
+                    'grand_total'     => 1000,
+                ],
+            ],
+        ]);
+        $this->checkApiResponse($stageRep, 'Cash Sale 1,000 via Rep (50 Commission)', $saleRes);
+
+        // 2. Pay out 200 on 2026-03-10 (50 earned commission + 150 advance -> balance = -150)
+        $advRes = $this->postJson('/api/vouchers', [
+            'voucher_type'    => 'payment',
+            'account_id'      => $this->accountId(Account::CODE_SALES_REPS_LEDGER),
+            'cost_center_id'  => $ccId,
+            'sub_ledger_type' => 'sales_representative',
+            'sub_ledger_id'   => $repId,
+            'payment_method'  => 'cash',
+            'fund_account_id' => $this->accountId(Account::CODE_TREASURY),
+            'treasury_id'     => $treasuryId,
+            'amount'          => 200,
+            'voucher_date'    => '2026-03-10',
+            'notes'           => 'صرف مستحقات وسلفة للمندوب',
+        ]);
+        $this->checkApiResponse($stageRep, 'Pay Out 200 (50 Comm + 150 Advance)', $advRes);
+        $this->checkAssertion($stageRep, 'Rep balance == -150 after advance', -150.0, (float) SalesRepresentative::find($repId)->current_balance);
+
+        // 3. Recover 100 on 2026-04-05 (receipt from rep -> balance = -50)
+        $recRes = $this->postJson('/api/vouchers', [
+            'voucher_type'    => 'receipt',
+            'account_id'      => $this->accountId(Account::CODE_SALES_REPS_LEDGER),
+            'cost_center_id'  => $ccId,
+            'sub_ledger_type' => 'sales_representative',
+            'sub_ledger_id'   => $repId,
+            'payment_method'  => 'cash',
+            'fund_account_id' => $this->accountId(Account::CODE_TREASURY),
+            'treasury_id'     => $treasuryId,
+            'amount'          => 100,
+            'voucher_date'    => '2026-04-05',
+            'notes'           => 'استرداد جزء من سلفة المندوب',
+        ]);
+        $this->checkApiResponse($stageRep, 'Recover 100 Advance from Rep', $recRes);
+        $this->checkAssertion($stageRep, 'Rep balance == -50 after partial recovery', -50.0, (float) SalesRepresentative::find($repId)->current_balance);
+        $this->assertAccountingInvariants($stageRep);
+
+        // 4. Verify full statement endpoint
+        $fullStmt = $this->getJson("/api/sales-representatives/{$repId}/statement");
+        $this->checkApiResponse($stageRep, 'Fetch Full Rep Statement', $fullStmt);
+        $this->checkAssertion($stageRep, 'Statement earned_commission == 50', 50.0, (float) $fullStmt->json('data.summary.earned_commission'));
+        $this->checkAssertion($stageRep, 'Statement total_paid_out == 200', 200.0, (float) $fullStmt->json('data.summary.total_paid_out'));
+        $this->checkAssertion($stageRep, 'Statement total_recovered == 100', 100.0, (float) $fullStmt->json('data.summary.total_recovered'));
+        $this->checkAssertion($stageRep, 'Statement net_paid_out == 100', 100.0, (float) $fullStmt->json('data.summary.net_paid_out'));
+        $this->checkAssertion($stageRep, 'Statement current_balance == -50', -50.0, (float) $fullStmt->json('data.summary.current_balance'));
+        $this->checkAssertion($stageRep, 'Statement settlements_count == 2', 2, (int) $fullStmt->json('data.summary.settlements_count'));
+        $this->checkAssertion($stageRep, 'Statement commission_items_count == 1', 1, (int) $fullStmt->json('data.summary.commission_items_count'));
+        $this->checkAssertion($stageRep, 'Statement customers_count == 1', 1, (int) $fullStmt->json('data.summary.customers_count'));
+
+        // 5. Verify date-filtered statement (April only -> only recovery voucher appears)
+        $aprilStmt = $this->getJson("/api/sales-representatives/{$repId}/statement?from_date=2026-04-01&to_date=2026-04-30");
+        $this->checkApiResponse($stageRep, 'Fetch April-Filtered Rep Statement', $aprilStmt);
+        $this->checkAssertion($stageRep, 'April Statement earned_commission == 0', 0.0, (float) $aprilStmt->json('data.summary.earned_commission'));
+        $this->checkAssertion($stageRep, 'April Statement total_paid_out == 0', 0.0, (float) $aprilStmt->json('data.summary.total_paid_out'));
+        $this->checkAssertion($stageRep, 'April Statement total_recovered == 100', 100.0, (float) $aprilStmt->json('data.summary.total_recovered'));
+        $this->checkAssertion($stageRep, 'April Statement settlements_count == 1', 1, (int) $aprilStmt->json('data.summary.settlements_count'));
+
+        // 6. Verify performance report reflects paid_out, recovered, net_paid_out, and account_id
+        $perfRes = $this->getJson('/api/reports/sales/representatives-performance?from_date=2026-01-01&to_date=2026-12-31');
+        $this->checkApiResponse($stageRep, 'Fetch Rep Performance Report with Recovery', $perfRes);
+        $perfRow = collect($perfRes->json('data'))->firstWhere('sales_representative_id', $repId);
+        $this->checkAssertion($stageRep, 'Perf Report account_id matches 2105', $this->accountId(Account::CODE_SALES_REPS_LEDGER), (int) ($perfRow['account_id'] ?? 0));
+        $this->checkAssertion($stageRep, 'Perf Report paid_out_amount == 200', 200.0, (float) ($perfRow['paid_out_amount'] ?? -1));
+        $this->checkAssertion($stageRep, 'Perf Report recovered_amount == 100', 100.0, (float) ($perfRow['recovered_amount'] ?? -1));
+        $this->checkAssertion($stageRep, 'Perf Report net_paid_out_amount == 100', 100.0, (float) ($perfRow['net_paid_out_amount'] ?? -1));
+        $this->checkAssertion($stageRep, 'Perf Report current_balance == -50', -50.0, (float) ($perfRow['current_balance'] ?? 0));
+
+        if (!empty($this->findings)) {
+            $this->fail(json_encode($this->findings, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        }
+
+        $this->assertEmpty($this->findings);
     }
 }
