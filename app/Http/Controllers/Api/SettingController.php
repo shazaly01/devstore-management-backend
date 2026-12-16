@@ -51,6 +51,13 @@ class SettingController extends Controller
             'data' => [
                 'company_name'                            => Setting::get('company_name'),
                 'company_logo'                            => Setting::get('company_logo'),
+                'company_phones'                          => Setting::get('company_phones', []),
+                'company_address'                         => Setting::get('company_address'),
+                'company_tax_number'                      => Setting::get('company_tax_number'),
+                'print_invoice_footer_text'               => Setting::get('print_invoice_footer_text'),
+                'print_show_tax_number'                   => (bool) Setting::get('print_show_tax_number', false),
+                'print_show_phone'                        => (bool) Setting::get('print_show_phone', true),
+                'print_receipt_width'                     => (int) Setting::get('print_receipt_width', 80),
                 'inventory_enable_batches'                => (bool) Setting::get('inventory_enable_batches', false),
                 'inventory_expiry_warning_days'           => (int) Setting::get('inventory_expiry_warning_days', 90),
                 'inventory_block_expired_sale'            => (bool) Setting::get('inventory_block_expired_sale', true),
