@@ -35,10 +35,10 @@ class SalesRepresentativeController extends Controller
         $query = SalesRepresentative::query()
             ->with('account')
             ->withCount('customers')
-            ->when($request->boolean('active_only'), fn ($q) => $q->active())
+            ->when($request->boolean('active_only'), fn($q) => $q->active())
             ->when(
                 $request->has('is_active') && $request->input('is_active') !== null && $request->input('is_active') !== '',
-                fn ($q) => $q->where('is_active', filter_var($request->input('is_active'), FILTER_VALIDATE_BOOLEAN))
+                fn($q) => $q->where('is_active', filter_var($request->input('is_active'), FILTER_VALIDATE_BOOLEAN))
             )
             ->when($request->filled('territory'), function ($q) use ($request) {
                 $territory = trim((string) $request->input('territory'));
@@ -81,17 +81,19 @@ class SalesRepresentativeController extends Controller
     }
 
     /**
-     * إنشاء مندوب مبيعات جديد وربطه بالحساب التجميعي (2105) ومزامنة الرصيد الافتتاحي إن وُجد
+     * إنشاء مندوب مبيعات جديد وتوليد كوده تلقائياً وربطه بالحساب التجميعي (2105) ومزامنة الرصيد الافتتاحي إن وُجد
      */
     public function store(StoreSalesRepresentativeRequest $request): JsonResponse
     {
         $validatedData = $request->validated();
 
         return DB::transaction(function () use ($validatedData) {
-            $parentAccount = Account::where('code', Account::CODE_SALES_REPS_LEDGER)->firstOrFail();
+            $parentAccount = Account::where('code', Account::CODE_SALES_REPS_LEDGER)
+                ->lockForUpdate()
+                ->firstOrFail();
 
             $representative = SalesRepresentative::create([
-                'code'            => trim((string) $validatedData['code']),
+                'code'            => SalesRepresentative::generateNextCode(),
                 'name'            => trim((string) $validatedData['name']),
                 'phone'           => $validatedData['phone'] ?? null,
                 'email'           => $validatedData['email'] ?? null,
@@ -194,9 +196,18 @@ class SalesRepresentativeController extends Controller
             ->with(['customer:id,name'])
             ->where('sales_representative_id', $salesRepresentative->id)
             ->select([
-                'id', 'invoice_number', 'invoice_type', 'invoice_date', 'payment_type',
-                'grand_total', 'cash_amount', 'bank_amount', 'commission_rate',
-                'commission_amount', 'customer_id', 'notes',
+                'id',
+                'invoice_number',
+                'invoice_type',
+                'invoice_date',
+                'payment_type',
+                'grand_total',
+                'cash_amount',
+                'bank_amount',
+                'commission_rate',
+                'commission_amount',
+                'customer_id',
+                'notes',
             ]);
 
         if ($fromDate) {
@@ -215,8 +226,16 @@ class SalesRepresentativeController extends Controller
             ->where('sub_ledger_type', Customer::class)
             ->where('sales_representative_id', $salesRepresentative->id)
             ->select([
-                'id', 'voucher_number', 'voucher_date', 'amount', 'commission_rate',
-                'commission_amount', 'payment_method', 'notes', 'sub_ledger_type', 'sub_ledger_id',
+                'id',
+                'voucher_number',
+                'voucher_date',
+                'amount',
+                'commission_rate',
+                'commission_amount',
+                'payment_method',
+                'notes',
+                'sub_ledger_type',
+                'sub_ledger_id',
             ]);
 
         if ($fromDate) {
@@ -296,7 +315,7 @@ class SalesRepresentativeController extends Controller
         }
 
         $commissionItems = $commissionItems
-            ->sortByDesc(fn ($row) => ($row['date'] ?? '0000-00-00') . '-' . str_pad((string) $row['source_id'], 10, '0', STR_PAD_LEFT))
+            ->sortByDesc(fn($row) => ($row['date'] ?? '0000-00-00') . '-' . str_pad((string) $row['source_id'], 10, '0', STR_PAD_LEFT))
             ->values();
 
         // 4. العملاء المسندون للمندوب
@@ -304,7 +323,7 @@ class SalesRepresentativeController extends Controller
             ->select(['id', 'name', 'phone', 'credit_limit', 'current_balance'])
             ->orderBy('name')
             ->get()
-            ->map(fn ($c) => [
+            ->map(fn($c) => [
                 'id'              => $c->id,
                 'name'            => $c->name,
                 'phone'           => $c->phone,
@@ -343,7 +362,7 @@ class SalesRepresentativeController extends Controller
     }
 
     /**
-     * تحديث بيانات مندوب مبيعات قائم ومزامنة رصيده الافتتاحي عند تعديله
+     * تحديث بيانات مندوب مبيعات قائم ومزامنة رصيده الافتتاحي عند تعديله (دون السماح بتغيير الكود)
      */
     public function update(UpdateSalesRepresentativeRequest $request, SalesRepresentative $salesRepresentative): JsonResponse
     {
@@ -352,7 +371,7 @@ class SalesRepresentativeController extends Controller
         return DB::transaction(function () use ($validatedData, $salesRepresentative) {
             $updatePayload = [];
 
-            foreach (['code', 'name', 'phone', 'email', 'territory', 'notes'] as $field) {
+            foreach (['name', 'phone', 'email', 'territory', 'notes'] as $field) {
                 if (array_key_exists($field, $validatedData)) {
                     $updatePayload[$field] = is_string($validatedData[$field])
                         ? trim($validatedData[$field])

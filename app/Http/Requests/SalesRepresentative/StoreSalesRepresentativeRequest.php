@@ -4,7 +4,6 @@ namespace App\Http\Requests\SalesRepresentative;
 
 use App\Models\SalesRepresentative;
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Validation\Rule;
 
 class StoreSalesRepresentativeRequest extends FormRequest
 {
@@ -16,7 +15,6 @@ class StoreSalesRepresentativeRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'code'            => ['required', 'string', 'max:50', Rule::unique('sales_representatives', 'code')],
             'name'            => ['required', 'string', 'max:255'],
             'phone'           => ['nullable', 'string', 'max:50'],
             'email'           => ['nullable', 'email', 'max:255'],
@@ -31,9 +29,6 @@ class StoreSalesRepresentativeRequest extends FormRequest
     public function messages(): array
     {
         return [
-            'code.required'           => 'كود المندوب مطلوب وإلزامي.',
-            'code.unique'             => 'كود المندوب مسجل مسبقاً في النظام.',
-            'code.max'                => 'كود المندوب يجب ألا يتجاوز 50 حرفاً.',
             'name.required'           => 'اسم المندوب مطلوب وإلزامي.',
             'name.max'                => 'اسم المندوب يجب ألا يتجاوز 255 حرفاً.',
             'phone.max'               => 'رقم الهاتف يجب ألا يتجاوز 50 حرفاً.',

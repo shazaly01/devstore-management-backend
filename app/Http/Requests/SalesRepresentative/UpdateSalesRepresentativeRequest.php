@@ -3,7 +3,6 @@
 namespace App\Http\Requests\SalesRepresentative;
 
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Validation\Rule;
 
 class UpdateSalesRepresentativeRequest extends FormRequest
 {
@@ -16,17 +15,7 @@ class UpdateSalesRepresentativeRequest extends FormRequest
 
     public function rules(): array
     {
-        $salesRepresentative = $this->route('sales_representative');
-        $repId = is_object($salesRepresentative) ? $salesRepresentative->id : $salesRepresentative;
-
         return [
-            'code'            => [
-                'sometimes',
-                'required',
-                'string',
-                'max:50',
-                Rule::unique('sales_representatives', 'code')->ignore($repId),
-            ],
             'name'            => ['sometimes', 'required', 'string', 'max:255'],
             'phone'           => ['nullable', 'string', 'max:50'],
             'email'           => ['nullable', 'email', 'max:255'],
@@ -41,9 +30,6 @@ class UpdateSalesRepresentativeRequest extends FormRequest
     public function messages(): array
     {
         return [
-            'code.required'           => 'كود المندوب مطلوب.',
-            'code.unique'             => 'كود المندوب مسجل مسبقاً في النظام.',
-            'code.max'                => 'كود المندوب يجب ألا يتجاوز 50 حرفاً.',
             'name.required'           => 'اسم المندوب مطلوب.',
             'name.max'                => 'اسم المندوب يجب ألا يتجاوز 255 حرفاً.',
             'phone.max'               => 'رقم الهاتف يجب ألا يتجاوز 50 حرفاً.',

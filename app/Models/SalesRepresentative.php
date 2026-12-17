@@ -13,6 +13,9 @@ class SalesRepresentative extends Model
 {
     use HasFactory, SoftDeletes;
 
+    public const CODE_PREFIX = 'REP-';
+    public const CODE_PAD_LENGTH = 3;
+
     protected $fillable = [
         'code',
         'name',
@@ -34,6 +37,35 @@ class SalesRepresentative extends Model
         'current_balance' => 'decimal:2',
         'is_active'       => 'boolean',
     ];
+
+    /**
+     * توليد كود المندوب التسلسلي التالي تلقائياً (مثل: REP-001)
+     * يشمل السجلات المحذوفة منطقياً لتفادي تعارض قيد unique،
+     * ويُفترض استدعاؤه داخل معاملة مقفلة لمنع تعارض الإدخال المتزامن.
+     */
+    public static function generateNextCode(): string
+    {
+        $prefix = self::CODE_PREFIX;
+        $codes = static::withTrashed()
+            ->where('code', 'like', $prefix . '%')
+            ->pluck('code');
+
+        $maxNumber = 0;
+        $pattern = '/^' . preg_quote($prefix, '/') . '(\d+)$/i';
+
+        foreach ($codes as $code) {
+            if (preg_match($pattern, (string) $code, $matches)) {
+                $number = (int) $matches[1];
+                if ($number > $maxNumber) {
+                    $maxNumber = $number;
+                }
+            }
+        }
+
+        $nextNumber = $maxNumber + 1;
+
+        return $prefix . str_pad((string) $nextNumber, self::CODE_PAD_LENGTH, '0', STR_PAD_LEFT);
+    }
 
     /**
      * الحساب الحاكم الإجمالي لذمم ومستحقات مناديب المبيعات في الشجرة (2105)
