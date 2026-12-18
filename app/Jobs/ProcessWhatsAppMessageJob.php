@@ -41,7 +41,8 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
     public function __construct(
         public string $senderPhone,
         public string $messageText,
-        public string $messageId
+        public string $messageId,
+        public string $replyTo = '',
     ) {}
 
     /**
@@ -70,8 +71,8 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
             // 3. استعلام قاعدة البيانات وتوليد التقرير المطلوب عبر المعالج المسجل
             $reportResult = $reportManager->generateReport($parsedIntent);
 
-            // 4. إرسال التقرير النهائي إلى هاتف المدير عبر الواتساب
-            $whatsappResponse->sendTextMessage($this->senderPhone, $reportResult);
+            // 4. إرسال التقرير النهائي عبر البوابة المركزية للواتساب
+            $whatsappResponse->sendTextMessage($this->senderPhone, $reportResult, $this->replyTo, $this->messageId);
 
         } catch (Throwable $e) {
             Log::error('❌ [WA-Queue] فشل معالجة رسالة الواتساب', [
@@ -82,10 +83,12 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                 'trace'        => $e->getTraceAsString(),
             ]);
 
-            // إرسال تنبيه آمن ومباشر للمدير
+            // إرسال تنبيه آمن ومباشر للمستخدم
             $whatsappResponse->sendTextMessage(
                 $this->senderPhone,
-                "⚠️ عذراً، تعذر إكمال الاستعلام حالياً بسبب عطل مؤقت في معالجة البيانات. يرجى المحاولة لاحقاً."
+                "⚠️ عذراً، تعذر إكمال الاستعلام حالياً بسبب عطل مؤقت في معالجة البيانات. يرجى المحاولة لاحقاً.",
+                $this->replyTo,
+                $this->messageId . '_err'
             );
         }
     }

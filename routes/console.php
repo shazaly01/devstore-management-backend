@@ -25,3 +25,10 @@ Schedule::command('panda:auto-backup')
     ->withoutOverlapping(60)           // منع تداخل المهمة إذا استغرقت الدورة السابقة وقتاً أطول (قفل لمدة ساعة)
     ->runInBackground()                // تشغيل في عملية خلفية معزولة لعدم تعطيل مهام المجدول الأخرى
     ->onOneServer();                   // حماية إضافية: التشغيل على سيرفر واحد فقط في حال التوسع مستقبلاً لعدة سيرفرات (Cluster)
+
+// جدولة فحص صحة جلسات البوابة المركزية للواتساب كل 5 دقائق (يعمل فقط على النسخة المركزية)
+Schedule::command('wa-gateway:health-check')
+    ->everyFiveMinutes()
+    ->when(fn () => (bool) config('services.whatsapp_gateway.enabled', false))
+    ->withoutOverlapping(10)
+    ->runInBackground();

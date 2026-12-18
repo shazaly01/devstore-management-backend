@@ -15,6 +15,42 @@ class ImportItemsRequest extends FormRequest
     }
 
     /**
+     * تطبيع الحقول النصية القادمة كأرقام من ملفات الإكسيل قبل التحقق
+     */
+    protected function prepareForValidation(): void
+    {
+        $items = $this->input('items');
+
+        if (!is_array($items)) {
+            return;
+        }
+
+        $stringFields = ['name', 'unit_name', 'barcode'];
+
+        $normalizedItems = array_map(function ($row) use ($stringFields) {
+            if (!is_array($row)) {
+                return $row;
+            }
+
+            foreach ($stringFields as $field) {
+                if (!array_key_exists($field, $row)) {
+                    continue;
+                }
+
+                $value = $row[$field];
+                if (is_int($value) || is_float($value) || is_string($value)) {
+                    $trimmed = trim((string) $value);
+                    $row[$field] = $trimmed === '' ? null : $trimmed;
+                }
+            }
+
+            return $row;
+        }, $items);
+
+        $this->merge(['items' => $normalizedItems]);
+    }
+
+    /**
      * القواعد الصارمة للتحقق من مصفوفة الأصناف وأسعارها ووحداتها
      */
     public function rules(): array

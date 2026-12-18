@@ -15,6 +15,42 @@ class ImportSuppliersRequest extends FormRequest
     }
 
     /**
+     * تطبيع الحقول النصية القادمة كأرقام من ملفات الإكسيل قبل التحقق
+     */
+    protected function prepareForValidation(): void
+    {
+        $suppliers = $this->input('suppliers');
+
+        if (!is_array($suppliers)) {
+            return;
+        }
+
+        $stringFields = ['name', 'phone', 'tax_number'];
+
+        $normalizedSuppliers = array_map(function ($row) use ($stringFields) {
+            if (!is_array($row)) {
+                return $row;
+            }
+
+            foreach ($stringFields as $field) {
+                if (!array_key_exists($field, $row)) {
+                    continue;
+                }
+
+                $value = $row[$field];
+                if (is_int($value) || is_float($value) || is_string($value)) {
+                    $trimmed = trim((string) $value);
+                    $row[$field] = $trimmed === '' ? null : $trimmed;
+                }
+            }
+
+            return $row;
+        }, $suppliers);
+
+        $this->merge(['suppliers' => $normalizedSuppliers]);
+    }
+
+    /**
      * القواعد الصارمة للتحقق من مصفوفة الموردين الممررة من الواجهة
      */
     public function rules(): array

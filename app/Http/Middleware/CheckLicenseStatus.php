@@ -31,6 +31,7 @@ class CheckLicenseStatus
             'logout',
             'license/activate',
             'whatsapp/webhook',
+            'whatsapp-gateway/*',
         ];
 
         foreach ($exemptRoutes as $exemptRoute) {

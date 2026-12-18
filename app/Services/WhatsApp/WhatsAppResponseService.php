@@ -9,103 +9,60 @@ use Throwable;
 class WhatsAppResponseService
 {
     /**
-     * Send a plain text message to a WhatsApp recipient via WPPConnect Server
-     * with anti-ban typing simulation and dynamic human delay.
-     *
-     * @param string $recipientPhone
-     * @param string $messageText
-     * @return bool
+     * إرسال الرد النصي إلى البوابة المركزية للواتساب لتسليمه ضمن طابور الإرسال المتسلسل.
      */
-    public function sendTextMessage(string $recipientPhone, string $messageText): bool
-    {
-        $baseUrl = rtrim(config('services.wppconnect.base_url'), '/');
-        $token   = config('services.wppconnect.token');
+    public function sendTextMessage(
+        string $recipientPhone,
+        string $messageText,
+        string $replyTo = '',
+        string $idempotencyKey = ''
+    ): bool {
+        $gatewayUrl   = rtrim((string) config('services.whatsapp_client.gateway_url', ''), '/');
+        $tenantCode   = trim((string) config('services.whatsapp_client.tenant_code', ''));
+        $gatewaySecret = (string) config('services.whatsapp_client.gateway_secret', '');
 
-        if (empty($baseUrl) || empty($token)) {
-            Log::error('WPPConnect configuration missing in services.php or .env.');
+        if ($gatewayUrl === '' || $tenantCode === '' || $gatewaySecret === '') {
+            Log::error('❌ [WA-Client] إعدادات البوابة المركزية ناقصة في services.php أو .env (WHATSAPP_GATEWAY_URL / WHATSAPP_TENANT_CODE / WHATSAPP_GATEWAY_SECRET).');
             return false;
         }
 
-        // 1. إضافة الرمز المخفي (Zero-Width Space) في بداية النص لتحديد أن الرسالة صادرة من البوت (Anti-Loop)
-        $formattedMessage = "\u{200B}" . $messageText;
+        $payload = [
+            'phone'   => $recipientPhone,
+            'message' => $messageText,
+        ];
 
-        // 2. محاكاة السلوك البشري (إشارة جاري الكتابة + تأخير زمني)
-        $this->simulateHumanTyping($baseUrl, $token, $recipientPhone, $formattedMessage);
+        if ($replyTo !== '') {
+            $payload['reply_to'] = $replyTo;
+        }
 
-        $endpoint = "{$baseUrl}/send-message";
+        if ($idempotencyKey !== '') {
+            $payload['idempotency_key'] = $idempotencyKey;
+        }
 
         try {
-            // 3. إرسال الرسالة الفعلية مع إعادة المحاولة عند التذبذب الشبكي اللحظي
-            $response = Http::withToken($token)
+            $response = Http::withHeaders([
+                'X-Tenant-Code'    => $tenantCode,
+                'X-Gateway-Secret' => $gatewaySecret,
+            ])
                 ->acceptJson()
-                ->timeout(12)
-                ->retry(2, 300)
-                ->post($endpoint, [
-                    'phone'   => $recipientPhone,
-                    'message' => $formattedMessage,
-                ]);
+                ->timeout(10)
+                ->post($gatewayUrl, $payload);
 
             if ($response->successful()) {
                 return true;
             }
 
-            Log::error('Failed sending WhatsApp message via WPPConnect Server', [
+            Log::error('❌ [WA-Client] فشل تسليم الرد للبوابة المركزية للواتساب', [
                 'status' => $response->status(),
-                'body'   => $response->body(),
+                'body'   => mb_substr($response->body(), 0, 500),
                 'phone'  => $recipientPhone,
             ]);
-
         } catch (Throwable $e) {
-            Log::error('Exception in WhatsAppResponseService: ' . $e->getMessage(), [
+            Log::error('❌ [WA-Client] استثناء أثناء الاتصال بالبوابة المركزية: ' . $e->getMessage(), [
                 'phone' => $recipientPhone,
             ]);
         }
 
         return false;
-    }
-
-    /**
-     * Simulate human behavior by showing typing status and adding realistic delay.
-     * Soft-fails silently to avoid preventing actual message delivery.
-     *
-     * @param string $baseUrl
-     * @param string $token
-     * @param string $recipientPhone
-     * @param string $messageText
-     * @return void
-     */
-    protected function simulateHumanTyping(string $baseUrl, string $token, string $recipientPhone, string $messageText): void
-    {
-        try {
-            // إرسال حالة "جاري الكتابة..." لـ WPPConnect
-            Http::withToken($token)
-                ->acceptJson()
-                ->timeout(3)
-                ->post("{$baseUrl}/start-typing", [
-                    'phone' => $recipientPhone,
-                ]);
-
-            // حساب وقت تأخير عشوائي ديناميكي بناءً على طول النص (بين 1.5 إلى 3.5 ثانية)
-            $charCount = mb_strlen($messageText);
-            $delayMicroseconds = rand(1500000, 3500000);
-
-            // إذا كان النص طويلاً (مثل التقارير الموسعة)، نزيد التأخير لغاية 5 ثوانٍ
-            if ($charCount > 300) {
-                $delayMicroseconds = rand(3000000, 5000000);
-            }
-
-            usleep($delayMicroseconds);
-
-            // إيقاف حالة الكتابة قبل إرسال النص
-            Http::withToken($token)
-                ->acceptJson()
-                ->timeout(3)
-                ->post("{$baseUrl}/stop-typing", [
-                    'phone' => $recipientPhone,
-                ]);
-
-        } catch (Throwable $e) {
-            // تجاوز الخطأ بهدوء في حال تعثر طلب "جاري الكتابة" لضمان تسليم التقرير
-        }
     }
 }

@@ -53,6 +53,22 @@ return [
         'admin_phone' => env('WHATSAPP_ADMIN_PHONE'),
     ],
 
+    // --- إعدادات البوابة المركزية للواتساب (تُفعّل فقط على النسخة المركزية الخاصة بالإدارة) ---
+    'whatsapp_gateway' => [
+        'enabled'                  => (bool) env('WHATSAPP_GATEWAY_ENABLED', false),
+        'rate_limit_per_minute'    => (int) env('WHATSAPP_GATEWAY_RATE_LIMIT', 6),
+        'alert_email'              => env('WHATSAPP_GATEWAY_ALERT_EMAIL'),
+        'alert_telegram_bot_token' => env('WHATSAPP_GATEWAY_ALERT_TELEGRAM_BOT_TOKEN'),
+        'alert_telegram_chat_id'   => env('WHATSAPP_GATEWAY_ALERT_TELEGRAM_CHAT_ID'),
+    ],
+
+    // --- إعدادات اتصال مشروع العميل بالبوابة المركزية للواتساب ---
+    'whatsapp_client' => [
+        'gateway_url'    => env('WHATSAPP_GATEWAY_URL'),
+        'tenant_code'    => env('WHATSAPP_TENANT_CODE'),
+        'gateway_secret' => env('WHATSAPP_GATEWAY_SECRET'),
+    ],
+
     // --- إعدادات النسخ الاحتياطي الطارئ للإكسيل (الأوفلاين) ---
     'emergency_backup' => [
         'enabled'     => env('ENABLE_EMERGENCY_EXCEL_BACKUP', PHP_OS_FAMILY === 'Windows'),

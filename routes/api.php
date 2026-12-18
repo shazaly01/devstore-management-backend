@@ -49,6 +49,7 @@ use App\Http\Controllers\Api\ItemDisassemblyController;
 use App\Http\Controllers\Api\PricingController;
 use App\Http\Controllers\Api\ExchangeRateController;
 use App\Http\Controllers\Api\WhatsAppWebhookController;
+use App\Http\Controllers\Api\WhatsAppGatewayController;
 
 use App\Http\Controllers\Api\ImportController;
 
@@ -66,6 +67,15 @@ Route::post('/login', [AuthController::class, 'login']);
 
 Route::post('/whatsapp/webhook', [WhatsAppWebhookController::class, 'handle'])
     ->middleware(\App\Http\Middleware\ValidateWhatsAppSender::class);
+
+Route::prefix('whatsapp-gateway')
+    ->middleware(\App\Http\Middleware\EnsureWhatsAppGatewayEnabled::class)
+    ->group(function () {
+        Route::post('/incoming/{session}', [WhatsAppGatewayController::class, 'incoming'])
+            ->name('whatsapp_gateway.incoming');
+        Route::post('/send', [WhatsAppGatewayController::class, 'send'])
+            ->name('whatsapp_gateway.send');
+    });
 
 // --- مسار عرض شعار الشركة العام للفواتير والتقارير ---
 Route::get('/settings/logo', [SettingController::class, 'logo'])->name('settings.logo');

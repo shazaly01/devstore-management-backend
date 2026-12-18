@@ -15,6 +15,42 @@ class ImportCustomersRequest extends FormRequest
     }
 
     /**
+     * تطبيع الحقول النصية القادمة كأرقام من ملفات الإكسيل قبل التحقق
+     */
+    protected function prepareForValidation(): void
+    {
+        $customers = $this->input('customers');
+
+        if (!is_array($customers)) {
+            return;
+        }
+
+        $stringFields = ['name', 'phone'];
+
+        $normalizedCustomers = array_map(function ($row) use ($stringFields) {
+            if (!is_array($row)) {
+                return $row;
+            }
+
+            foreach ($stringFields as $field) {
+                if (!array_key_exists($field, $row)) {
+                    continue;
+                }
+
+                $value = $row[$field];
+                if (is_int($value) || is_float($value) || is_string($value)) {
+                    $trimmed = trim((string) $value);
+                    $row[$field] = $trimmed === '' ? null : $trimmed;
+                }
+            }
+
+            return $row;
+        }, $customers);
+
+        $this->merge(['customers' => $normalizedCustomers]);
+    }
+
+    /**
      * القواعد الصارمة للتحقق من مصفوفة العملاء الممررة من الواجهة
      */
     public function rules(): array

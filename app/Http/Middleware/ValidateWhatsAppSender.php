@@ -10,173 +10,97 @@ use Symfony\Component\HttpFoundation\Response;
 class ValidateWhatsAppSender
 {
     /**
-     * Handle an incoming WhatsApp Webhook request.
-     *
-     * @param  \Illuminate\Http\Request  $request
-     * @param  \Closure  $next
-     * @return \Symfony\Component\HttpFoundation\Response
+     * التحقق من أن الطلب قادم من البوابة المركزية الموثوقة وأن رقم المرسل موحّد ومصرح له.
      */
     public function handle(Request $request, Closure $next): Response
     {
-        $event = $request->input('event') ?? $request->input('type') ?? '';
+        // 1. التحقق من المفتاح السري المشترك بين البوابة المركزية ومشروع العميل
+        $expectedSecret = (string) config('services.whatsapp_client.gateway_secret', '');
+        $providedSecret = (string) $request->header('X-Gateway-Secret', '');
 
-        // 1. السماح بالأحداث النصية فقط وتجاهل أحداث النظام
-        $allowedEvents = [
-            'onmessage',
-            'onanymessage',
-            'onselfmessage',
-            'message',
-            'unreadmessages',
-        ];
+        if ($expectedSecret === '') {
+            Log::error('❌ [WA-Middleware] إعداد WHATSAPP_GATEWAY_SECRET غير مضاف في .env');
 
-        if (is_string($event) && !empty($event) && !in_array(strtolower($event), $allowedEvents, true)) {
             return response()->json([
-                'status'  => 'ignored_system_event',
-                'message' => 'System event acknowledged and ignored.'
-            ], Response::HTTP_OK);
+                'status'  => 'misconfigured',
+                'message' => 'Gateway secret is not configured.',
+            ], Response::HTTP_FORBIDDEN);
         }
 
-        // 2. استخراج معرف المرسل (Sender)
-        $rawSender = $request->input('from')
-            ?? $request->input('chatId')
-            ?? $request->input('sender.id')
-            ?? $request->input('data.from')
-            ?? $request->input('data.key.remoteJid')
-            ?? $request->input('sender')
+        if ($providedSecret === '' || !hash_equals($expectedSecret, $providedSecret)) {
+            return response()->json([
+                'status'  => 'unauthorized_gateway',
+                'message' => 'Invalid gateway secret.',
+            ], Response::HTTP_FORBIDDEN);
+        }
+
+        // 2. التحقق الإضافي من كود الشركة إن كان معرّفاً في .env
+        $expectedTenantCode = trim((string) config('services.whatsapp_client.tenant_code', ''));
+        $providedTenantCode = trim((string) $request->header('X-Tenant-Code', ''));
+
+        if ($expectedTenantCode !== '' && ($providedTenantCode === '' || !hash_equals($expectedTenantCode, $providedTenantCode))) {
+            return response()->json([
+                'status'  => 'unauthorized_tenant',
+                'message' => 'Tenant code mismatch.',
+            ], Response::HTTP_FORBIDDEN);
+        }
+
+        // 3. استخراج وتوحيد رقم المرسل
+        $rawSender = $request->input('sender_phone')
+            ?? $request->input('from')
             ?? '';
 
-        if (is_array($rawSender)) {
-            $rawSender = $rawSender['id'] ?? $rawSender['remoteJid'] ?? json_encode($rawSender);
-        }
+        $senderDigits = $this->normalizePhone(is_scalar($rawSender) ? (string) $rawSender : '');
 
-        $rawSenderString = is_string($rawSender) || is_numeric($rawSender) ? (string) $rawSender : '';
-
-        // 3. استخراج المستلم (To / Target Chat)
-        $rawRecipient = $request->input('to')
-            ?? $request->input('chatId')
-            ?? $request->input('data.to')
-            ?? $request->input('data.chatId')
-            ?? '';
-
-        if (is_array($rawRecipient)) {
-            $rawRecipient = $rawRecipient['id'] ?? $rawRecipient['_serialized'] ?? json_encode($rawRecipient);
-        }
-
-        $rawRecipientString = is_string($rawRecipient) || is_numeric($rawRecipient) ? (string) $rawRecipient : '';
-
-        // 4. استخراج الكاتب الأصلي (Author)
-        $rawAuthor = $request->input('author')
-            ?? $request->input('data.author')
-            ?? '';
-
-        if (is_array($rawAuthor)) {
-            $rawAuthor = $rawAuthor['id'] ?? $rawAuthor['_serialized'] ?? json_encode($rawAuthor);
-        }
-
-        $rawAuthorString = is_string($rawAuthor) || is_numeric($rawAuthor) ? (string) $rawAuthor : '';
-
-        // 5. استبعاد المجموعات فوراً
-        $isGroup = $request->input('isGroupMsg')
-            ?? $request->input('isGroup')
-            ?? $request->input('data.isGroup')
-            ?? (!empty($rawSenderString) && str_contains($rawSenderString, '@g.us'))
-            ?? (!empty($rawRecipientString) && str_contains($rawRecipientString, '@g.us'));
-
-        if (filter_var($isGroup, FILTER_VALIDATE_BOOLEAN)) {
+        if ($senderDigits === '') {
             return response()->json([
-                'status'  => 'ignored_group_message',
-                'message' => 'Group messages are ignored.'
-            ], Response::HTTP_OK);
+                'status'  => 'invalid_sender',
+                'message' => 'Missing or invalid sender phone.',
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
-        // 6. التحقق من تنظيف رقم المدير والـ Sender
-        $senderDigits = $this->cleanPhoneNumber($rawSenderString);
-        $rawAdminPhone = config('services.wppconnect.admin_phone')
-            ?? config('services.whatsapp.admin_phone')
-            ?? config('services.whatsapp.manager_phone')
-            ?? '';
+        // 4. طبقة تحقق إضافية اختيارية: إذا كان WHATSAPP_ADMIN_PHONE محدداً في .env (يدعم عدة أرقام مفصولة بفاصلة)
+        $configuredPhones = trim((string) (config('services.wppconnect.admin_phone') ?? ''));
+        if ($configuredPhones !== '') {
+            $allowedPhones = array_filter(array_map(
+                fn (string $item): string => $this->normalizePhone($item),
+                explode(',', $configuredPhones)
+            ));
 
-        $adminDigits = $this->cleanPhoneNumber((string) $rawAdminPhone);
-
-        if (empty($adminDigits) || empty($senderDigits)) {
-            Log::error('❌ [WA-Middleware] خطأ: تعذر التحقق بسبب نقص إعدادات المدير أو عدم توفر رقم المرسل', [
-                'raw_admin_phone' => $rawAdminPhone,
-                'admin_digits'    => $adminDigits,
-                'raw_sender'      => $rawSenderString,
-                'sender_digits'   => $senderDigits,
-            ]);
-
-            return response()->json([
-                'status'  => 'ignored_unauthorized',
-                'message' => 'Unauthorized sender or missing admin config.'
-            ], Response::HTTP_OK);
+            if (!empty($allowedPhones) && !in_array($senderDigits, $allowedPhones, true)) {
+                return response()->json([
+                    'status'  => 'ignored_unauthorized_sender',
+                    'message' => 'Sender phone is not authorized on this tenant.',
+                ], Response::HTTP_FORBIDDEN);
+            }
         }
 
-        // 7. الشرط الأول: المرسل يجب أن يكون هو المدير المصرح له
-        if (!$this->isPhoneMatch($senderDigits, $adminDigits)) {
-            return response()->json([
-                'status'  => 'ignored_unauthorized_sender',
-                'message' => 'Sender is not authorized admin.'
-            ], Response::HTTP_OK);
-        }
+        $rawReplyTo = $request->input('reply_to', '');
+        $replyTo    = is_scalar($rawReplyTo) ? trim((string) $rawReplyTo) : '';
 
-        // 8. الشرط المعماري الثاني (الرسالة الذاتية Note to Self):
-        $isSelfChatByAuthor = !empty($rawAuthorString) && !empty($rawRecipientString) && ($rawAuthorString === $rawRecipientString);
-
-        $recipientDigits   = $this->cleanPhoneNumber($rawRecipientString);
-        $isSelfChatByPhone = !empty($recipientDigits) && $this->isPhoneMatch($recipientDigits, $adminDigits);
-
-        $isSelfChat = $isSelfChatByAuthor || $isSelfChatByPhone;
-
-        if (!$isSelfChat) {
-            return response()->json([
-                'status'  => 'ignored_not_self_chat',
-                'message' => 'Outbound message directed to external contact ignored.'
-            ], Response::HTTP_OK);
-        }
-
-        // 9. اعتماد الطلب وتمريره للـ Controller
         $request->attributes->set('sender_phone', $senderDigits);
+        $request->attributes->set('reply_to', $replyTo !== '' ? $replyTo : $senderDigits);
 
         return $next($request);
     }
 
     /**
-     * Clean phone number string by removing domain suffix, device ports, and non-numeric characters.
-     *
-     * @param string $rawPhone
-     * @return string
+     * توحيد صيغة رقم الهاتف إلى أرقام دولية فقط بدون + أو 00 أو نطاقات.
      */
-    protected function cleanPhoneNumber(string $rawPhone): string
+    protected function normalizePhone(string $rawPhone): string
     {
-        if (empty($rawPhone)) {
+        if (trim($rawPhone) === '') {
             return '';
         }
 
-        $withoutDomain = strtok($rawPhone, '@');
-        $phoneOnly      = strtok($withoutDomain, ':');
+        $withoutDomain = (string) strtok($rawPhone, '@');
+        $withoutDevice = (string) strtok($withoutDomain, ':');
+        $digits        = (string) preg_replace('/[^0-9]/', '', $withoutDevice);
 
-        return preg_replace('/[^0-9]/', '', (string) $phoneOnly);
-    }
-
-    /**
-     * Compare two phone numbers flexibly by checking trailing digits.
-     *
-     * @param string $phone1
-     * @param string $phone2
-     * @return bool
-     */
-    protected function isPhoneMatch(string $phone1, string $phone2): bool
-    {
-        if ($phone1 === $phone2) {
-            return true;
+        if (str_starts_with($digits, '00')) {
+            $digits = substr($digits, 2);
         }
 
-        $minLen = 9;
-        if (strlen($phone1) >= $minLen && strlen($phone2) >= $minLen) {
-            return substr($phone1, -$minLen) === substr($phone2, -$minLen);
-        }
-
-        return false;
+        return $digits;
     }
 }
