@@ -18,6 +18,7 @@ use App\Services\WhatsApp\Handlers\ItemPriceInquiryHandler;
 use App\Services\WhatsApp\Handlers\SaleDraftWhatsAppHandler;
 use App\Services\WhatsApp\Handlers\PurchaseDraftWhatsAppHandler;
 use App\Services\WhatsApp\Handlers\AmbiguousDraftWhatsAppHandler;
+use App\Services\WhatsApp\Handlers\CreateItemDraftWhatsAppHandler;
 use App\Models\Sale;
 use App\Models\Purchase;
 use App\Models\Voucher;
@@ -47,6 +48,7 @@ class AppServiceProvider extends ServiceProvider
         SaleDraftWhatsAppHandler::class,
         PurchaseDraftWhatsAppHandler::class,
         AmbiguousDraftWhatsAppHandler::class,
+        CreateItemDraftWhatsAppHandler::class,
     ];
 
     /**

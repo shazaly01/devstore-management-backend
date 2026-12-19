@@ -72,7 +72,7 @@ class WhatsAppMultimodalAndAiModesTest extends TestCase
         ]);
         $licenseMock->shouldReceive('ensureActiveLicense')->andReturnNull();
 
-        foreach (['sale.draft', 'sale.create', 'purchase.draft', 'purchase.confirm', 'item.view', 'customer.view'] as $perm) {
+        foreach (['sale.draft', 'sale.create', 'purchase.draft', 'purchase.confirm', 'item.view', 'item.create', 'item.update', 'customer.view'] as $perm) {
             Permission::firstOrCreate(['name' => $perm, 'guard_name' => 'api']);
         }
 
@@ -897,5 +897,96 @@ XML;
         $middleware = $job->middleware();
         $this->assertCount(1, $middleware);
         $this->assertInstanceOf(\Illuminate\Queue\Middleware\WithoutOverlapping::class, $middleware[0]);
+    }
+
+    public function test_create_item_draft_links_category_blocks_duplicates_and_supports_confirm_or_activate(): void
+    {
+        $skinCat = Category::create(['name' => 'العناية بالبشرة', 'is_active' => true]);
+        $hairCat = Category::create(['name' => 'العناية بالشعر', 'is_active' => true]);
+        $boxUnit = Unit::create(['name' => 'علبة كريم']);
+
+        $sentMessages = [];
+        $mockWa = $this->mock(WhatsAppResponseService::class);
+        $mockWa->shouldReceive('sendTextMessage')->andReturnUsing(function ($phone, $text) use (&$sentMessages) {
+            $sentMessages[] = $text;
+            return true;
+        });
+
+        $mockParser = $this->mock(IntentParsingService::class);
+        $mockParser->shouldReceive('parseIntent')->once()->andReturn([
+            'intent'        => 'create_item_draft',
+            'item_name'     => 'كريم سيرافي 340 جم',
+            'category_name' => 'العناية بالبشرة',
+            'unit_name'     => 'علبة كريم',
+            'barcode'       => '3337875597395',
+            'cost'          => 12000,
+            'selling_price' => 16500,
+            '_input_source' => 'image',
+        ]);
+
+        // 1. User WITHOUT item.create is blocked
+        app()->call([new ProcessWhatsAppMessageJob('249912345678', 'صنف جديد', 'ci_deny', '249912345678'), 'handle']);
+        $this->assertStringContainsString('لا يملك صلاحية', $sentMessages[0]);
+        $this->assertDatabaseMissing('items', ['name' => 'كريم سيرافي 340 جم']);
+
+        // 2. Grant item.create ONLY -> preview -> confirm saves INACTIVE (is_active = false)
+        $this->user->givePermissionTo(['item.create']);
+        $mockParser->shouldReceive('parseIntent')->once()->andReturn([
+            'intent'        => 'create_item_draft',
+            'item_name'     => 'كريم سيرافي 340 جم',
+            'category_name' => 'العناية بالبشرة',
+            'unit_name'     => 'علبة كريم',
+            'barcode'       => '3337875597395',
+            'cost'          => 12000,
+            'selling_price' => 16500,
+            '_input_source' => 'image',
+        ]);
+
+        app()->call([new ProcessWhatsAppMessageJob('249912345678', '', 'ci_1', '249912345678'), 'handle']);
+        $this->assertStringContainsString('العناية بالبشرة', $sentMessages[1]);
+        $this->assertStringContainsString('3337875597395', $sentMessages[1]);
+        $this->assertStringNotContainsString('تأكيد وتفعيل', $sentMessages[1]);
+
+        app()->call([new ProcessWhatsAppMessageJob('249912345678', 'تأكيد', 'ci_2', '249912345678'), 'handle']);
+        $saved = Item::with(['category', 'barcodes'])->where('name', 'كريم سيرافي 340 جم')->first();
+        $this->assertNotNull($saved);
+        $this->assertFalse((bool) $saved->is_active);
+        $this->assertSame($skinCat->id, $saved->category_id);
+        $this->assertSame($boxUnit->id, $saved->base_unit_id);
+        $this->assertSame('3337875597395', $saved->barcodes->first()?->barcode);
+
+        // 3. Duplicate barcode is blocked
+        $mockParser->shouldReceive('parseIntent')->once()->andReturn([
+            'intent'        => 'create_item_draft',
+            'item_name'     => 'منتج مختلف بنفس الباركود',
+            'barcode'       => '3337875597395',
+            '_input_source' => 'image',
+        ]);
+        app()->call([new ProcessWhatsAppMessageJob('249912345678', '', 'ci_dup', '249912345678'), 'handle']);
+        $this->assertStringContainsString('مسجل مسبقاً', $sentMessages[3]);
+
+        // 4. Manager with item.create + item.update switches category (0 tokens) and activates immediately
+        $this->user->givePermissionTo(['item.update']);
+        $mockParser->shouldReceive('parseIntent')->once()->andReturn([
+            'intent'        => 'create_item_draft',
+            'item_name'     => 'شامبو لوريال 400 مل',
+            'category_name' => 'العناية بالبشرة',
+            'unit_name'     => 'علبة كريم',
+            'cost'          => 5000,
+            'selling_price' => 7500,
+            '_input_source' => 'text',
+        ]);
+
+        app()->call([new ProcessWhatsAppMessageJob('249912345678', 'صنف جديد شامبو لوريال', 'ci_act_1', '249912345678'), 'handle']);
+        $this->assertStringContainsString('تأكيد وتفعيل', $sentMessages[4]);
+
+        app()->call([new ProcessWhatsAppMessageJob('249912345678', 'تصنيف العناية بالشعر', 'ci_act_2', '249912345678'), 'handle']);
+        $this->assertStringContainsString('العناية بالشعر', $sentMessages[5]);
+
+        app()->call([new ProcessWhatsAppMessageJob('249912345678', 'تأكيد وتفعيل', 'ci_act_3', '249912345678'), 'handle']);
+        $activeItem = Item::where('name', 'شامبو لوريال 400 مل')->first();
+        $this->assertNotNull($activeItem);
+        $this->assertTrue((bool) $activeItem->is_active);
+        $this->assertSame($hairCat->id, $activeItem->category_id);
     }
 }

@@ -134,7 +134,37 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
 
                     $stage = (string) ($peekedPending['stage'] ?? 'confirm_draft');
 
-                    if ($stage === 'awaiting_invoice_type') {
+                    if ($stage === 'confirm_item_draft') {
+                        $trimmedCmd = trim((string) preg_replace('/\s+/u', ' ', $this->messageText));
+
+                        if (preg_match('/^(?:تأكيد|تاكيد|اعتماد|اعتمد)\s+(?:و\s*)?(?:تفعيل|فعّل|فعل)$/iu', $trimmedCmd)) {
+                            $pending = $pendingActions->pull($this->senderPhone);
+                            if ($pending !== null) {
+                                $this->executePendingItemAction($pending, true, $reportManager, $whatsappResponse, $userResolver);
+                                return;
+                            }
+                        } elseif ($pendingActions->isConfirmCommand($trimmedCmd)) {
+                            $pending = $pendingActions->pull($this->senderPhone);
+                            if ($pending !== null) {
+                                $this->executePendingItemAction($pending, false, $reportManager, $whatsappResponse, $userResolver);
+                                return;
+                            }
+                        } elseif (preg_match('/^(?:تصنيف|قسم|فئة)\s+(.+)$/iu', $trimmedCmd, $cm)) {
+                            $pending = $pendingActions->pull($this->senderPhone);
+                            if ($pending !== null) {
+                                $this->rerenderPendingItemWithCategory(
+                                    $pending,
+                                    trim($cm[1]),
+                                    $reportManager,
+                                    $whatsappResponse,
+                                    $userResolver
+                                );
+                                return;
+                            }
+                        } else {
+                            $pendingActions->forget($this->senderPhone);
+                        }
+                    } elseif ($stage === 'awaiting_invoice_type') {
                         if ($this->isStandardQueryOrHelp($this->messageText)) {
                             // نبقي الجلسة المفتوحة حية عند الاستعلامات القرائية السريعة
                             $pendingActions->forget($this->senderPhone);
@@ -383,6 +413,84 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
             'sender_phone'    => $this->senderPhone,
             'user'            => $auth['user'],
             'confirmed_draft' => $pending['data'] ?? null,
+        ];
+
+        $result = $reportManager->generateReport($payload);
+        $whatsappResponse->sendTextMessage($this->senderPhone, $result, $this->replyTo, $this->messageId);
+    }
+
+    /**
+     * تنفيذ حفظ صنف جديد معلّق بعد التأكيد (غير مفعّل أو مفعّل للمدير).
+     *
+     * @param  array<string, mixed>  $pending
+     */
+    protected function executePendingItemAction(
+        array $pending,
+        bool $activateImmediately,
+        ReportManagerService $reportManager,
+        WhatsAppResponseService $whatsappResponse,
+        WhatsAppUserResolverService $userResolver
+    ): void {
+        $auth = $userResolver->authorizeIntent($this->senderPhone, 'create_item_draft');
+        if (!$auth['allowed']) {
+            $whatsappResponse->sendTextMessage(
+                $this->senderPhone,
+                (string) $auth['reason'],
+                $this->replyTo,
+                $this->messageId
+            );
+            return;
+        }
+
+        $payload = [
+            'intent'               => 'create_item_draft',
+            'sender_phone'         => $this->senderPhone,
+            'user'                 => $auth['user'],
+            'confirmed_item'       => $pending['data'] ?? null,
+            'activate_immediately' => $activateImmediately,
+        ];
+
+        $result = $reportManager->generateReport($payload);
+        $whatsappResponse->sendTextMessage($this->senderPhone, $result, $this->replyTo, $this->messageId);
+    }
+
+    /**
+     * تحديث التصنيف داخل معاينة الصنف الجديد المعلقة بـ 0 توكن.
+     *
+     * @param  array<string, mixed>  $pending
+     */
+    protected function rerenderPendingItemWithCategory(
+        array $pending,
+        string $categoryName,
+        ReportManagerService $reportManager,
+        WhatsAppResponseService $whatsappResponse,
+        WhatsAppUserResolverService $userResolver
+    ): void {
+        $auth = $userResolver->authorizeIntent($this->senderPhone, 'create_item_draft');
+        if (!$auth['allowed']) {
+            $whatsappResponse->sendTextMessage(
+                $this->senderPhone,
+                (string) $auth['reason'],
+                $this->replyTo,
+                $this->messageId
+            );
+            return;
+        }
+
+        $data = is_array($pending['data'] ?? null) ? $pending['data'] : [];
+        $payload = [
+            'intent'        => 'create_item_draft',
+            'sender_phone'  => $this->senderPhone,
+            'user'          => $auth['user'],
+            'item_name'     => $data['name'] ?? '',
+            'category_name' => $categoryName,
+            'unit_name'     => $data['unit_label'] ?? null,
+            'barcode'       => $data['barcode'] ?? null,
+            'cost'          => $data['cost'] ?? 0,
+            'selling_price' => $data['selling_price'] ?? 0,
+            'expiry_date'   => $data['expiry_date'] ?? null,
+            'item_type'     => $data['item_type'] ?? 'product',
+            '_input_source' => $data['input_source'] ?? 'text',
         ];
 
         $result = $reportManager->generateReport($payload);

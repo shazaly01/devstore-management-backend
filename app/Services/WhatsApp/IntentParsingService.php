@@ -301,7 +301,7 @@ class IntentParsingService
         return <<<PROMPT
 Parse ERP queries (text, audio transcript, image, PDF, or document table) into JSON only:
 {
-  "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|rep_item_inquiry|low_stock|latest_invoice|create_sale_draft|create_purchase_draft|create_draft_ambiguous|draft_session_confirm|draft_session_cancel|draft_session_remove|draft_session_update|help_menu|unknown",
+  "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|rep_item_inquiry|low_stock|latest_invoice|create_sale_draft|create_purchase_draft|create_draft_ambiguous|create_item_draft|draft_session_confirm|draft_session_cancel|draft_session_remove|draft_session_update|help_menu|unknown",
   "branch": "omd|madani|port1|port2|all",
   "period": "today|yesterday|this_week|last_week|this_month|last_month|null",
   "date": "YYYY-MM-DD|null",
@@ -311,6 +311,13 @@ Parse ERP queries (text, audio transcript, image, PDF, or document table) into J
   "customer_name": "clean string|null",
   "supplier_name": "clean string|null",
   "currency_code": "USD|EUR|SAR|AED|EGP|SDG|null",
+  "category_name": "clean string|null",
+  "barcode": "digits string|null",
+  "unit_name": "clean string|null",
+  "cost": null,
+  "selling_price": null,
+  "expiry_date": "YYYY-MM-DD|null",
+  "item_type": "product|service|raw_material|null",
   "payment_type": "cash|card|credit|null",
   "transcript": "short Arabic summary of spoken audio or null",
   "target_item": "item name/number to remove or update when editing an open session, or null",
@@ -337,7 +344,8 @@ Rules:
 9. When user asks for selling price, availability, or expiry of an item (e.g. "سعر وتوفر ...", "سعر ...", "صلاحية ..."), return intent="rep_item_inquiry" and set item_name.
 10. If input is audio, put a faithful Arabic transcript in "transcript".
 11. For medicine, cosmetic, or electronics items, set "alt_name" to the common spelling in the opposite language (Arabic <-> English) when helpful (e.g. "أوجمنتين 1 جم" -> alt_name "Augmentin 1g", "Nivea 400ml" -> alt_name "نيفيا 400 مل").
-12. When [OPEN_DRAFT_SESSION] is present in user input:
+12. When user wants to ADD a NEW item/product to the catalog (e.g. "صنف جديد", "أضف صنف", "سجل منتج") OR sends a clear photo of a single product box/packaging/label (not an invoice table): return intent="create_item_draft", set item_name (full brand + strength/volume from label/caption), barcode (digits if visible), category_name, unit_name, cost, selling_price, expiry_date (YYYY-MM-DD if visible), and item_type ("product" default).
+13. When [OPEN_DRAFT_SESSION] is present in user input:
     - If user says to confirm/save/finish the open draft (e.g. "خلاص اعتمدها", "احفظ المسودة", "تم"), return intent="draft_session_confirm".
     - If user says to cancel/discard it (e.g. "الغي الفاتورة"), return intent="draft_session_cancel".
     - If user says to remove an item (e.g. "احذف البنادول"), return intent="draft_session_remove" and set target_item.

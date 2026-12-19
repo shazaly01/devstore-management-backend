@@ -84,6 +84,12 @@ class HelpQueryHandler implements QueryHandlerInterface
             $sectionNumber++;
         }
 
+        if ($this->userResolver->canHandleIntent($user, 'create_item_draft')) {
+            $output .= "🆕 *{$sectionNumber}. إضافة صنف جديد للدليل:*\n";
+            $output .= "• أرسل صورة واضحة لعبوة الصنف أو اكتب: `صنف جديد: [الاسم]، تصنيف [التصنيف]، [الوحدة]، التكلفة [..]، البيع [..]`\n\n";
+            $sectionNumber++;
+        }
+
         if (
             $this->userResolver->canHandleIntent($user, 'rep_item_inquiry')
             || $this->userResolver->canHandleIntent($user, 'item_stock')

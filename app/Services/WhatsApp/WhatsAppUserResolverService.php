@@ -28,6 +28,7 @@ class WhatsAppUserResolverService
         'create_sale_draft'      => ['sale.draft', 'sale.create'],
         'create_purchase_draft'  => ['purchase.draft', 'purchase.confirm'],
         'create_draft_ambiguous' => ['sale.draft', 'sale.create', 'purchase.draft', 'purchase.confirm'],
+        'create_item_draft'      => ['item.create'],
     ];
 
     /**
@@ -39,6 +40,7 @@ class WhatsAppUserResolverService
         'create_sale_draft',
         'create_purchase_draft',
         'create_draft_ambiguous',
+        'create_item_draft',
     ];
 
     public function resolveByPhone(string $senderPhone): ?User
