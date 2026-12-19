@@ -18,6 +18,13 @@ class PendingActionStoreService
         return Cache::has($this->cacheKey($senderPhone));
     }
 
+    public function get(string $senderPhone): ?array
+    {
+        $action = Cache::get($this->cacheKey($senderPhone));
+
+        return is_array($action) ? $action : null;
+    }
+
     public function pull(string $senderPhone): ?array
     {
         $action = Cache::pull($this->cacheKey($senderPhone));

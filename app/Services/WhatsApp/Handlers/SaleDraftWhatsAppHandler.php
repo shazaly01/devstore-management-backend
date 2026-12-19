@@ -61,6 +61,28 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         $customerSearch = trim((string) ($parsedIntent['customer_name'] ?? $parsedIntent['party_name'] ?? ''));
         $rawItems = is_array($parsedIntent['items'] ?? null) ? $parsedIntent['items'] : [];
 
+        if ($customerSearch === '' && !empty($rawItems) && $senderPhone !== '') {
+            $itemCount = count($rawItems);
+            $this->pendingActions->put($senderPhone, [
+                'stage'  => 'awaiting_customer',
+                'intent' => 'create_sale_draft',
+                'data'   => [
+                    'items'        => $rawItems,
+                    'payment_type' => $parsedIntent['payment_type'] ?? null,
+                    'input_source' => $inputSource,
+                    'transcript'   => $transcript !== '' ? $transcript : null,
+                ],
+            ]);
+
+            $transcriptLine = $transcript !== '' ? "\n🗣️ *ما تم سماعه*: _{$transcript}_" : '';
+
+            return "📦 *تم استخراج {$itemCount} صنف/أصناف بنجاح!{$transcriptLine}*\n"
+                . "-----------------------------------\n"
+                . "👤 *لمن هذه الفاتورة؟* أرسل الآن *اسم العميل* (ويمكنك إضافة: كاش / آجل / بنك).\n"
+                . "📌 مثال: `صيدلية الشفاء آجل`\n"
+                . "❎ أو أرسل *إلغاء* للتراجع _(صالح لمدة 5 دقائق)_.";
+        }
+
         if ($customerSearch === '' || empty($rawItems)) {
             $transcriptHint = $transcript !== '' ? "\n🗣️ *ما تم فهمه*: _{$transcript}_\n" : '';
 
@@ -259,6 +281,7 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
 
         if ($requiresConfirmation) {
             $this->pendingActions->put($senderPhone, [
+                'stage'  => 'confirm_draft',
                 'intent' => 'create_sale_draft',
                 'data'   => [
                     'sale_payload'    => $salePayload,
@@ -417,6 +440,7 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
             $out .= "\n🚨 *تنبيه ائتمان*: {$creditWarning}\n";
         }
 
+        $out .= "\nℹ️ _يمكن للمحاسب تعديل أو إضافة أي صنف على المسودة لاحقاً قبل الاعتماد._";
         $out .= "\n✅ لحفظ المسودة أرسل: *تأكيد*\n❎ للتراجع أرسل: *إلغاء*\n_(تنتهي صلاحية المعاينة خلال 5 دقائق)_";
 
         return trim($out);

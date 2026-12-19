@@ -513,4 +513,90 @@ XML;
         $this->assertCount(0, Storage::disk('local')->files(GatewayMediaStoreService::TMP_DIR));
         $this->assertNull($store->consumeForTenant($stored['token'], 99));
     }
+
+    public function test_gemini_provider_parses_live_interactions_steps_model_output_shape(): void
+    {
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::response([
+                'id'           => 'v1_test',
+                'status'       => 'completed',
+                'service_tier' => 'standard',
+                'object'       => 'interaction',
+                'model'        => 'gemini-3.5-flash-lite',
+                'steps'        => [
+                    ['signature' => 'sig...', 'type' => 'thought'],
+                    [
+                        'type'    => 'model_output',
+                        'content' => [
+                            ['type' => 'text', 'text' => json_encode(['intent' => 'sales_report', 'period' => 'today'])],
+                        ],
+                    ],
+                ],
+            ], 200),
+        ]);
+
+        $provider = app(GeminiAiProvider::class);
+        $result   = $provider->parse('system', 'مبيعات اليوم');
+
+        $this->assertSame('sales_report', $result['intent']);
+        $this->assertSame('today', $result['period']);
+    }
+
+    public function test_image_without_customer_prompts_and_completes_on_followup_reply(): void
+    {
+        $sentMessages = [];
+        $mockWa = $this->mock(WhatsAppResponseService::class);
+        $mockWa->shouldReceive('sendTextMessage')->andReturnUsing(function ($phone, $text) use (&$sentMessages) {
+            $sentMessages[] = $text;
+            return true;
+        });
+
+        // AI is called ONLY ONCE (for the initial attachment), NOT for the follow-up customer name or confirm!
+        $mockParser = $this->mock(IntentParsingService::class);
+        $mockParser->shouldReceive('parseIntent')->once()->andReturn([
+            'intent'                 => 'create_sale_draft',
+            'customer_name'          => null,
+            'payment_type'           => null,
+            'items'                  => [['name' => 'أوجمنتين 1000', 'qty' => 3, 'unit' => 'علبة']],
+            '_input_source'          => 'image',
+            '_requires_confirmation' => true,
+        ]);
+
+        // Step 1: Attachment with items only -> bot asks for customer
+        $job1 = new ProcessWhatsAppMessageJob('249912345678', '', 'm_img_1', '249912345678');
+        app()->call([$job1, 'handle']);
+
+        $this->assertStringContainsString('لمن هذه الفاتورة', $sentMessages[0]);
+        $this->assertSame(0, Sale::where('customer_id', $this->customer->id)->count());
+
+        // Step 2: User sends customer name + payment type in a separate message (0 AI tokens)
+        $job2 = new ProcessWhatsAppMessageJob('249912345678', 'دي لصيدلية الأمل الكبرى كاش', 'm_img_2', '249912345678');
+        app()->call([$job2, 'handle']);
+
+        $this->assertStringContainsString('معاينة مسودة فاتورة', $sentMessages[1]);
+        $this->assertStringContainsString('نقدي', $sentMessages[1]);
+        $this->assertStringContainsString('يمكن للمحاسب تعديل', $sentMessages[1]);
+        $this->assertSame(0, Sale::where('customer_id', $this->customer->id)->count());
+
+        // Step 3: User confirms -> draft saved as cash
+        $job3 = new ProcessWhatsAppMessageJob('249912345678', 'تأكيد', 'm_img_3', '249912345678');
+        app()->call([$job3, 'handle']);
+
+        $sale = Sale::where('customer_id', $this->customer->id)->first();
+        $this->assertNotNull($sale);
+        $this->assertSame(Sale::STATUS_DRAFT, $sale->status);
+        $this->assertSame('cash', $sale->payment_type);
+    }
+
+    public function test_help_menu_announces_multimodal_capability_when_gemini_enabled(): void
+    {
+        config()->set('services.whatsapp_ai.mode', 'gemini');
+        config()->set('services.gemini.key', 'gm-test-key');
+
+        $handler = app(\App\Services\WhatsApp\Handlers\HelpQueryHandler::class);
+        $reply   = $handler->handle(['intent' => 'help_menu', 'user' => $this->user]);
+
+        $this->assertStringContainsString('رسالة صوتية', $reply);
+        $this->assertStringContainsString('PDF', $reply);
+    }
 }

@@ -38,9 +38,17 @@ class HelpQueryHandler implements QueryHandlerInterface
         $sectionNumber = 1;
 
         if ($this->userResolver->canHandleIntent($user, 'create_sale_draft')) {
+            $aiMode        = strtolower(trim((string) config('services.whatsapp_ai.mode', 'deepseek')));
+            $geminiEnabled = in_array($aiMode, ['hybrid', 'gemini'], true) && trim((string) config('services.gemini.key', '')) !== '';
+
             $output .= "🧾 *{$sectionNumber}. إنشاء مسودة فاتورة مبيعات:*\n";
             $output .= "• `فاتورة مبدئية [اسم العميل] آجل: 10 بنادول، 5 أوجمنتين`\n";
-            $output .= "• `طلبية صيدلية الشفاء كاش: 3 شريط أموكسيل`\n\n";
+            $output .= "• `طلبية صيدلية الشفاء كاش: 3 شريط أموكسيل`\n";
+            if ($geminiEnabled) {
+                $output .= "• 🎙️ كما يمكنك إرسال *رسالة صوتية* أو *صورة طلبية* أو ملف *PDF / Word / Excel* لإنشاء المسودة تلقائياً.\n\n";
+            } else {
+                $output .= "• 📑 كما يمكنك إرسال ملف *Word (.docx)* أو *Excel (.xlsx)* لإنشاء المسودة تلقائياً.\n\n";
+            }
             $sectionNumber++;
         }
 

@@ -61,26 +61,49 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
         $tempFilePath     = null;
 
         try {
-            // 0. التحقق المبكر من ردود التأكيد أو الإلغاء للعمليات المعلقة (0 توكن)
-            if ($this->media === null && $pendingActions->has($this->senderPhone)) {
-                if ($pendingActions->isConfirmCommand($this->messageText)) {
-                    $pending = $pendingActions->pull($this->senderPhone);
-                    if ($pending !== null) {
-                        $this->executePendingAction($pending, $reportManager, $whatsappResponse, $userResolver);
+            // 0. التحقق المبكر من ردود التأكيد أو الإلغاء أو استكمال اسم العميل للعمليات المعلقة (0 توكن)
+            if ($this->media === null) {
+                $peekedPending = $pendingActions->get($this->senderPhone);
+                if ($peekedPending !== null) {
+                    if ($pendingActions->isCancelCommand($this->messageText)) {
+                        $pendingActions->pull($this->senderPhone);
+                        $whatsappResponse->sendTextMessage(
+                            $this->senderPhone,
+                            '❎ تم إلغاء المسودة المعلقة بنجاح. يمكنك إرسال طلب جديد في أي وقت.',
+                            $this->replyTo,
+                            $this->messageId
+                        );
                         return;
                     }
-                } elseif ($pendingActions->isCancelCommand($this->messageText)) {
-                    $pendingActions->pull($this->senderPhone);
-                    $whatsappResponse->sendTextMessage(
-                        $this->senderPhone,
-                        '❎ تم إلغاء المسودة المعلقة بنجاح. يمكنك إرسال طلب جديد في أي وقت.',
-                        $this->replyTo,
-                        $this->messageId
-                    );
-                    return;
-                } else {
-                    // أي طلب جديد يلغي الحالة المعلقة تلقائياً حتى لا يعلق المستخدم
-                    $pendingActions->forget($this->senderPhone);
+
+                    $stage = (string) ($peekedPending['stage'] ?? 'confirm_draft');
+
+                    if ($stage === 'awaiting_customer') {
+                        if ($this->isStandardQueryOrHelp($this->messageText)) {
+                            $pendingActions->forget($this->senderPhone);
+                        } else {
+                            $pending = $pendingActions->pull($this->senderPhone);
+                            if ($pending !== null) {
+                                $this->completeAwaitingCustomerDraft(
+                                    $pending,
+                                    $this->messageText,
+                                    $reportManager,
+                                    $whatsappResponse,
+                                    $userResolver
+                                );
+                                return;
+                            }
+                        }
+                    } elseif ($pendingActions->isConfirmCommand($this->messageText)) {
+                        $pending = $pendingActions->pull($this->senderPhone);
+                        if ($pending !== null) {
+                            $this->executePendingAction($pending, $reportManager, $whatsappResponse, $userResolver);
+                            return;
+                        }
+                    } else {
+                        // أي طلب جديد يلغي الحالة المعلقة تلقائياً حتى لا يعلق المستخدم
+                        $pendingActions->forget($this->senderPhone);
+                    }
                 }
             }
 
@@ -126,6 +149,17 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                 $whatsappResponse->sendTextMessage(
                     $this->senderPhone,
                     (string) $parsedIntent['_message'],
+                    $this->replyTo,
+                    $this->messageId
+                );
+                return;
+            }
+
+            // رسالة مختصرة وواضحة عند تعذر قراءة صورة مشوشة أو صوت غير واضح بدلاً من قائمة التعليمات الطويلة
+            if ($this->media !== null && ($parsedIntent['intent'] ?? 'unknown') === 'unknown') {
+                $whatsappResponse->sendTextMessage(
+                    $this->senderPhone,
+                    "⚠️ لم أتمكن من قراءة محتوى المرفق بوضوح.\nيرجى إرسال صورة أوضح أو تسجيل صوتي أوضح، أو كتابة الطلب نصياً.",
                     $this->replyTo,
                     $this->messageId
                 );
@@ -214,6 +248,94 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
 
         $result = $reportManager->generateReport($payload);
         $whatsappResponse->sendTextMessage($this->senderPhone, $result, $this->replyTo, $this->messageId);
+    }
+
+    /**
+     * استكمال مسودة مستخرجة من مرفق بعد إرسال المستخدم لاسم العميل في رسالة منفصلة (0 توكن).
+     *
+     * @param  array<string, mixed>  $pending
+     */
+    protected function completeAwaitingCustomerDraft(
+        array $pending,
+        string $replyText,
+        ReportManagerService $reportManager,
+        WhatsAppResponseService $whatsappResponse,
+        WhatsAppUserResolverService $userResolver
+    ): void {
+        $auth = $userResolver->authorizeIntent($this->senderPhone, 'create_sale_draft');
+        if (!$auth['allowed']) {
+            $whatsappResponse->sendTextMessage(
+                $this->senderPhone,
+                (string) $auth['reason'],
+                $this->replyTo,
+                $this->messageId
+            );
+            return;
+        }
+
+        $data         = is_array($pending['data'] ?? null) ? $pending['data'] : [];
+        $parsedFollow = $this->extractCustomerAndPaymentFromReply($replyText, $data['payment_type'] ?? null);
+
+        $payload = [
+            'intent'                 => 'create_sale_draft',
+            'sender_phone'           => $this->senderPhone,
+            'raw_message'            => $replyText,
+            'user'                   => $auth['user'],
+            'customer_name'          => $parsedFollow['customer_name'],
+            'payment_type'           => $parsedFollow['payment_type'],
+            'items'                  => $data['items'] ?? [],
+            'transcript'             => $data['transcript'] ?? null,
+            '_input_source'          => $data['input_source'] ?? 'document',
+            '_requires_confirmation' => true,
+        ];
+
+        $result = $reportManager->generateReport($payload);
+        $whatsappResponse->sendTextMessage($this->senderPhone, $result, $this->replyTo, $this->messageId);
+    }
+
+    /**
+     * استخلاص اسم العميل وطريقة الدفع الاختيارية من رد نصي قصير (مثل: "دي لصيدلية الشفاء آجل").
+     *
+     * @return array{customer_name: string, payment_type: ?string}
+     */
+    protected function extractCustomerAndPaymentFromReply(string $text, ?string $defaultPayment): array
+    {
+        $clean   = trim((string) preg_replace('/\s+/u', ' ', $text));
+        $payment = $defaultPayment;
+
+        if (preg_match('/\b(كاش|نقدي|نقدا|نقداً|cash)\b/iu', $clean)) {
+            $payment = 'cash';
+            $clean   = trim((string) preg_replace('/\b(كاش|نقدي|نقدا|نقداً|cash)\b/iu', '', $clean));
+        } elseif (preg_match('/\b(آجل|اجل|أجل|ذمم|credit)\b/iu', $clean)) {
+            $payment = 'credit';
+            $clean   = trim((string) preg_replace('/\b(آجل|اجل|أجل|ذمم|credit)\b/iu', '', $clean));
+        } elseif (preg_match('/\b(بنك|بنكك|شبكة|تحويل|بطاقة|card)\b/iu', $clean)) {
+            $payment = 'card';
+            $clean   = trim((string) preg_replace('/\b(بنك|بنكك|شبكة|تحويل|بطاقة|card)\b/iu', '', $clean));
+        }
+
+        // إزالة العبارات التمهيدية الشائعة أمام اسم العميل دون المساس بالأسماء التي تبدأ بحرف اللام (مثل لؤي)
+        $clean = (string) preg_replace(
+            '/^(?:(?:دي|هذه|هذي|هاي|الفاتورة|الطلبية|فاتورة|طلبية)\s+)*(?:(?:للعميل|لعميل|العميل|عميل|لـ)\s+|ل(?=(?:صيدلية|شركة|متجر|مركز|مستشفى|مكتبة|سوبرماركت|مؤسسة|محل)))/u',
+            '',
+            $clean
+        );
+        $clean = trim((string) preg_replace('/[:\-،,]+$/u', '', trim($clean)));
+
+        return [
+            'customer_name' => $clean,
+            'payment_type'  => $payment,
+        ];
+    }
+
+    protected function isStandardQueryOrHelp(string $text): bool
+    {
+        $trimmed = trim((string) preg_replace('/\s+/u', ' ', $text));
+
+        return (bool) preg_match(
+            '/^(التعليمات|تعليمات|مساعدة|الأوامر|الاوامر|القائمة|help|menu|\?|؟|مبيعات\s+.+|مصروفات\s+.+|السيولة|الكاش|النواقص|ديون العملاء|مستحقات الموردين)$/iu',
+            $trimmed
+        );
     }
 
     /**

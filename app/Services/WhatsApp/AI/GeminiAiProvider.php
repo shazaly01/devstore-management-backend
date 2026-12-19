@@ -169,7 +169,7 @@ class GeminiAiProvider implements WhatsAppAiProviderInterface
     }
 
     /**
-     * استخراج النص من استجابة Interactions API (مع قراءة مصفوفة outputs بأمان).
+     * استخراج النص من استجابة Interactions API (يدعم steps/model_output وoutput_text وoutputs).
      *
      * @param  mixed  $responseJson
      */
@@ -181,6 +181,29 @@ class GeminiAiProvider implements WhatsAppAiProviderInterface
 
         if (isset($responseJson['output_text']) && is_string($responseJson['output_text'])) {
             return $responseJson['output_text'];
+        }
+
+        // صيغة Api-Revision: 2026-05-20 الفعلية: steps[].type === "model_output" -> content[].text
+        $steps = $responseJson['steps'] ?? [];
+        if (is_array($steps)) {
+            $stepTexts = [];
+            foreach ($steps as $step) {
+                if (!is_array($step) || ($step['type'] ?? '') !== 'model_output') {
+                    continue;
+                }
+                $contents = $step['content'] ?? [];
+                if (!is_array($contents)) {
+                    continue;
+                }
+                foreach ($contents as $part) {
+                    if (is_array($part) && ($part['type'] ?? '') === 'text' && isset($part['text']) && is_string($part['text'])) {
+                        $stepTexts[] = $part['text'];
+                    }
+                }
+            }
+            if (!empty($stepTexts)) {
+                return implode("\n", $stepTexts);
+            }
         }
 
         $outputs = $responseJson['outputs'] ?? [];
