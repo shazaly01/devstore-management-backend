@@ -15,6 +15,7 @@ use App\Models\User;
 use App\Services\SaleService;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\PendingActionStoreService;
+use App\Services\WhatsApp\WhatsAppUserResolverService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -22,12 +23,15 @@ use Throwable;
 class SaleDraftWhatsAppHandler implements QueryHandlerInterface
 {
     protected PendingActionStoreService $pendingActions;
+    protected WhatsAppUserResolverService $userResolver;
 
     public function __construct(
         protected SaleService $saleService,
-        ?PendingActionStoreService $pendingActions = null
+        ?PendingActionStoreService $pendingActions = null,
+        ?WhatsAppUserResolverService $userResolver = null
     ) {
         $this->pendingActions = $pendingActions ?? app(PendingActionStoreService::class);
+        $this->userResolver   = $userResolver ?? app(WhatsAppUserResolverService::class);
     }
 
     public function getIntentName(): string
@@ -64,13 +68,15 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         if ($customerSearch === '' && !empty($rawItems) && $senderPhone !== '') {
             $itemCount = count($rawItems);
             $this->pendingActions->put($senderPhone, [
-                'stage'  => 'awaiting_customer',
+                'stage'  => 'awaiting_party',
                 'intent' => 'create_sale_draft',
                 'data'   => [
-                    'items'        => $rawItems,
-                    'payment_type' => $parsedIntent['payment_type'] ?? null,
-                    'input_source' => $inputSource,
-                    'transcript'   => $transcript !== '' ? $transcript : null,
+                    'invoice_type'  => 'sale',
+                    'items'         => $rawItems,
+                    'payment_type'  => $parsedIntent['payment_type'] ?? null,
+                    'currency_code' => $parsedIntent['currency_code'] ?? null,
+                    'input_source'  => $inputSource,
+                    'transcript'    => $transcript !== '' ? $transcript : null,
                 ],
             ]);
 
@@ -94,6 +100,24 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         $customerMatch = $this->findCustomerWithAlternatives($customerSearch);
         $customer      = $customerMatch['match'];
         if (!$customer) {
+            if ($senderPhone !== '') {
+                $this->pendingActions->put($senderPhone, [
+                    'stage'  => 'awaiting_party',
+                    'intent' => 'create_sale_draft',
+                    'data'   => [
+                        'invoice_type'  => 'sale',
+                        'items'         => $rawItems,
+                        'payment_type'  => $parsedIntent['payment_type'] ?? null,
+                        'currency_code' => $parsedIntent['currency_code'] ?? null,
+                        'input_source'  => $inputSource,
+                        'transcript'    => $transcript !== '' ? $transcript : null,
+                    ],
+                ]);
+
+                return "❌ لم أجد عميلاً مسجلاً بالاسم: \"{$customerSearch}\".\n"
+                    . "ℹ️ ما زلت أحتفظ بالأصناف المستخرجة — أرسل *اسم عميل آخر* (أو *إلغاء* للتراجع).";
+            }
+
             return "❌ لم نجد عميلاً مسجلاً بالاسم: \"{$customerSearch}\".\n"
                 . 'يرجى التأكد من اسم العميل المسجل في النظام والمحاولة مجدداً.';
         }
@@ -279,6 +303,8 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
             || $creditWarning !== null
         );
 
+        $canSwitchToPurchase = $this->userResolver->canHandleIntent($user, 'create_purchase_draft');
+
         if ($requiresConfirmation) {
             $this->pendingActions->put($senderPhone, [
                 'stage'  => 'confirm_draft',
@@ -291,6 +317,10 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                     'unmatched_items' => $unmatchedItems,
                     'credit_warning'  => $creditWarning,
                     'currency'        => $currency,
+                    'raw_items'       => $rawItems,
+                    'input_source'    => $inputSource,
+                    'transcript'      => $transcript !== '' ? $transcript : null,
+                    'currency_code'   => $parsedIntent['currency_code'] ?? null,
                 ],
             ]);
 
@@ -304,7 +334,8 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                 $currency,
                 $inputSource,
                 $transcript,
-                $customerAlternatives
+                $customerAlternatives,
+                $canSwitchToPurchase
             );
         }
 
@@ -381,7 +412,8 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         string $currency,
         string $inputSource,
         string $transcript,
-        array $customerAlternatives
+        array $customerAlternatives,
+        bool $canSwitchToPurchase = false
     ): string {
         $paymentLabels = [
             'cash'   => 'نقدي',
@@ -441,7 +473,11 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         }
 
         $out .= "\nℹ️ _يمكن للمحاسب تعديل أو إضافة أي صنف على المسودة لاحقاً قبل الاعتماد._";
-        $out .= "\n✅ لحفظ المسودة أرسل: *تأكيد*\n❎ للتراجع أرسل: *إلغاء*\n_(تنتهي صلاحية المعاينة خلال 5 دقائق)_";
+        $out .= "\n✅ لحفظ المسودة أرسل: *تأكيد*";
+        if ($canSwitchToPurchase) {
+            $out .= "\n🔄 لتحويلها لمشتريات أرسل: *مشتريات* (أو `مشتريات اسم المورد`)";
+        }
+        $out .= "\n❎ للتراجع أرسل: *إلغاء*\n_(تنتهي صلاحية المعاينة خلال 5 دقائق)_";
 
         return trim($out);
     }

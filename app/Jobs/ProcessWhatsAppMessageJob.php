@@ -78,19 +78,55 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
 
                     $stage = (string) ($peekedPending['stage'] ?? 'confirm_draft');
 
-                    if ($stage === 'awaiting_customer') {
+                    if ($stage === 'awaiting_invoice_type') {
+                        if ($this->isStandardQueryOrHelp($this->messageText)) {
+                            $pendingActions->forget($this->senderPhone);
+                        } else {
+                            $switch = $this->parseDraftTypeSwitchCommand($this->messageText);
+                            if ($switch !== null) {
+                                $pending = $pendingActions->pull($this->senderPhone);
+                                if ($pending !== null) {
+                                    $this->routeDraftWithSelectedType(
+                                        $pending,
+                                        $switch['type'],
+                                        $switch['party'],
+                                        $switch['payment_type'],
+                                        $reportManager,
+                                        $whatsappResponse,
+                                        $userResolver
+                                    );
+                                    return;
+                                }
+                            } else {
+                                $pendingActions->forget($this->senderPhone);
+                            }
+                        }
+                    } elseif ($stage === 'awaiting_party' || $stage === 'awaiting_customer') {
                         if ($this->isStandardQueryOrHelp($this->messageText)) {
                             $pendingActions->forget($this->senderPhone);
                         } else {
                             $pending = $pendingActions->pull($this->senderPhone);
                             if ($pending !== null) {
-                                $this->completeAwaitingCustomerDraft(
-                                    $pending,
-                                    $this->messageText,
-                                    $reportManager,
-                                    $whatsappResponse,
-                                    $userResolver
-                                );
+                                $switch = $this->parseDraftTypeSwitchCommand($this->messageText);
+                                if ($switch !== null) {
+                                    $this->routeDraftWithSelectedType(
+                                        $pending,
+                                        $switch['type'],
+                                        $switch['party'],
+                                        $switch['payment_type'],
+                                        $reportManager,
+                                        $whatsappResponse,
+                                        $userResolver
+                                    );
+                                } else {
+                                    $this->completeAwaitingPartyDraft(
+                                        $pending,
+                                        $this->messageText,
+                                        $reportManager,
+                                        $whatsappResponse,
+                                        $userResolver
+                                    );
+                                }
                                 return;
                             }
                         }
@@ -101,6 +137,23 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                             return;
                         }
                     } else {
+                        $switch = $this->parseDraftTypeSwitchCommand($this->messageText);
+                        if ($switch !== null && !empty($peekedPending['data']['raw_items'])) {
+                            $pending = $pendingActions->pull($this->senderPhone);
+                            if ($pending !== null) {
+                                $this->routeDraftWithSelectedType(
+                                    $pending,
+                                    $switch['type'],
+                                    $switch['party'],
+                                    $switch['payment_type'],
+                                    $reportManager,
+                                    $whatsappResponse,
+                                    $userResolver
+                                );
+                                return;
+                            }
+                        }
+
                         // أي طلب جديد يلغي الحالة المعلقة تلقائياً حتى لا يعلق المستخدم
                         $pendingActions->forget($this->senderPhone);
                     }
@@ -251,18 +304,22 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
     }
 
     /**
-     * استكمال مسودة مستخرجة من مرفق بعد إرسال المستخدم لاسم العميل في رسالة منفصلة (0 توكن).
+     * استكمال مسودة مستخرجة بعد اختيار المستخدم النوع (مبيعات/مشتريات) أو التحويل من داخل المعاينة (0 توكن).
      *
      * @param  array<string, mixed>  $pending
      */
-    protected function completeAwaitingCustomerDraft(
+    protected function routeDraftWithSelectedType(
         array $pending,
-        string $replyText,
+        string $selectedType,
+        ?string $overrideParty,
+        ?string $overridePayment,
         ReportManagerService $reportManager,
         WhatsAppResponseService $whatsappResponse,
         WhatsAppUserResolverService $userResolver
     ): void {
-        $auth = $userResolver->authorizeIntent($this->senderPhone, 'create_sale_draft');
+        $intentName = $selectedType === 'purchase' ? 'create_purchase_draft' : 'create_sale_draft';
+        $auth       = $userResolver->authorizeIntent($this->senderPhone, $intentName);
+
         if (!$auth['allowed']) {
             $whatsappResponse->sendTextMessage(
                 $this->senderPhone,
@@ -273,16 +330,70 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
             return;
         }
 
-        $data         = is_array($pending['data'] ?? null) ? $pending['data'] : [];
+        $data  = is_array($pending['data'] ?? null) ? $pending['data'] : [];
+        $items = $data['raw_items'] ?? $data['items'] ?? [];
+        $party = ($overrideParty !== null && $overrideParty !== '')
+            ? $overrideParty
+            : ($data['party_name'] ?? null);
+
+        $payload = [
+            'intent'                 => $intentName,
+            'sender_phone'           => $this->senderPhone,
+            'raw_message'            => $this->messageText,
+            'user'                   => $auth['user'],
+            'customer_name'          => $selectedType === 'sale' ? $party : null,
+            'supplier_name'          => $selectedType === 'purchase' ? $party : null,
+            'payment_type'           => $overridePayment ?? ($data['payment_type'] ?? null),
+            'currency_code'          => $data['currency_code'] ?? null,
+            'items'                  => $items,
+            'transcript'             => $data['transcript'] ?? null,
+            '_input_source'          => $data['input_source'] ?? 'document',
+            '_requires_confirmation' => true,
+        ];
+
+        $result = $reportManager->generateReport($payload);
+        $whatsappResponse->sendTextMessage($this->senderPhone, $result, $this->replyTo, $this->messageId);
+    }
+
+    /**
+     * استكمال مسودة مستخرجة بعد إرسال المستخدم لاسم العميل أو المورد في رسالة منفصلة (0 توكن).
+     *
+     * @param  array<string, mixed>  $pending
+     */
+    protected function completeAwaitingPartyDraft(
+        array $pending,
+        string $replyText,
+        ReportManagerService $reportManager,
+        WhatsAppResponseService $whatsappResponse,
+        WhatsAppUserResolverService $userResolver
+    ): void {
+        $data       = is_array($pending['data'] ?? null) ? $pending['data'] : [];
+        $isPurchase = (($pending['intent'] ?? '') === 'create_purchase_draft')
+            || (($data['invoice_type'] ?? '') === 'purchase');
+        $intentName = $isPurchase ? 'create_purchase_draft' : 'create_sale_draft';
+
+        $auth = $userResolver->authorizeIntent($this->senderPhone, $intentName);
+        if (!$auth['allowed']) {
+            $whatsappResponse->sendTextMessage(
+                $this->senderPhone,
+                (string) $auth['reason'],
+                $this->replyTo,
+                $this->messageId
+            );
+            return;
+        }
+
         $parsedFollow = $this->extractCustomerAndPaymentFromReply($replyText, $data['payment_type'] ?? null);
 
         $payload = [
-            'intent'                 => 'create_sale_draft',
+            'intent'                 => $intentName,
             'sender_phone'           => $this->senderPhone,
             'raw_message'            => $replyText,
             'user'                   => $auth['user'],
-            'customer_name'          => $parsedFollow['customer_name'],
+            'customer_name'          => $isPurchase ? null : $parsedFollow['customer_name'],
+            'supplier_name'          => $isPurchase ? $parsedFollow['customer_name'] : null,
             'payment_type'           => $parsedFollow['payment_type'],
+            'currency_code'          => $data['currency_code'] ?? null,
             'items'                  => $data['items'] ?? [],
             'transcript'             => $data['transcript'] ?? null,
             '_input_source'          => $data['input_source'] ?? 'document',
@@ -294,7 +405,48 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
     }
 
     /**
-     * استخلاص اسم العميل وطريقة الدفع الاختيارية من رد نصي قصير (مثل: "دي لصيدلية الشفاء آجل").
+     * تحليل أمر اختيار أو تحويل نوع المسودة (مثال: "1", "2", "مشتريات شركة النيل آجل", "مبيعات صيدلية الأمل").
+     *
+     * @return array{type: string, party: ?string, payment_type: ?string}|null
+     */
+    protected function parseDraftTypeSwitchCommand(string $text): ?array
+    {
+        $clean = trim((string) preg_replace('/\s+/u', ' ', $text));
+        if ($clean === '') {
+            return null;
+        }
+
+        $type = null;
+        $rest = '';
+
+        if (preg_match('/^(?:1|مبيعات|بيع)(?:\s+(?!اليوم|أمس|امس|هذا|الاسبوع|الأسبوع|الشهر|الماضي|فرع)(.+))?$/iu', $clean, $m)) {
+            $type = 'sale';
+            $rest = trim((string) ($m[1] ?? ''));
+        } elseif (preg_match('/^(?:2|مشتريات|شراء|فاتورة\s+مشتريات)(?:\s+(.+))?$/iu', $clean, $m)) {
+            $type = 'purchase';
+            $rest = trim((string) ($m[1] ?? ''));
+        }
+
+        if ($type === null) {
+            return null;
+        }
+
+        if ($rest === '') {
+            return ['type' => $type, 'party' => null, 'payment_type' => null];
+        }
+
+        $parsed = $this->extractCustomerAndPaymentFromReply($rest, null);
+        $party  = trim((string) preg_replace('/^(?:من|لـ|ل)\s*/u', '', $parsed['customer_name']));
+
+        return [
+            'type'         => $type,
+            'party'        => $party !== '' ? $party : null,
+            'payment_type' => $parsed['payment_type'],
+        ];
+    }
+
+    /**
+     * استخلاص اسم العميل/المورد وطريقة الدفع الاختيارية من رد نصي قصير (مثل: "دي لصيدلية الشفاء آجل").
      *
      * @return array{customer_name: string, payment_type: ?string}
      */
@@ -314,9 +466,9 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
             $clean   = trim((string) preg_replace('/\b(بنك|بنكك|شبكة|تحويل|بطاقة|card)\b/iu', '', $clean));
         }
 
-        // إزالة العبارات التمهيدية الشائعة أمام اسم العميل دون المساس بالأسماء التي تبدأ بحرف اللام (مثل لؤي)
+        // إزالة العبارات التمهيدية الشائعة أمام اسم العميل/المورد دون المساس بالأسماء التي تبدأ بحرف اللام (مثل لؤي)
         $clean = (string) preg_replace(
-            '/^(?:(?:دي|هذه|هذي|هاي|الفاتورة|الطلبية|فاتورة|طلبية)\s+)*(?:(?:للعميل|لعميل|العميل|عميل|لـ)\s+|ل(?=(?:صيدلية|شركة|متجر|مركز|مستشفى|مكتبة|سوبرماركت|مؤسسة|محل)))/u',
+            '/^(?:(?:دي|هذه|هذي|هاي|الفاتورة|الطلبية|فاتورة|طلبية)\s+)*(?:(?:للعميل|لعميل|العميل|عميل|للمورد|لمورد|المورد|مورد|من|لـ)\s+|ل(?=(?:صيدلية|شركة|متجر|مركز|مستشفى|مكتبة|سوبرماركت|مؤسسة|محل)))/u',
             '',
             $clean
         );

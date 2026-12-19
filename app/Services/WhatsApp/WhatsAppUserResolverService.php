@@ -13,19 +13,21 @@ class WhatsAppUserResolverService
      * @var array<string, array<int, string>>
      */
     public const INTENT_PERMISSIONS = [
-        'help_menu'         => [],
-        'unknown'           => [],
-        'sales_report'      => ['report.financial', 'dashboard.manager'],
-        'liquidity_summary' => ['report.financial', 'dashboard.manager'],
-        'expenses_summary'  => ['report.financial', 'dashboard.manager'],
-        'top_debtors'       => ['report.financial', 'dashboard.manager'],
-        'top_creditors'     => ['report.financial', 'dashboard.manager'],
-        'item_stock'        => ['item.view', 'report.inventory'],
-        'low_stock'         => ['item.view', 'report.inventory'],
-        'rep_item_inquiry'  => ['item.view', 'sale.draft', 'sale.create'],
-        'party_balance'     => ['customer.view', 'supplier.view', 'report.sub_ledger'],
-        'latest_invoice'    => ['sale.view', 'customer.view', 'report.financial'],
-        'create_sale_draft' => ['sale.draft', 'sale.create'],
+        'help_menu'              => [],
+        'unknown'                => [],
+        'sales_report'           => ['report.financial', 'dashboard.manager'],
+        'liquidity_summary'      => ['report.financial', 'dashboard.manager'],
+        'expenses_summary'       => ['report.financial', 'dashboard.manager'],
+        'top_debtors'            => ['report.financial', 'dashboard.manager'],
+        'top_creditors'          => ['report.financial', 'dashboard.manager'],
+        'item_stock'             => ['item.view', 'report.inventory'],
+        'low_stock'              => ['item.view', 'report.inventory'],
+        'rep_item_inquiry'       => ['item.view', 'sale.draft', 'sale.create'],
+        'party_balance'          => ['customer.view', 'supplier.view', 'report.sub_ledger'],
+        'latest_invoice'         => ['sale.view', 'customer.view', 'report.financial'],
+        'create_sale_draft'      => ['sale.draft', 'sale.create'],
+        'create_purchase_draft'  => ['purchase.draft', 'purchase.confirm'],
+        'create_draft_ambiguous' => ['sale.draft', 'sale.create', 'purchase.draft', 'purchase.confirm'],
     ];
 
     /**
@@ -35,6 +37,8 @@ class WhatsAppUserResolverService
      */
     public const WRITE_INTENTS = [
         'create_sale_draft',
+        'create_purchase_draft',
+        'create_draft_ambiguous',
     ];
 
     public function resolveByPhone(string $senderPhone): ?User

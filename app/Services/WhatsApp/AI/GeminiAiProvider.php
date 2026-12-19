@@ -246,6 +246,8 @@ class GeminiAiProvider implements WhatsAppAiProviderInterface
                         'low_stock',
                         'latest_invoice',
                         'create_sale_draft',
+                        'create_purchase_draft',
+                        'create_draft_ambiguous',
                         'help_menu',
                         'unknown',
                     ],
@@ -273,6 +275,12 @@ class GeminiAiProvider implements WhatsAppAiProviderInterface
                 'customer_name' => [
                     'type' => ['string', 'null'],
                 ],
+                'supplier_name' => [
+                    'type' => ['string', 'null'],
+                ],
+                'currency_code' => [
+                    'type' => ['string', 'null'],
+                ],
                 'payment_type' => [
                     'type' => ['string', 'null'],
                 ],
@@ -284,9 +292,12 @@ class GeminiAiProvider implements WhatsAppAiProviderInterface
                     'items' => [
                         'type'       => 'object',
                         'properties' => [
-                            'name' => ['type' => 'string'],
-                            'qty'  => ['type' => 'number'],
-                            'unit' => ['type' => ['string', 'null']],
+                            'name'         => ['type' => 'string'],
+                            'qty'          => ['type' => 'number'],
+                            'unit'         => ['type' => ['string', 'null']],
+                            'unit_cost'    => ['type' => ['number', 'null']],
+                            'batch_number' => ['type' => ['string', 'null']],
+                            'expiry_date'  => ['type' => ['string', 'null']],
                         ],
                         'required' => ['name', 'qty'],
                     ],

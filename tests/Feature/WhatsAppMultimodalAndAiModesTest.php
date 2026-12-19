@@ -10,8 +10,10 @@ use App\Models\Customer;
 use App\Models\Item;
 use App\Models\ItemStock;
 use App\Models\ItemUnit;
+use App\Models\Purchase;
 use App\Models\Sale;
 use App\Models\Store;
+use App\Models\Supplier;
 use App\Models\Unit;
 use App\Models\User;
 use App\Models\WhatsAppGatewaySession;
@@ -70,7 +72,7 @@ class WhatsAppMultimodalAndAiModesTest extends TestCase
         ]);
         $licenseMock->shouldReceive('ensureActiveLicense')->andReturnNull();
 
-        foreach (['sale.draft', 'sale.create', 'item.view', 'customer.view'] as $perm) {
+        foreach (['sale.draft', 'sale.create', 'purchase.draft', 'purchase.confirm', 'item.view', 'customer.view'] as $perm) {
             Permission::firstOrCreate(['name' => $perm, 'guard_name' => 'api']);
         }
 
@@ -598,5 +600,121 @@ XML;
 
         $this->assertStringContainsString('رسالة صوتية', $reply);
         $this->assertStringContainsString('PDF', $reply);
+    }
+
+    public function test_purchase_draft_preview_and_confirm_saves_draft_without_pricing_or_stock_effects(): void
+    {
+        $apAccount = Account::firstOrCreate(
+            ['code' => Account::CODE_SUPPLIERS],
+            ['name' => 'الموردون', 'type' => 'supplier', 'nature' => 'credit', 'opening_balance' => 0, 'current_balance' => 0]
+        );
+        $supplier = Supplier::create([
+            'name'            => 'شركة النيل للأدوية',
+            'phone'           => '249922000222',
+            'account_id'      => $apAccount->id,
+            'opening_balance' => 0,
+            'current_balance' => 0,
+        ]);
+
+        $this->user->givePermissionTo(['purchase.draft']);
+        $stockBefore = (float) ItemStock::where('item_id', $this->item->id)->where('store_id', $this->store->id)->value('current_quantity');
+
+        $sentMessages = [];
+        $mockWa = $this->mock(WhatsAppResponseService::class);
+        $mockWa->shouldReceive('sendTextMessage')->andReturnUsing(function ($phone, $text) use (&$sentMessages) {
+            $sentMessages[] = $text;
+            return true;
+        });
+
+        $mockParser = $this->mock(IntentParsingService::class);
+        $mockParser->shouldReceive('parseIntent')->once()->andReturn([
+            'intent'                 => 'create_purchase_draft',
+            'supplier_name'          => 'شركة النيل',
+            'payment_type'           => 'credit',
+            'currency_code'          => 'USD',
+            'items'                  => [
+                ['name' => 'أوجمنتين 1000', 'qty' => 10, 'unit' => 'علبة', 'unit_cost' => 12.5, 'batch_number' => 'B-2026', 'expiry_date' => '2028-05-01'],
+                ['name' => 'صنف جديد غير مسجل', 'qty' => 5, 'unit' => 'علبة', 'unit_cost' => 8],
+            ],
+            '_input_source'          => 'pdf',
+            '_requires_confirmation' => true,
+        ]);
+
+        $job1 = new ProcessWhatsAppMessageJob('249912345678', '', 'm_pur_1', '249912345678');
+        app()->call([$job1, 'handle']);
+
+        $this->assertSame(0, Purchase::where('supplier_id', $supplier->id)->count());
+        $this->assertStringContainsString('مسودة فاتورة مشتريات', $sentMessages[0]);
+        $this->assertStringContainsString('USD', $sentMessages[0]);
+        $this->assertStringContainsString('صنف جديد غير مسجل', $sentMessages[0]);
+
+        $job2 = new ProcessWhatsAppMessageJob('249912345678', 'تأكيد', 'm_pur_2', '249912345678');
+        app()->call([$job2, 'handle']);
+
+        $purchase = Purchase::where('supplier_id', $supplier->id)->first();
+        $this->assertNotNull($purchase);
+        $this->assertSame(Purchase::STATUS_DRAFT, $purchase->status);
+        $this->assertFalse((bool) $purchase->update_pricing);
+        $this->assertNull($purchase->journal_entry_id);
+        $this->assertStringContainsString('صنف جديد غير مسجل', (string) $purchase->notes);
+        $this->assertSame($stockBefore, (float) ItemStock::where('item_id', $this->item->id)->where('store_id', $this->store->id)->value('current_quantity'));
+    }
+
+    public function test_ambiguous_draft_skips_question_for_sales_rep_and_asks_dual_permission_manager(): void
+    {
+        $apAccount = Account::firstOrCreate(
+            ['code' => Account::CODE_SUPPLIERS],
+            ['name' => 'الموردون', 'type' => 'supplier', 'nature' => 'credit', 'opening_balance' => 0, 'current_balance' => 0]
+        );
+        Supplier::create([
+            'name'            => 'شركة النيل للأدوية',
+            'phone'           => '249922000333',
+            'account_id'      => $apAccount->id,
+            'opening_balance' => 0,
+            'current_balance' => 0,
+        ]);
+
+        $sentMessages = [];
+        $mockWa = $this->mock(WhatsAppResponseService::class);
+        $mockWa->shouldReceive('sendTextMessage')->andReturnUsing(function ($phone, $text) use (&$sentMessages) {
+            $sentMessages[] = $text;
+            return true;
+        });
+
+        // 1. Sales-only user: NOT asked sale vs purchase, routed directly to sale!
+        $mockParser = $this->mock(IntentParsingService::class);
+        $mockParser->shouldReceive('parseIntent')->twice()->andReturn([
+            'intent'                 => 'create_draft_ambiguous',
+            'party_name'             => null,
+            'items'                  => [['name' => 'أوجمنتين 1000', 'qty' => 2, 'unit' => 'علبة']],
+            '_input_source'          => 'image',
+            '_requires_confirmation' => true,
+        ]);
+
+        $repJob = new ProcessWhatsAppMessageJob('249912345678', '', 'm_amb_rep', '249912345678');
+        app()->call([$repJob, 'handle']);
+        $this->assertStringContainsString('لمن هذه الفاتورة', $sentMessages[0]);
+        $this->assertStringNotContainsString('مشتريات', $sentMessages[0]);
+
+        app(PendingActionStoreService::class)->forget('249912345678');
+
+        // 2. Dual-permission user: asked once, replies "مشتريات شركة النيل آجل" -> switches to purchase preview (0 AI tokens)!
+        $this->user->givePermissionTo(['purchase.draft']);
+        $mgrJob1 = new ProcessWhatsAppMessageJob('249912345678', '', 'm_amb_mgr_1', '249912345678');
+        app()->call([$mgrJob1, 'handle']);
+        $this->assertStringContainsString('مبيعات', $sentMessages[1]);
+        $this->assertStringContainsString('مشتريات', $sentMessages[1]);
+
+        $mgrJob2 = new ProcessWhatsAppMessageJob('249912345678', 'مشتريات شركة النيل آجل', 'm_amb_mgr_2', '249912345678');
+        app()->call([$mgrJob2, 'handle']);
+        $this->assertStringContainsString('معاينة مسودة فاتورة مشتريات', $sentMessages[2]);
+        $this->assertStringContainsString('شركة النيل للأدوية', $sentMessages[2]);
+
+        // 3. Instant switch from purchase preview to sale preview with 0 AI tokens!
+        $mgrJob3 = new ProcessWhatsAppMessageJob('249912345678', 'مبيعات صيدلية الأمل الكبرى كاش', 'm_amb_mgr_3', '249912345678');
+        app()->call([$mgrJob3, 'handle']);
+        $this->assertStringContainsString('معاينة مسودة فاتورة', $sentMessages[3]);
+        $this->assertStringContainsString('صيدلية الأمل الكبرى', $sentMessages[3]);
+        $this->assertStringContainsString('نقدي', $sentMessages[3]);
     }
 }

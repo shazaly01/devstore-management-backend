@@ -286,7 +286,7 @@ class IntentParsingService
         return <<<PROMPT
 Parse ERP queries (text, audio transcript, image, PDF, or document table) into JSON only:
 {
-  "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|rep_item_inquiry|low_stock|latest_invoice|create_sale_draft|help_menu|unknown",
+  "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|rep_item_inquiry|low_stock|latest_invoice|create_sale_draft|create_purchase_draft|create_draft_ambiguous|help_menu|unknown",
   "branch": "omd|madani|port1|port2|all",
   "period": "today|yesterday|this_week|last_week|this_month|last_month|null",
   "date": "YYYY-MM-DD|null",
@@ -294,9 +294,11 @@ Parse ERP queries (text, audio transcript, image, PDF, or document table) into J
   "party_name": "clean string|null",
   "party_type": "customer|supplier|all",
   "customer_name": "clean string|null",
+  "supplier_name": "clean string|null",
+  "currency_code": "USD|EUR|SAR|AED|EGP|SDG|null",
   "payment_type": "cash|card|credit|null",
   "transcript": "short Arabic summary of spoken audio or null",
-  "items": [{"name": "clean item name", "qty": 1, "unit": "unit name|null"}]
+  "items": [{"name": "clean item name", "qty": 1, "unit": "unit name|null", "unit_cost": null, "batch_number": null, "expiry_date": "YYYY-MM-DD|null"}]
 }
 
 Branch aliases:
@@ -312,11 +314,13 @@ Rules:
 3. If explicit date given, parse to YYYY-MM-DD.
 4. "ديون العملاء", "ارصدة العملاء", "كبار العملاء" -> intent: "top_debtors".
 5. "مستحقات الموردين", "ديون الموردين", "ارصدة الموردين" -> intent: "top_creditors".
-6. When user wants to create a draft sale/order/invoice (e.g. "فاتورة لـ...", "مسودة فاتورة...", "طلبية لـ..."), or sends a table/image/PDF/voice listing items to order, return intent="create_sale_draft", set customer_name, payment_type (cash/card/credit or null), and extract ALL rows into items [{name, qty, unit}] without omitting any item.
-7. When user asks for selling price, availability, or expiry of an item (e.g. "سعر وتوفر ...", "سعر ...", "صلاحية ..."), return intent="rep_item_inquiry" and set item_name.
-8. If input is audio, put a faithful Arabic transcript in "transcript".
-9. If user asks for instructions, commands or help, return intent=help_menu.
-10. Return JSON only. No explanations.
+6. Sales draft (e.g. "فاتورة مبيعات لـ...", "بيع لـ...", "طلبية عميل..."): return intent="create_sale_draft", set customer_name, payment_type, and ALL rows in items.
+7. Purchase draft (e.g. "فاتورة مشتريات من...", "شراء من...", "فاتورة مورد...", "توريد من..."): return intent="create_purchase_draft", set supplier_name, currency_code if foreign currency shown, payment_type, and ALL rows in items (include unit_cost, batch_number, expiry_date YYYY-MM-DD if shown).
+8. If user sends an invoice/order/table/image/PDF/voice with items where it is NOT clear whether it is a sale or a purchase (no explicit sale/purchase/customer/supplier wording), return intent="create_draft_ambiguous", set party_name if visible, and extract ALL rows into items.
+9. When user asks for selling price, availability, or expiry of an item (e.g. "سعر وتوفر ...", "سعر ...", "صلاحية ..."), return intent="rep_item_inquiry" and set item_name.
+10. If input is audio, put a faithful Arabic transcript in "transcript".
+11. If user asks for instructions, commands or help, return intent=help_menu.
+12. Return JSON only. No explanations.
 PROMPT;
     }
 
