@@ -21,7 +21,9 @@ use App\Services\WhatsApp\Handlers\AmbiguousDraftWhatsAppHandler;
 use App\Models\Sale;
 use App\Models\Purchase;
 use App\Models\Voucher;
+use App\Models\Item;
 use App\Jobs\ExportCriticalDataJob;
+use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -90,5 +92,12 @@ class AppServiceProvider extends ServiceProvider
         // تشغيل الزناد الذكي لتحديث إكسيل الطوارئ بعد حفظ أو إلغاء سندات القبض والصرف
         Voucher::saved($triggerEmergencyBackup);
         Voucher::deleted($triggerEmergencyBackup);
+
+        // مسح فهرس مطابقة أصناف الواتساب تلقائياً عند تعديل أو إضافة أو حذف أي صنف
+        $forgetItemMatcherCache = static function (): void {
+            WhatsAppCatalogMatcherService::forgetItemCache();
+        };
+        Item::saved($forgetItemMatcherCache);
+        Item::deleted($forgetItemMatcherCache);
     }
 }

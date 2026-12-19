@@ -15,6 +15,7 @@ use App\Models\User;
 use App\Services\SaleService;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\PendingActionStoreService;
+use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -24,14 +25,17 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
 {
     protected PendingActionStoreService $pendingActions;
     protected WhatsAppUserResolverService $userResolver;
+    protected WhatsAppCatalogMatcherService $matcher;
 
     public function __construct(
         protected SaleService $saleService,
         ?PendingActionStoreService $pendingActions = null,
-        ?WhatsAppUserResolverService $userResolver = null
+        ?WhatsAppUserResolverService $userResolver = null,
+        ?WhatsAppCatalogMatcherService $matcher = null
     ) {
         $this->pendingActions = $pendingActions ?? app(PendingActionStoreService::class);
         $this->userResolver   = $userResolver ?? app(WhatsAppUserResolverService::class);
+        $this->matcher        = $matcher ?? app(WhatsAppCatalogMatcherService::class);
     }
 
     public function getIntentName(): string
@@ -97,7 +101,7 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                 . "`فاتورة لصيدلية الأمل: 10 بنادول، 5 أوجمنتين آجل`";
         }
 
-        $customerMatch = $this->findCustomerWithAlternatives($customerSearch);
+        $customerMatch = $this->matcher->findCustomer($customerSearch);
         $customer      = $customerMatch['match'];
         if (!$customer) {
             if ($senderPhone !== '') {
@@ -147,8 +151,9 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                 continue;
             }
 
-            $itemName = trim((string) ($rawRow['name'] ?? ''));
-            $qty = (float) ($rawRow['qty'] ?? $rawRow['quantity'] ?? 0);
+            $itemName      = trim((string) ($rawRow['name'] ?? ''));
+            $altItemName   = isset($rawRow['alt_name']) ? trim((string) $rawRow['alt_name']) : null;
+            $qty           = (float) ($rawRow['qty'] ?? $rawRow['quantity'] ?? 0);
             $requestedUnit = isset($rawRow['unit']) ? trim((string) $rawRow['unit']) : null;
 
             if ($itemName === '' || $qty <= 0) {
@@ -158,7 +163,7 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                 continue;
             }
 
-            $itemMatch = $this->findItemWithAlternatives($itemName);
+            $itemMatch = $this->matcher->findItem($itemName, $altItemName, ['baseUnit', 'units.unit', 'units.prices', 'barcodes']);
             $item      = $itemMatch['match'];
             if (!$item) {
                 $unmatchedItems[] = $itemName;

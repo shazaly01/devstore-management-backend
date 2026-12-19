@@ -293,6 +293,7 @@ class GeminiAiProvider implements WhatsAppAiProviderInterface
                         'type'       => 'object',
                         'properties' => [
                             'name'         => ['type' => 'string'],
+                            'alt_name'     => ['type' => ['string', 'null']],
                             'qty'          => ['type' => 'number'],
                             'unit'         => ['type' => ['string', 'null']],
                             'unit_cost'    => ['type' => ['number', 'null']],

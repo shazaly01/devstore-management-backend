@@ -717,4 +717,70 @@ XML;
         $this->assertStringContainsString('صيدلية الأمل الكبرى', $sentMessages[3]);
         $this->assertStringContainsString('نقدي', $sentMessages[3]);
     }
+
+    public function test_catalog_matcher_handles_bilingual_reordered_units_numbers_and_cache_invalidation(): void
+    {
+        $unit = Unit::query()->create(['name' => 'زجاجة']);
+        $cat  = Category::query()->create(['name' => 'كوزماتيك اختبار']);
+
+        $engDrug = Item::create([
+            'name'         => 'Augmentin 1g Tab',
+            'item_type'    => 'product',
+            'category_id'  => $cat->id,
+            'base_unit_id' => $unit->id,
+            'is_active'    => true,
+        ]);
+
+        $panadol = Item::create([
+            'name'         => 'بنادول إكسترا 500 مجم',
+            'item_type'    => 'product',
+            'category_id'  => $cat->id,
+            'base_unit_id' => $unit->id,
+            'is_active'    => true,
+        ]);
+
+        $nivea200 = Item::create([
+            'name'         => 'Nivea Soft Cream 200ml',
+            'item_type'    => 'product',
+            'category_id'  => $cat->id,
+            'base_unit_id' => $unit->id,
+            'is_active'    => true,
+        ]);
+
+        $nivea400 = Item::create([
+            'name'         => 'Nivea Soft Cream 400ml',
+            'item_type'    => 'product',
+            'category_id'  => $cat->id,
+            'base_unit_id' => $unit->id,
+            'is_active'    => true,
+        ]);
+
+        $matcher = app(\App\Services\WhatsApp\WhatsAppCatalogMatcherService::class);
+
+        // 1. Arabic query matched to English catalog item via alt_name + unit normalization (1 جم -> 1 g)
+        $res1 = $matcher->findItem('أوجمنتين 1 جم', 'Augmentin 1g');
+        $this->assertSame($engDrug->id, $res1['match']?->id);
+
+        // 2. Reordered Arabic words + Indic digits
+        $res2 = $matcher->findItem('بنادول ٥٠٠ اكسترا');
+        $this->assertSame($panadol->id, $res2['match']?->id);
+
+        // 3. Size/concentration disambiguation (400ml must NOT pick 200ml!)
+        $res3 = $matcher->findItem('كريم نيفيا 400 مل', 'Nivea 400 ml');
+        $this->assertSame($nivea400->id, $res3['match']?->id);
+        $res4 = $matcher->findItem('كريم نيفيا 200 مل', 'Nivea 200 ml');
+        $this->assertSame($nivea200->id, $res4['match']?->id);
+
+        // 4. Adding a brand-new item invalidates cached index automatically via Item::saved event
+        $newItem = Item::create([
+            'name'         => 'CeraVe Hydrating Cleanser 236ml',
+            'item_type'    => 'product',
+            'category_id'  => $cat->id,
+            'base_unit_id' => $unit->id,
+            'is_active'    => true,
+        ]);
+
+        $res5 = $matcher->findItem('غسول سيرافي 236 مل', 'CeraVe Cleanser 236ml');
+        $this->assertSame($newItem->id, $res5['match']?->id);
+    }
 }

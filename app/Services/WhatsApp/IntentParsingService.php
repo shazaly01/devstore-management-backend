@@ -298,7 +298,7 @@ Parse ERP queries (text, audio transcript, image, PDF, or document table) into J
   "currency_code": "USD|EUR|SAR|AED|EGP|SDG|null",
   "payment_type": "cash|card|credit|null",
   "transcript": "short Arabic summary of spoken audio or null",
-  "items": [{"name": "clean item name", "qty": 1, "unit": "unit name|null", "unit_cost": null, "batch_number": null, "expiry_date": "YYYY-MM-DD|null"}]
+  "items": [{"name": "clean item name", "alt_name": "transliterated name in opposite script (Arabic<->English) or null", "qty": 1, "unit": "unit name|null", "unit_cost": null, "batch_number": null, "expiry_date": "YYYY-MM-DD|null"}]
 }
 
 Branch aliases:
@@ -319,8 +319,9 @@ Rules:
 8. If user sends an invoice/order/table/image/PDF/voice with items where it is NOT clear whether it is a sale or a purchase (no explicit sale/purchase/customer/supplier wording), return intent="create_draft_ambiguous", set party_name if visible, and extract ALL rows into items.
 9. When user asks for selling price, availability, or expiry of an item (e.g. "سعر وتوفر ...", "سعر ...", "صلاحية ..."), return intent="rep_item_inquiry" and set item_name.
 10. If input is audio, put a faithful Arabic transcript in "transcript".
-11. If user asks for instructions, commands or help, return intent=help_menu.
-12. Return JSON only. No explanations.
+11. For medicine, cosmetic, or electronics items, set "alt_name" to the common spelling in the opposite language (Arabic <-> English) when helpful (e.g. "أوجمنتين 1 جم" -> alt_name "Augmentin 1g", "Nivea 400ml" -> alt_name "نيفيا 400 مل").
+12. If user asks for instructions, commands or help, return intent=help_menu.
+13. Return JSON only. No explanations.
 PROMPT;
     }
 
