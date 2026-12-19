@@ -462,76 +462,80 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
     ): string {
         $paymentLabels = [
             'cash'   => 'نقدي',
-            'card'   => 'بنك / شبكة',
+            'card'   => 'بنك',
             'credit' => 'آجل',
         ];
+        $paymentLabel = $paymentLabels[$paymentType] ?? $paymentType;
 
-        $header = match ($inputSource) {
-            'audio'    => '🎙️ *معاينة مسودة فاتورة من الرسالة الصوتية*',
-            'image'    => '🖼️ *معاينة مسودة فاتورة من الصورة*',
-            'pdf'      => '📄 *معاينة مسودة فاتورة من ملف PDF*',
-            'document' => '📑 *معاينة مسودة فاتورة من المستند*',
-            default    => '📝 *معاينة مسودة فاتورة قبل الحفظ*',
-        };
-
-        $out = "{$header}\n";
-        $out .= "-----------------------------------\n";
-        if ($transcript !== '') {
-            $out .= "🗣️ *ما تم سماعه*: _{$transcript}_\n";
-        }
-        $out .= "👤 *العميل*: {$customer->name}\n";
-        if (!empty($customerAlternatives)) {
-            $out .= '   └ عملاء مشابهون: ' . implode('، ', $customerAlternatives) . "\n";
-        }
-        $out .= '💳 *طريقة الدفع*: ' . ($paymentLabels[$paymentType] ?? $paymentType) . "\n";
-        $out .= "-----------------------------------\n";
         $totalItemLines = count($itemSummaries);
         $isCompact      = !$forceFullSummary && $totalItemLines > 12;
         $displayLines   = $isCompact ? array_slice($itemSummaries, -5, 5, true) : $itemSummaries;
+        $itemGap        = count($displayLines) <= 6 ? "\n\n" : "\n";
 
-        $out .= "📦 *الأصناف المستخرجة ({$totalItemLines}):*\n";
+        $hasFuzzyOrAlt = false;
+        foreach ($itemSummaries as $checkLine) {
+            if (!empty($checkLine['fuzzy']) || !empty($checkLine['alternatives'])) {
+                $hasFuzzyOrAlt = true;
+                break;
+            }
+        }
+
+        $out = "🧾 *معاينة مسودة فاتورة مبيعات*\n";
+        $out .= "{$customer->name} · {$paymentLabel}\n";
+        if (!empty($customerAlternatives)) {
+            $out .= '↳ مشابه: ' . implode('، ', $customerAlternatives) . "\n";
+        }
+        if ($transcript !== '' && ($hasFuzzyOrAlt || !empty($unmatchedItems))) {
+            $out .= "🗣️ _{$transcript}_\n";
+        }
+
         if ($isCompact) {
             $hiddenCount = $totalItemLines - count($displayLines);
-            $out .= "_(...تم إخفاء {$hiddenCount} أصناف سابقة — أرسل *ملخص* لعرض القائمة كاملة)_\n";
+            $out .= "\n_...{$hiddenCount} أصناف سابقة (أرسل *ملخص* للكل)_\n";
         }
 
+        $blocks = [];
         foreach ($displayLines as $idx => $line) {
-            $num        = $idx + 1;
-            $qtyStr     = $this->formatQty((float) $line['qty']);
-            $priceStr   = number_format((float) $line['unit_price'], 0);
-            $totalStr   = number_format((float) $line['line_total'], 0);
-            $statusIcon = ($line['has_shortage'] || !empty($line['fuzzy']) || !empty($line['alternatives'])) ? '⚠️' : '✅';
+            $num      = $idx + 1;
+            $qtyStr   = $this->formatQty((float) $line['qty']);
+            $priceStr = number_format((float) $line['unit_price'], 0);
+            $totalStr = number_format((float) $line['line_total'], 0);
 
-            $out .= "{$num}. *{$line['name']}* — {$qtyStr} {$line['unit_name']} × {$priceStr} = *{$totalStr} {$currency}* {$statusIcon}\n";
+            $block = "*{$num}. {$line['name']}*\n";
+            $block .= "↳ {$qtyStr} {$line['unit_name']} × {$priceStr} = *{$totalStr}*";
+
             if (!empty($line['fuzzy']) && !empty($line['raw_name']) && $line['raw_name'] !== $line['name']) {
-                $out .= "   └ مطابقة تقريبية لعبارة: \"{$line['raw_name']}\"\n";
+                $block .= "\n↳ ⚠️ بدلاً من: _{$line['raw_name']}_";
             }
             if (!empty($line['alternatives'])) {
-                $out .= '   └ أصناف مشابهة: ' . implode('، ', $line['alternatives']) . "\n";
+                $block .= "\n↳ مشابه: " . implode('، ', $line['alternatives']);
             }
             if (!empty($line['has_shortage'])) {
-                $out .= '   └ المتوفر بالمخزن: ' . $this->formatQty((float) $line['available']) . " {$line['base_unit']}\n";
+                $block .= "\n↳ ⚠️ المتوفر: " . $this->formatQty((float) $line['available']) . " {$line['base_unit']}";
             }
+
+            $blocks[] = $block;
         }
 
-        $out .= "-----------------------------------\n";
-        $out .= '💵 *الإجمالي التقديري*: *' . number_format($subtotal, 0) . " {$currency}*\n";
+        $out .= "\n" . implode($itemGap, $blocks) . "\n\n";
+        $out .= '💰 *الإجمالي: ' . number_format($subtotal, 0) . " {$currency}*\n";
+        $out .= '_(يمكن للمحاسب تعديل المسودة قبل الاعتماد)_';
 
         if (!empty($unmatchedItems)) {
-            $out .= "\n⚠️ *أصناف لم تُضف (غير مطابقة)*: " . implode('، ', $unmatchedItems) . "\n";
+            $out .= "\n\n⚠️ *غير مطابقة*: " . implode('، ', $unmatchedItems);
         }
 
         if ($creditWarning !== null) {
-            $out .= "\n🚨 *تنبيه ائتمان*: {$creditWarning}\n";
+            $out .= "\n\n🚨 *تنبيه ائتمان*: {$creditWarning}";
         }
 
-        $out .= "\nℹ️ _يمكن للمحاسب تعديل أو إضافة أي صنف على المسودة لاحقاً قبل الاعتماد._";
-        $out .= "\n➕ لإضافة أصناف: أرسل صوت/صورة/نص — أو `احذف رقم`";
-        $out .= "\n✅ لحفظ المسودة أرسل: *تأكيد*";
+        $hints = ['أضف بصوت/صورة', '`احذف 1`'];
         if ($canSwitchToPurchase) {
-            $out .= "\n🔄 لتحويلها لمشتريات أرسل: *مشتريات* (أو `مشتريات اسم المورد`)";
+            $hints[] = '`مشتريات`';
         }
-        $out .= "\n❎ للتراجع أرسل: *إلغاء*\n_(تبقى الجلسة مفتوحة لمدة 15 دقيقة)_";
+
+        $out .= "\n\n✅ *تأكيد*  |  ❎ *إلغاء*\n";
+        $out .= '_(' . implode(' · ', $hints) . ')_';
 
         return trim($out);
     }
@@ -547,47 +551,45 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
     ): string {
         $paymentLabels = [
             'cash'   => 'نقدي',
-            'card'   => 'بنك / شبكة',
+            'card'   => 'بنك',
             'credit' => 'آجل',
         ];
+        $paymentLabel = $paymentLabels[$paymentType] ?? $paymentType;
+        $itemGap      = count($itemSummaries) <= 6 ? "\n\n" : "\n";
 
-        $out = "📝 *تم إنشاء مسودة فاتورة مبيعات بنجاح*\n";
-        $out .= "-----------------------------------\n";
-        $out .= "📄 *رقم المسودة*: #{$sale->invoice_number}\n";
-        $out .= "👤 *العميل*: {$customer->name}\n";
-        $out .= '💳 *طريقة الدفع*: ' . ($paymentLabels[$paymentType] ?? $paymentType) . "\n";
-        $out .= "📌 *الحالة*: مسودة (بانتظار المراجعة والاعتماد)\n";
-        $out .= "-----------------------------------\n";
-        $out .= "📦 *الأصناف المسجلة:*\n";
+        $out = "✅ *تم إنشاء مسودة فاتورة مبيعات بنجاح*\n";
+        $out .= "#{$sale->invoice_number} · {$customer->name} · {$paymentLabel}\n";
 
+        $blocks = [];
         foreach ($itemSummaries as $idx => $line) {
-            $num = $idx + 1;
-            $qtyStr = $this->formatQty($line['qty']);
+            $num      = $idx + 1;
+            $qtyStr   = $this->formatQty($line['qty']);
             $priceStr = number_format((float) $line['unit_price'], 0);
             $totalStr = number_format((float) $line['line_total'], 0);
-            $statusIcon = $line['has_shortage'] ? '⚠️' : '✅';
 
-            $out .= "{$num}. *{$line['name']}* — {$qtyStr} {$line['unit_name']} × {$priceStr} = *{$totalStr} {$currency}* {$statusIcon}\n";
+            $block = "*{$num}. {$line['name']}*\n";
+            $block .= "↳ {$qtyStr} {$line['unit_name']} × {$priceStr} = *{$totalStr}*";
             if ($line['has_shortage']) {
-                $out .= "   └ المتوفر بالمخزن: " . $this->formatQty($line['available']) . " {$line['base_unit']}\n";
+                $block .= "\n↳ ⚠️ المتوفر: " . $this->formatQty($line['available']) . " {$line['base_unit']}";
             }
             if (!empty($line['nearest_exp'])) {
-                $out .= "   └ أقرب صلاحية: {$line['nearest_exp']}\n";
+                $block .= "\n↳ صلاحية: {$line['nearest_exp']}";
             }
+            $blocks[] = $block;
         }
 
-        $out .= "-----------------------------------\n";
-        $out .= '💵 *الإجمالي التقديري*: *' . number_format((float) $sale->grand_total, 0) . " {$currency}*\n";
+        $out .= "\n" . implode($itemGap, $blocks) . "\n\n";
+        $out .= '💰 *الإجمالي: ' . number_format((float) $sale->grand_total, 0) . " {$currency}*";
 
         if (!empty($unmatchedItems)) {
-            $out .= "\n⚠️ *أصناف لم تُضف (غير مطابقة)*: " . implode('، ', $unmatchedItems) . "\n";
+            $out .= "\n\n⚠️ *غير مطابقة*: " . implode('، ', $unmatchedItems);
         }
 
         if ($creditWarning !== null) {
-            $out .= "\n🚨 *تنبيه ائتمان*: {$creditWarning}\n";
+            $out .= "\n\n🚨 *تنبيه ائتمان*: {$creditWarning}";
         }
 
-        $out .= "\nℹ️ لم يتم خصم المخزون أو ترحيل أي قيد مالي بعد، ويمكن للمحاسب مراجعتها واعتمادها من النظام.";
+        $out .= "\n\n_(مسودة بانتظار اعتماد المحاسب — بدون خصم مخزون أو قيد مالي)_";
 
         return trim($out);
     }

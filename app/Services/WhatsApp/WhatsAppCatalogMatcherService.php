@@ -91,14 +91,15 @@ class WhatsAppCatalogMatcherService
         $isExact      = (bool) $top['exact'];
         $secondScore  = $candidates[1]['score'] ?? 0.0;
         $isAmbiguous  = !$isExact && count($candidates) > 1 && ($top['score'] - $secondScore) < 12.0;
-        $alternatives = (!$isExact && count($candidates) > 1)
+        $isFuzzy      = !$isExact && ($isAmbiguous || (float) $top['score'] < 90.0);
+        $alternatives = ($isAmbiguous && count($candidates) > 1)
             ? array_map(fn (array $row): string => (string) $row['name'], array_slice($candidates, 1, 2))
             : [];
 
         return [
             'match'        => $topModel,
             'ambiguous'    => $isAmbiguous,
-            'fuzzy'        => !$isExact,
+            'fuzzy'        => $isFuzzy,
             'alternatives' => $alternatives,
         ];
     }

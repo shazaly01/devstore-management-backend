@@ -215,20 +215,19 @@ class CreateItemDraftWhatsAppHandler implements QueryHandlerInterface
             $item = $this->itemService->create($payload);
             $currency = (string) config('app.currency', 'SDG');
             $statusLabel = $item->is_active
-                ? '✅ مفعّل وجاهز للبيع'
-                : '📝 مسودة (غير مفعّل — بانتظار مراجعة وتفعيل المدير)';
+                ? 'مفعّل وجاهز للبيع'
+                : 'مسودة (بانتظار التفعيل)';
 
-            $out = "📦 *تم إضافة الصنف الجديد بنجاح*\n";
-            $out .= "-----------------------------------\n";
-            $out .= "🏷️ *الاسم*: {$item->name}\n";
-            $out .= '📂 *التصنيف*: ' . ($item->category?->name ?? 'غير محدد') . "\n";
-            $out .= '📏 *الوحدة*: ' . ($item->baseUnit?->name ?? '-') . "\n";
+            $out = "✅ *تم إضافة الصنف الجديد*\n\n";
+            $out .= "*{$item->name}*\n";
+            $out .= 'التصنيف: ' . ($item->category?->name ?? 'غير محدد') . "\n";
+            $out .= 'الوحدة: ' . ($item->baseUnit?->name ?? '-') . "\n";
             if (!empty($draft['barcode'])) {
-                $out .= "🔢 *الباركود*: `{$draft['barcode']}`\n";
+                $out .= "الباركود: `{$draft['barcode']}`\n";
             }
-            $out .= '💰 *التكلفة*: ' . number_format((float) ($draft['cost'] ?? 0), 0) . " {$currency}\n";
-            $out .= '💵 *سعر البيع*: ' . number_format((float) ($draft['selling_price'] ?? 0), 0) . " {$currency}\n";
-            $out .= "📌 *الحالة*: {$statusLabel}";
+            $out .= 'التكلفة: ' . number_format((float) ($draft['cost'] ?? 0), 0) . " {$currency}\n";
+            $out .= 'البيع: *' . number_format((float) ($draft['selling_price'] ?? 0), 0) . "* {$currency}\n";
+            $out .= "الحالة: {$statusLabel}";
 
             return trim($out);
         } catch (Throwable $e) {
@@ -249,42 +248,39 @@ class CreateItemDraftWhatsAppHandler implements QueryHandlerInterface
     protected function formatPreviewMessage(array $draft, array $warnings, string $currency): string
     {
         $sourceLabel = match ($draft['input_source'] ?? 'text') {
-            'image' => 'من الصورة',
-            'audio' => 'من الرسالة الصوتية',
+            'image' => ' (من الصورة)',
+            'audio' => ' (من صوت)',
             default => '',
         };
 
         $cost  = (float) ($draft['cost'] ?? 0);
         $price = (float) ($draft['selling_price'] ?? 0);
 
-        $out = "🆕 *معاينة صنف جديد قبل الإضافة" . ($sourceLabel !== '' ? " {$sourceLabel}" : '') . "*\n";
-        $out .= "-----------------------------------\n";
-        $out .= "🏷️ *الاسم*: {$draft['name']}\n";
-        $out .= '📂 *التصنيف*: ' . ($draft['category_label'] ?? 'غير محدد') . "\n";
-        $out .= "📏 *الوحدة الأساسية*: {$draft['unit_label']}\n";
+        $out = "🆕 *معاينة صنف جديد*{$sourceLabel}\n\n";
+        $out .= "*{$draft['name']}*\n";
+        $out .= 'التصنيف: ' . ($draft['category_label'] ?? 'غير محدد') . "\n";
+        $out .= "الوحدة: {$draft['unit_label']}\n";
         if (!empty($draft['barcode'])) {
-            $out .= "🔢 *الباركود*: `{$draft['barcode']}`\n";
+            $out .= "الباركود: `{$draft['barcode']}`\n";
         }
         if (!empty($draft['expiry_date'])) {
-            $out .= "📅 *الصلاحية*: {$draft['expiry_date']}\n";
+            $out .= "الصلاحية: {$draft['expiry_date']}\n";
         }
-        $out .= '💰 *التكلفة*: ' . ($cost > 0 ? number_format($cost, 0) . " {$currency}" : 'غير محددة (0)') . "\n";
-        $out .= '💵 *سعر البيع*: ' . ($price > 0 ? number_format($price, 0) . " {$currency}" : 'غير محدد (0)') . "\n";
+        $out .= 'التكلفة: ' . ($cost > 0 ? number_format($cost, 0) . " {$currency}" : 'غير محددة') . "\n";
+        $out .= 'البيع: ' . ($price > 0 ? '*' . number_format($price, 0) . "* {$currency}" : 'غير محدد') . "\n";
         if ($cost > 0 && $price > 0) {
-            $out .= "📊 *هامش الربح*: {$draft['profit_margin']}%\n";
+            $out .= "الهامش: {$draft['profit_margin']}%\n";
         }
 
         if (!empty($warnings)) {
-            $out .= "\n🚨 *تنبيهات*:\n• " . implode("\n• ", $warnings) . "\n";
+            $out .= "\n🚨 " . implode("\n🚨 ", $warnings) . "\n";
         }
 
-        $out .= "\n-----------------------------------";
-        $out .= "\n🏷️ لتغيير التصنيف أرسل: `تصنيف [الاسم]`";
-        $out .= "\n✅ للحفظ كمسودة (غير مفعّل) أرسل: *تأكيد*";
+        $out .= "\n✅ *تأكيد* (مسودة)  |  ❎ *إلغاء*";
         if (!empty($draft['can_activate'])) {
-            $out .= "\n⚡ للحفظ والتفعيل الفوري أرسل: *تأكيد وتفعيل*";
+            $out .= "\n⚡ *تأكيد وتفعيل*";
         }
-        $out .= "\n❎ للتراجع أرسل: *إلغاء* _(صالح لمدة 5 دقائق)_";
+        $out .= "\n_(`تصنيف [الاسم]` للتعديل · صالحة 5 د)_";
 
         return trim($out);
     }
