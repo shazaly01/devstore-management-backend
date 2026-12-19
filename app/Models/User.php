@@ -26,12 +26,14 @@ class User extends Authenticatable
         'full_name',
         'username',
         'email',
+        'phone',
         'password',
         'type',
         'store_id',
         'treasury_id',
         'bank_id',
         'cost_center_id',
+        'sales_representative_id',
         'stock_control',
     ];
 
@@ -53,10 +55,11 @@ class User extends Authenticatable
     protected function casts(): array
     {
         return [
-            'email_verified_at' => 'datetime',
-            'password'          => 'hashed',
-            'cost_center_id'    => 'integer',
-            'stock_control'      => 'boolean',
+            'email_verified_at'       => 'datetime',
+            'password'                => 'hashed',
+            'cost_center_id'          => 'integer',
+            'sales_representative_id' => 'integer',
+            'stock_control'           => 'boolean',
         ];
     }
 
@@ -94,6 +97,34 @@ class User extends Authenticatable
     public function costCenter(): BelongsTo
     {
         return $this->belongsTo(CostCenter::class, 'cost_center_id');
+    }
+
+    /**
+     * مندوب المبيعات المرتبط بحساب هذا المستخدم (اختياري للشركات التي تستخدم المناديب)
+     */
+    public function salesRepresentative(): BelongsTo
+    {
+        return $this->belongsTo(SalesRepresentative::class, 'sales_representative_id');
+    }
+
+    /**
+     * توحيد صيغة رقم هاتف الواتساب إلى أرقام دولية فقط بدون + أو 00
+     */
+    public static function normalizePhoneNumber(?string $raw): string
+    {
+        if ($raw === null || trim($raw) === '') {
+            return '';
+        }
+
+        $withoutDomain = (string) strtok($raw, '@');
+        $withoutDevice = (string) strtok($withoutDomain, ':');
+        $digits        = (string) preg_replace('/[^0-9]/', '', $withoutDevice);
+
+        if (str_starts_with($digits, '00')) {
+            $digits = substr($digits, 2);
+        }
+
+        return $digits;
     }
 
     /**

@@ -172,7 +172,8 @@ class DashboardService
             $selectColumns[] = 'bank_amount';
         }
 
-        $sales = Sale::whereBetween('invoice_date', [$from, $to])
+        $sales = Sale::confirmed()
+            ->whereBetween('invoice_date', [$from, $to])
             ->select($selectColumns)
             ->get();
 
@@ -418,7 +419,8 @@ class DashboardService
      */
     private function calculatePeriodNetSales(Carbon $from, Carbon $to): float
     {
-        $result = Sale::whereBetween('invoice_date', [$from, $to])
+        $result = Sale::confirmed()
+            ->whereBetween('invoice_date', [$from, $to])
             ->selectRaw("SUM(CASE WHEN invoice_type = 'sale' THEN grand_total ELSE -grand_total END) as net_sales")
             ->first();
 
@@ -502,6 +504,7 @@ class DashboardService
             ->leftJoin('item_units', 'sale_items.item_unit_id', '=', 'item_units.id')
             ->leftJoin('units', 'items.base_unit_id', '=', 'units.id')
             ->whereNull('sales.deleted_at')
+            ->where('sales.status', Sale::STATUS_CONFIRMED)
             ->whereNull('items.deleted_at')
             ->whereBetween('sales.invoice_date', [$from, $to])
             ->select([
@@ -621,6 +624,7 @@ class DashboardService
     {
         $invoiceCounts = DB::table('sales')
             ->whereNull('deleted_at')
+            ->where('status', Sale::STATUS_CONFIRMED)
             ->whereBetween('invoice_date', [$from, $to])
             ->select([
                 DB::raw("COUNT(CASE WHEN invoice_type = 'sale' THEN 1 END) as total_sales_invoices"),

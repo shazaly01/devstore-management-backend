@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Services\WhatsApp\IntentParsingService;
 use App\Services\WhatsApp\ReportManagerService;
 use App\Services\WhatsApp\WhatsAppResponseService;
+use App\Services\WhatsApp\WhatsAppUserResolverService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -56,22 +57,41 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
     public function handle(
         IntentParsingService $intentParser,
         ReportManagerService $reportManager,
-        WhatsAppResponseService $whatsappResponse
+        WhatsAppResponseService $whatsappResponse,
+        WhatsAppUserResolverService $userResolver
     ): void {
         try {
             // 1. تحليل النية واستخراج المقاصد (عبر المسار السريع بـ 0 توكن أو DeepSeek)
             $parsedIntent = $intentParser->parseIntent($this->messageText, $this->senderPhone);
 
-            // 2. ضمان وجود مصفوفة نية صالحة وتمرير سياق رقم المرسل إليها
+            // 2. ضمان وجود مصفوفة نية صالحة وتمرير سياق رقم المرسل والنص الأصلي
             if (!$parsedIntent) {
                 $parsedIntent = ['intent' => 'unknown'];
             }
             $parsedIntent['sender_phone'] = $this->senderPhone;
+            $parsedIntent['raw_message']  = $this->messageText;
 
-            // 3. استعلام قاعدة البيانات وتوليد التقرير المطلوب عبر المعالج المسجل
+            // 3. التحقق من هوية المستخدم وصلاحيات Spatie الخاصة به
+            $intentName = (string) ($parsedIntent['intent'] ?? 'unknown');
+            $auth       = $userResolver->authorizeIntent($this->senderPhone, $intentName);
+
+            if (!$auth['allowed']) {
+                $whatsappResponse->sendTextMessage(
+                    $this->senderPhone,
+                    (string) $auth['reason'],
+                    $this->replyTo,
+                    $this->messageId
+                );
+
+                return;
+            }
+
+            $parsedIntent['user'] = $auth['user'];
+
+            // 4. استعلام قاعدة البيانات وتوليد التقرير أو المسودة المطلوبة عبر المعالج المسجل
             $reportResult = $reportManager->generateReport($parsedIntent);
 
-            // 4. إرسال التقرير النهائي عبر البوابة المركزية للواتساب
+            // 5. إرسال التقرير النهائي عبر البوابة المركزية للواتساب
             $whatsappResponse->sendTextMessage($this->senderPhone, $reportResult, $this->replyTo, $this->messageId);
 
         } catch (Throwable $e) {

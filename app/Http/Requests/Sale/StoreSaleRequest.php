@@ -17,11 +17,22 @@ use Illuminate\Validation\Validator;
 class StoreSaleRequest extends FormRequest
 {
     /**
-     * التحقق من صلاحية المستخدم لإنشاء المستند
+     * التحقق من صلاحية المستخدم لإنشاء المستند وفق حالته المطلوبة (مسودة أم ترحيل مباشر)
      */
     public function authorize(): bool
     {
-        return $this->user()->can('create', Sale::class);
+        $user = $this->user();
+        $requestedStatus = $this->input('status', Sale::STATUS_CONFIRMED);
+
+        if ($requestedStatus === Sale::STATUS_DRAFT) {
+            return $user->can('createDraft', Sale::class);
+        }
+
+        if ($requestedStatus === Sale::STATUS_CONFIRMED) {
+            return $user->can('createConfirmed', Sale::class);
+        }
+
+        return $user->can('create', Sale::class);
     }
 
     protected function prepareForValidation(): void
@@ -79,27 +90,33 @@ class StoreSaleRequest extends FormRequest
         return [
             // --- قواعد رأس الفاتورة ---
             'invoice_type'       => ['required', Rule::in(['sale', 'return'])],
+            'status'             => ['nullable', Rule::in([Sale::STATUS_DRAFT, Sale::STATUS_CONFIRMED])],
+            'source'             => ['nullable', Rule::in([Sale::SOURCE_WEB, Sale::SOURCE_WHATSAPP])],
             'parent_id'          => [
                 'nullable',
                 Rule::requiredIf($this->invoice_type === 'return'),
-                'exists:sales,id'
+                Rule::exists('sales', 'id')
+                    ->where('status', Sale::STATUS_CONFIRMED)
+                    ->whereNull('deleted_at'),
             ],
             'store_id'           => ['required', 'exists:stores,id'],
             'cost_center_id'     => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
 
-            // الفاتورة القديمة: تعتمد شروط الخزينة والبنك على payment_type.
+            // الفاتورة القديمة: تعتمد شروط الخزينة والبنك على payment_type (ومعفاة عند حفظ المسودة).
             // الفاتورة الجديدة المرسلة بمبالغ منفصلة: تعتمد الشروط على المبلغ المستخدم فعلياً.
             'treasury_id'        => [
-                Rule::requiredIf(fn () => $this->usesSplitPaymentAmounts()
-                    ? $this->paymentAmountIsPositive('cash_amount')
-                    : $this->payment_type === 'cash'),
+                Rule::requiredIf(fn () => $this->input('status', Sale::STATUS_CONFIRMED) !== Sale::STATUS_DRAFT
+                    && ($this->usesSplitPaymentAmounts()
+                        ? $this->paymentAmountIsPositive('cash_amount')
+                        : $this->payment_type === 'cash')),
                 'nullable',
                 'exists:treasuries,id'
             ],
             'bank_id'            => [
-                Rule::requiredIf(fn () => $this->usesSplitPaymentAmounts()
-                    ? $this->paymentAmountIsPositive('bank_amount')
-                    : $this->payment_type === 'card'),
+                Rule::requiredIf(fn () => $this->input('status', Sale::STATUS_CONFIRMED) !== Sale::STATUS_DRAFT
+                    && ($this->usesSplitPaymentAmounts()
+                        ? $this->paymentAmountIsPositive('bank_amount')
+                        : $this->payment_type === 'card')),
                 'nullable',
                 'exists:banks,id'
             ],
@@ -187,9 +204,10 @@ class StoreSaleRequest extends FormRequest
                 $parentSale = Sale::with('items')->find($parentId);
 
                 if ($parentSale) {
-                    // جلب المرتجعات السابقة المرتبطة بهذه الفاتورة الأم
+                    // جلب المرتجعات السابقة المؤكدة المرتبطة بهذه الفاتورة الأم
                     $previousReturns = Sale::where('parent_id', $parentId)
                         ->where('invoice_type', 'return')
+                        ->where('status', Sale::STATUS_CONFIRMED)
                         ->with('items')
                         ->get();
 

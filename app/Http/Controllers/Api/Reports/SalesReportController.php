@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Category;
 use App\Models\Customer;
 use App\Models\Item;
+use App\Models\Sale;
 use App\Models\SalesRepresentative;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -75,7 +76,8 @@ class SalesReportController extends Controller
             ->leftJoin('item_units', 'sale_items.item_unit_id', '=', 'item_units.id')
             ->leftJoin('categories', 'items.category_id', '=', 'categories.id')
             ->leftJoin('units as base_units', 'items.base_unit_id', '=', 'base_units.id')
-            ->whereNull('sales.deleted_at');
+            ->whereNull('sales.deleted_at')
+            ->where('sales.status', Sale::STATUS_CONFIRMED);
 
         // 1. فلترة حسب صنف محدد (مثل خدمة التوصيل أو صنف بعينه)
         if (!empty($validated['item_id'])) {
@@ -246,6 +248,7 @@ class SalesReportController extends Controller
         if (!empty($repIds)) {
             $salesQuery = DB::table('sales')
                 ->whereNull('deleted_at')
+                ->where('status', Sale::STATUS_CONFIRMED)
                 ->whereIn('sales_representative_id', $repIds);
 
             if (!empty($validated['store_id'])) {

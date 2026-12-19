@@ -37,6 +37,7 @@ class TechnicianSaleController extends Controller
 
         // جلب الفواتير النهائية التي تحتوي على أسطر بها مواد خام (Raw Materials) سواء كانت مترية أو عددية
         $sales = Sale::with(['store', 'customer', 'user', 'items.item', 'items.itemUnit.unit'])
+            ->where('status', Sale::STATUS_CONFIRMED)
             ->whereNotNull('journal_entry_id')
             ->where('invoice_type', 'sale')
             ->whereHas('items.item', function ($query) {

@@ -83,11 +83,15 @@ class SaleController extends Controller
             );
 
             // تأمين تحميل العلاقات الأساسية التي يتوقعها الـ Resource للعرض النظيف
-            $sale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'treasury', 'bank']);
+            $sale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'confirmer', 'treasury', 'bank']);
+
+            $message = $sale->isDraft()
+                ? 'تم حفظ مسودة فاتورة المبيعات بنجاح دون التأثير على المخازن أو الحسابات، بانتظار المراجعة والاعتماد.'
+                : 'تم حفظ فاتورة المبيعات وتحديث حسابات العميل والصندوق والمخازن بنجاح.';
 
             return response()->json([
                 'success' => true,
-                'message' => 'تم حفظ فاتورة المبيعات وتحديث حسابات العميل والصندوق والمخازن بنجاح.',
+                'message' => $message,
                 'data'    => new SaleResource($sale)
             ], 201);
 
@@ -125,6 +129,7 @@ class SaleController extends Controller
             'parentInvoice',
             'journalEntry',
             'user',
+            'confirmer',
             'treasury',
             'bank',
         ];
@@ -154,14 +159,18 @@ class SaleController extends Controller
         $this->assertUserCanAccessSale($request, $sale);
 
         try {
-            $updatedSale = $this->saleService->updateSale($sale, $request->validated());
+            $updatedSale = $this->saleService->updateSale($sale, $request->validated(), $request->user()->id);
 
             // إعادة ترطيب العلاقات الأساسية بعد التعديل لمنع الكراش في الـ Resource
-            $updatedSale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'treasury', 'bank']);
+            $updatedSale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'confirmer', 'treasury', 'bank']);
+
+            $message = $updatedSale->isDraft()
+                ? 'تم تحديث مسودة فاتورة المبيعات بنجاح.'
+                : 'تم تحديث فاتورة المبيعات وإعادة موازنة المستودعات والقيود المالية بنجاح.';
 
             return response()->json([
                 'success' => true,
-                'message' => 'تم تحديث فاتورة المبيعات وإعادة موازنة المستودعات والقيود المالية بنجاح.',
+                'message' => $message,
                 'data'    => new SaleResource($updatedSale)
             ]);
 
@@ -190,11 +199,14 @@ class SaleController extends Controller
         $this->assertUserCanAccessSale($request, $sale);
 
         try {
+            $wasDraft = $sale->isDraft();
             $this->saleService->deleteSale($sale);
 
             return response()->json([
                 'success' => true,
-                'message' => 'تم حذف مستند المبيعات وعكس أثره المالي واللوجستي من النظام بالكامل.'
+                'message' => $wasDraft
+                    ? 'تم حذف مسودة فاتورة المبيعات بنجاح.'
+                    : 'تم حذف مستند المبيعات وعكس أثره المالي واللوجستي من النظام بالكامل.'
             ]);
 
         } catch (ValidationException $e) {
@@ -211,6 +223,40 @@ class SaleController extends Controller
                 'success' => false,
                 'message' => 'فشلت عملية الحذف: ' . $e->getMessage()
             ], 500);
+        }
+    }
+
+    /**
+     * اعتماد وترحيل مسودة فاتورة مبيعات إلى فاتورة مؤكدة (خصم المخزون وتوليد القيد المحاسبي)
+     */
+    public function confirm(Request $request, Sale $sale): JsonResponse
+    {
+        $this->authorize('confirm', $sale);
+        $this->assertUserCanAccessSale($request, $sale);
+
+        try {
+            $confirmedSale = $this->saleService->confirmSale($sale, $request->user()->id);
+
+            $confirmedSale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'confirmer', 'treasury', 'bank', 'items.item', 'items.itemUnit.unit']);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'تم اعتماد وترحيل فاتورة المبيعات وخصم المخزون وتوليد القيد المحاسبي بنجاح.',
+                'data'    => new SaleResource($confirmedSale),
+            ]);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'فشلت عملية اعتماد الفاتورة: ' . $e->getMessage(),
+            ], 422);
         }
     }
 

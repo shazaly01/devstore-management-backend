@@ -2,10 +2,16 @@
 
 namespace App\Services\WhatsApp\Handlers;
 
+use App\Models\User;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
+use App\Services\WhatsApp\WhatsAppUserResolverService;
 
 class HelpQueryHandler implements QueryHandlerInterface
 {
+    public function __construct(
+        protected WhatsAppUserResolverService $userResolver
+    ) {}
+
     public function getIntentName(): string
     {
         return 'help_menu';
@@ -13,42 +19,85 @@ class HelpQueryHandler implements QueryHandlerInterface
 
     public function getDescription(): string
     {
-        return 'عرض دليل الاستعلامات اليومية السريعة بألفاظ مباشرة وسهلة لتوجيه المدير.';
+        return 'عرض دليل الاستعلامات والأوامر السريعة المخصصة حسب صلاحيات المستخدم.';
     }
 
     public function handle(array $parsedIntent): string
     {
-        $output = "📋 *دليل الاستعلامات السريعة للنظام*\n";
+        /** @var User|null $user */
+        $user = $parsedIntent['user'] ?? null;
+
+        $greeting = $user !== null
+            ? "مرحباً *{$user->full_name}*! الأوامر المتاحة لصلاحياتك:"
+            : 'مرحباً بك! يمكنك الاستعلام مباشرة بكتابة أي جملة من الجمل التالية:';
+
+        $output  = "📋 *دليل الأوامر والاستعلامات السريعة*\n";
         $output .= "-----------------------------------\n";
-        $output .= "مرحباً بك! يمكنك الاستعلام مباشرة بكتابة أي جملة من الجمل التالية:\n\n";
+        $output .= "{$greeting}\n\n";
 
-        $output .= "💵 *1. الكاش والسيولة (الخزائن والبنوك):*\n";
-        $output .= "• `الكاش` أو `السيولة`\n";
-        $output .= "• `رصيد الخزينة` أو `رصيد البنك`\n\n";
+        $sectionNumber = 1;
 
-        $output .= "📊 *2. المبيعات:*\n";
-        $output .= "• `مبيعات اليوم` أو `دخل اليوم`\n";
-        $output .= "• `مبيعات أمس`\n";
-        $output .= "• `مبيعات هذا الأسبوع` أو `مبيعات الأسبوع الماضي`\n";
-        $output .= "• `مبيعات هذا الشهر` أو `مبيعات الشهر الماضي`\n\n";
+        if ($this->userResolver->canHandleIntent($user, 'create_sale_draft')) {
+            $output .= "🧾 *{$sectionNumber}. إنشاء مسودة فاتورة مبيعات:*\n";
+            $output .= "• `فاتورة مبدئية [اسم العميل] آجل: 10 بنادول، 5 أوجمنتين`\n";
+            $output .= "• `طلبية صيدلية الشفاء كاش: 3 شريط أموكسيل`\n\n";
+            $sectionNumber++;
+        }
 
-        $output .= "💸 *3. المصروفات:*\n";
-        $output .= "• `مصروفات اليوم` أو `صرفيات اليوم`\n";
-        $output .= "• `مصروفات أمس`\n";
-        $output .= "• `مصروفات هذا الشهر` أو `مصروفات الشهر الماضي`\n\n";
+        if ($this->userResolver->canHandleIntent($user, 'liquidity_summary')) {
+            $output .= "💵 *{$sectionNumber}. الكاش والسيولة (الخزائن والبنوك):*\n";
+            $output .= "• `الكاش` أو `السيولة`\n";
+            $output .= "• `رصيد الخزينة` أو `رصيد البنك`\n\n";
+            $sectionNumber++;
+        }
 
-        $output .= "📦 *4. المخزون والأسعار والنواقص:*\n";
-        $output .= "• `رصيد وسعر [اسم الصنف]` (مثال: `رصيد وسعر استيكر`)\n";
-        $output .= "• `النواقص` (الأصناف المنتهية أو القريبة من النفاد)\n\n";
+        if ($this->userResolver->canHandleIntent($user, 'sales_report')) {
+            $output .= "📊 *{$sectionNumber}. المبيعات:*\n";
+            $output .= "• `مبيعات اليوم` أو `مبيعات أمس`\n";
+            $output .= "• `مبيعات هذا الأسبوع` أو `مبيعات هذا الشهر`\n\n";
+            $sectionNumber++;
+        }
 
-        $output .= "👥 *5. الحسابات والديون:*\n";
-        $output .= "• `ديون العملاء` أو `أرصدة العملاء`\n";
-        $output .= "• `مستحقات الموردين` أو `ديون الموردين`\n";
-        $output .= "• `رصيد [اسم الشخص أو الشركة]` (مثال: `رصيد محمد أحمد`)\n";
-        $output .= "• `آخر فاتورة لعميل [الاسم]` (مثال: `آخر فاتورة لعميل طارق`)\n\n";
+        if ($this->userResolver->canHandleIntent($user, 'expenses_summary')) {
+            $output .= "💸 *{$sectionNumber}. المصروفات:*\n";
+            $output .= "• `مصروفات اليوم` أو `مصروفات أمس`\n";
+            $output .= "• `مصروفات هذا الشهر`\n\n";
+            $sectionNumber++;
+        }
+
+        if (
+            $this->userResolver->canHandleIntent($user, 'rep_item_inquiry')
+            || $this->userResolver->canHandleIntent($user, 'item_stock')
+        ) {
+            $output .= "📦 *{$sectionNumber}. المخزون والأسعار والنواقص:*\n";
+            $output .= "• `سعر وتوفر [اسم الصنف]` (مثال: `توفر بنادول`)\n";
+            if ($this->userResolver->canHandleIntent($user, 'low_stock')) {
+                $output .= "• `النواقص` (الأصناف القريبة من النفاد)\n";
+            }
+            $output .= "\n";
+            $sectionNumber++;
+        }
+
+        if (
+            $this->userResolver->canHandleIntent($user, 'top_debtors')
+            || $this->userResolver->canHandleIntent($user, 'party_balance')
+            || $this->userResolver->canHandleIntent($user, 'latest_invoice')
+        ) {
+            $output .= "👥 *{$sectionNumber}. الحسابات والديون:*\n";
+            if ($this->userResolver->canHandleIntent($user, 'top_debtors')) {
+                $output .= "• `ديون العملاء` أو `مستحقات الموردين`\n";
+            }
+            if ($this->userResolver->canHandleIntent($user, 'party_balance')) {
+                $output .= "• `رصيد [اسم العميل أو المورد]`\n";
+            }
+            if ($this->userResolver->canHandleIntent($user, 'latest_invoice')) {
+                $output .= "• `آخر فاتورة لعميل [الاسم]`\n";
+            }
+            $output .= "\n";
+        }
 
         $output .= "-----------------------------------\n";
-        $output .= "💡 *ملاحظة*: يمكنك كتابة استفسارك بصيغتك المعتادة في أي وقت وسأجيبك فوراً.";
+        $output .= "💡 *ملاحظة*: اكتب طلبك بصيغتك المعتادة وسأرد عليك فوراً.";
 
         return trim($output);
     }

@@ -257,6 +257,7 @@ class SalesQueryHandler implements QueryHandlerInterface
 
         return $query
             ->whereNull('deleted_at')
+            ->where('status', 'confirmed')
             ->where(function ($q) use ($startDate,$endDate) {
                 if ($startDate ===$endDate) {
                     $q->whereDate('invoice_date',$startDate)

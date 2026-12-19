@@ -1,0 +1,193 @@
+<?php
+
+namespace App\Services\WhatsApp\Handlers;
+
+use App\Models\Item;
+use App\Models\ItemBatch;
+use App\Models\ItemUnit;
+use App\Models\Setting;
+use App\Models\User;
+use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
+class ItemPriceInquiryHandler implements QueryHandlerInterface
+{
+    public function getIntentName(): string
+    {
+        return 'rep_item_inquiry';
+    }
+
+    public function getDescription(): string
+    {
+        return 'استعلام سريع للمندوب والمبيعات عن سعر البيع والتوفر وأقرب تاريخ صلاحية لصنف محدد دون إظهار التكلفة.';
+    }
+
+    public function handle(array $parsedIntent): string
+    {
+        $search = trim((string) ($parsedIntent['item_name'] ?? $parsedIntent['search'] ?? ''));
+
+        if ($search === '') {
+            return "⚠️ يرجى تحديد اسم الصنف أو الباركود.\nمثال: *سعر وتوفر بنادول*";
+        }
+
+        /** @var User|null $user */
+        $user = $parsedIntent['user'] ?? null;
+        $currency = config('app.currency', 'SDG');
+        $normalizedSearch = $this->normalizeArabic($search);
+        $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
+        $today = Carbon::today()->toDateString();
+
+        try {
+            $query = Item::query()
+                ->with([
+                    'baseUnit',
+                    'units.unit',
+                    'units.prices.priceList',
+                    'stocks.store',
+                ])
+                ->where('is_active', true)
+                ->where(function ($q) use ($search, $normalizedSearch) {
+                    $q->where('name', 'like', "%{$search}%")
+                        ->orWhereRaw(
+                            "LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(name, 'أ', 'ا'), 'إ', 'ا'), 'آ', 'ا'), 'ى', 'ي'), 'ة', 'ه')) LIKE ?",
+                            ["%{$normalizedSearch}%"]
+                        )
+                        ->orWhereHas('barcodes', function ($bQ) use ($search) {
+                            $bQ->where('barcode', 'like', "%{$search}%");
+                        });
+                })
+                ->orderByRaw(
+                    'CASE WHEN name = ? THEN 1 WHEN name LIKE ? THEN 2 ELSE 3 END',
+                    [$search, "{$search}%"]
+                );
+
+            $totalMatches = $query->count();
+            $items = $query->take(5)->get();
+
+            if ($items->isEmpty()) {
+                return "❌ *لم نجد أي صنف فعّال يطابق*: \"{$search}\".";
+            }
+
+            $output = "💊 *استعلام السعر والتوفر*: _{$search}_\n";
+            $output .= "-----------------------------------\n";
+
+            foreach ($items as $item) {
+                $baseUnitName = $item->baseUnit?->name ?? 'وحدة';
+                $output .= "🔹 *{$item->name}*\n";
+
+                // 1. أسعار البيع فقط (ممنوع إظهار سعر التكلفة)
+                $priceLines = $this->formatSellingPrices($item, $currency);
+                if (!empty($priceLines)) {
+                    $output .= "  ├ السعر: " . implode(' | ', $priceLines) . "\n";
+                } else {
+                    $output .= "  ├ السعر: غير مسعّر حالياً\n";
+                }
+
+                // 2. التوفر المخزني (في مخزن المستخدم إن كان مربوطاً بمخزن، وإلا الإجمالي)
+                $stocks = $user?->store_id
+                    ? $item->stocks->where('store_id', (int) $user->store_id)
+                    : $item->stocks;
+
+                $availableBaseQty = round((float) $stocks->sum('current_quantity'), 2);
+                $availabilityIcon = $availableBaseQty > 0 ? '✅' : '⚠️';
+                $output .= "  ├ التوفر: {$availabilityIcon} *" . $this->formatQuantity($availableBaseQty) . " {$baseUnitName}*\n";
+
+                // 3. أقرب تاريخ صلاحية صالح (عند تفعيل التشغيلات أو وجود تاريخ صلاحية على الصنف)
+                $expiryInfo = $this->resolveNearestExpiry($item, $batchesEnabled, $user?->store_id, $today);
+                if ($expiryInfo !== null) {
+                    $output .= "  └ أقرب صلاحية: 📅 {$expiryInfo}\n";
+                }
+            }
+
+            if ($totalMatches > 5) {
+                $more = $totalMatches - 5;
+                $output .= "-----------------------------------\n";
+                $output .= "💡 توجد *{$more} أصناف أخرى* مطابقة، يرجى كتابة اسم أكثر تحديداً.";
+            }
+
+            return trim($output);
+        } catch (Throwable $e) {
+            Log::error('ItemPriceInquiryHandler Error: ' . $e->getMessage());
+
+            return '⚠️ تعذر الاستعلام عن الصنف حالياً، يرجى المحاولة لاحقاً.';
+        }
+    }
+
+    /**
+     * تنسيق أسعار البيع للوحدات (دون أي إشارة للتكلفة)
+     *
+     * @return array<int, string>
+     */
+    protected function formatSellingPrices(Item $item, string $currency): array
+    {
+        $lines = [];
+
+        foreach ($item->units as $itemUnit) {
+            /** @var ItemUnit $itemUnit */
+            $unitName = $itemUnit->unit?->name ?? 'وحدة';
+            $defaultPrice = (float) ($itemUnit->price ?? 0);
+
+            if ($defaultPrice > 0) {
+                $lines[] = '*' . number_format($defaultPrice, 0) . " {$currency}* ({$unitName})";
+                continue;
+            }
+
+            $firstListPrice = $itemUnit->prices
+                ->first(fn ($p) => (float) ($p->price ?? 0) > 0);
+
+            if ($firstListPrice) {
+                $listLabel = $firstListPrice->priceList?->name ? " - {$firstListPrice->priceList->name}" : '';
+                $lines[] = '*' . number_format((float) $firstListPrice->price, 0) . " {$currency}* ({$unitName}{$listLabel})";
+            }
+        }
+
+        return $lines;
+    }
+
+    protected function resolveNearestExpiry(Item $item, bool $batchesEnabled, ?int $storeId, string $today): ?string
+    {
+        if ($batchesEnabled && $item->usesBatchTracking()) {
+            $batchQuery = ItemBatch::query()
+                ->where('item_id', $item->id)
+                ->where('is_active', true)
+                ->where('current_quantity', '>', 0.0001)
+                ->whereNotNull('expiry_date')
+                ->whereDate('expiry_date', '>=', $today)
+                ->orderBy('expiry_date');
+
+            if ($storeId) {
+                $batchQuery->where('store_id', $storeId);
+            }
+
+            $nearestBatch = $batchQuery->first();
+            if ($nearestBatch && $nearestBatch->expiry_date) {
+                return $nearestBatch->expiry_date->format('Y/m/d')
+                    . ($nearestBatch->batch_number ? " (تشغيلة {$nearestBatch->batch_number})" : '');
+            }
+
+            return null;
+        }
+
+        if (!empty($item->expiry_date)) {
+            return Carbon::parse($item->expiry_date)->format('Y/m/d');
+        }
+
+        return null;
+    }
+
+    protected function normalizeArabic(string $text): string
+    {
+        $text = mb_strtolower(trim($text), 'UTF-8');
+
+        return str_replace(['أ', 'إ', 'آ', 'ى', 'ة'], ['ا', 'ا', 'ا', 'ي', 'ه'], $text);
+    }
+
+    protected function formatQuantity(float $qty): string
+    {
+        return fmod($qty, 1.0) == 0.0
+            ? (string) (int) $qty
+            : rtrim(rtrim(number_format($qty, 2, '.', ''), '0'), '.');
+    }
+}

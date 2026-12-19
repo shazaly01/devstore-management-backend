@@ -1,0 +1,130 @@
+<?php
+
+namespace App\Services\WhatsApp;
+
+use App\Models\User;
+use Illuminate\Support\Facades\Gate;
+
+class WhatsAppUserResolverService
+{
+    /**
+     * خريطة صلاحيات Spatie المطلوبة لكل نية واتساب (يكفي توفر إحدى الصلاحيات في المصفوفة).
+     *
+     * @var array<string, array<int, string>>
+     */
+    public const INTENT_PERMISSIONS = [
+        'help_menu'         => [],
+        'unknown'           => [],
+        'sales_report'      => ['report.financial', 'dashboard.manager'],
+        'liquidity_summary' => ['report.financial', 'dashboard.manager'],
+        'expenses_summary'  => ['report.financial', 'dashboard.manager'],
+        'top_debtors'       => ['report.financial', 'dashboard.manager'],
+        'top_creditors'     => ['report.financial', 'dashboard.manager'],
+        'item_stock'        => ['item.view', 'report.inventory'],
+        'low_stock'         => ['item.view', 'report.inventory'],
+        'rep_item_inquiry'  => ['item.view', 'sale.draft', 'sale.create'],
+        'party_balance'     => ['customer.view', 'supplier.view', 'report.sub_ledger'],
+        'latest_invoice'    => ['sale.view', 'customer.view', 'report.financial'],
+        'create_sale_draft' => ['sale.draft', 'sale.create'],
+    ];
+
+    /**
+     * النيات الكتابية التي تشترط دائماً وجود حساب User مربوط بالرقم.
+     *
+     * @var array<int, string>
+     */
+    public const WRITE_INTENTS = [
+        'create_sale_draft',
+    ];
+
+    public function resolveByPhone(string $senderPhone): ?User
+    {
+        $normalized = User::normalizePhoneNumber($senderPhone);
+        if ($normalized === '') {
+            return null;
+        }
+
+        return User::query()
+            ->with(['roles', 'store', 'costCenter', 'salesRepresentative'])
+            ->where('phone', $normalized)
+            ->first();
+    }
+
+    public function hasAnyConfiguredPhones(): bool
+    {
+        return User::query()
+            ->whereNotNull('phone')
+            ->where('phone', '!=', '')
+            ->exists();
+    }
+
+    public function canHandleIntent(?User $user, string $intent): bool
+    {
+        if ($user === null) {
+            return !in_array($intent, self::WRITE_INTENTS, true);
+        }
+
+        $requiredPermissions = self::INTENT_PERMISSIONS[$intent] ?? [];
+        if (empty($requiredPermissions)) {
+            return true;
+        }
+
+        $gate = Gate::forUser($user);
+        foreach ($requiredPermissions as $permission) {
+            if ($gate->allows($permission)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * التحقق الكامل من هوية وصلاحية المرسل لتنفيذ نية معينة عبر الواتساب.
+     *
+     * @return array{allowed: bool, user: ?User, reason: ?string}
+     */
+    public function authorizeIntent(string $senderPhone, string $intent): array
+    {
+        $user = $this->resolveByPhone($senderPhone);
+
+        if ($user !== null) {
+            if (!$this->canHandleIntent($user, $intent)) {
+                return [
+                    'allowed' => false,
+                    'user'    => $user,
+                    'reason'  => "⛔ عذراً، حسابك ({$user->full_name}) لا يملك صلاحية تنفيذ هذا الطلب.\nأرسل *التعليمات* لعرض الأوامر المتاحة لصلاحياتك.",
+                ];
+            }
+
+            return [
+                'allowed' => true,
+                'user'    => $user,
+                'reason'  => null,
+            ];
+        }
+
+        if (in_array($intent, self::WRITE_INTENTS, true)) {
+            return [
+                'allowed' => false,
+                'user'    => null,
+                'reason'  => '⛔ لإنشاء مسودات الفواتير عبر الواتساب، يجب أولاً ربط رقم هاتفك بحساب مستخدم داخل النظام (شاشة المستخدمين).',
+            ];
+        }
+
+        if ($this->hasAnyConfiguredPhones()) {
+            return [
+                'allowed' => false,
+                'user'    => null,
+                'reason'  => '⛔ رقم هاتفك غير مرتبط بحساب مستخدم في النظام. يرجى مراجعة الإدارة لإضافة رقمك في شاشة المستخدمين.',
+            ];
+        }
+
+        // توافقية خلفية للعملاء الحاليين قبل تعبئة حقل phone في جدول users
+        return [
+            'allowed' => true,
+            'user'    => null,
+            'reason'  => null,
+        ];
+    }
+}

@@ -121,6 +121,7 @@ class LatestInvoiceQueryHandler implements QueryHandlerInterface
                 'items.itemUnit.unit',
             ])
             ->whereNull('deleted_at')
+            ->where('status', Sale::STATUS_CONFIRMED)
             ->where(function ($q) use ($search) {
                 $q->where('customer_name_text', 'like', "%{$search}%")
                   ->orWhereHas('customer', function ($cQ) use ($search) {

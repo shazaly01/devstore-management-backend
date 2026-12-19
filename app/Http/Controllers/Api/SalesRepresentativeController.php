@@ -191,8 +191,9 @@ class SalesRepresentativeController extends Controller
             })
             ->values();
 
-        // 2. مصادر العمولات: فواتير البيع والمرتجعات
+        // 2. مصادر العمولات: فواتير البيع والمرتجعات المؤكدة فقط
         $salesQuery = Sale::query()
+            ->confirmed()
             ->with(['customer:id,name'])
             ->where('sales_representative_id', $salesRepresentative->id)
             ->select([

@@ -14,6 +14,8 @@ use App\Services\WhatsApp\Handlers\LiquidityQueryHandler;
 use App\Services\WhatsApp\Handlers\TopCreditorsQueryHandler;
 use App\Services\WhatsApp\Handlers\ExpensesQueryHandler;
 use App\Services\WhatsApp\Handlers\HelpQueryHandler;
+use App\Services\WhatsApp\Handlers\ItemPriceInquiryHandler;
+use App\Services\WhatsApp\Handlers\SaleDraftWhatsAppHandler;
 use App\Models\Sale;
 use App\Models\Purchase;
 use App\Models\Voucher;
@@ -37,6 +39,8 @@ class AppServiceProvider extends ServiceProvider
         TopCreditorsQueryHandler::class,
         ExpensesQueryHandler::class,
         HelpQueryHandler::class,
+        ItemPriceInquiryHandler::class,
+        SaleDraftWhatsAppHandler::class,
     ];
 
     /**

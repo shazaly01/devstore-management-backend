@@ -20,9 +20,17 @@ class Sale extends Model
     const STATUS_ON_HOLD = 'on_hold';
     const STATUS_COMPLETED = 'completed';
 
+    // حالات دورة حياة فاتورة المبيعات (مسودة / مؤكدة ومرحّلة) ومصدر الإنشاء
+    public const STATUS_DRAFT = 'draft';
+    public const STATUS_CONFIRMED = 'confirmed';
+    public const SOURCE_WEB = 'web';
+    public const SOURCE_WHATSAPP = 'whatsapp';
+
     protected $fillable = [
         'uuid',
         'invoice_type',
+        'status',
+        'source',
         'invoice_sequence',
         'invoice_number',
         'parent_id',
@@ -37,6 +45,8 @@ class Sale extends Model
         'commission_rate',
         'commission_amount',
         'user_id',
+        'confirmed_by',
+        'confirmed_at',
         'designer_id', // [إضافة]: معرف المصمم المسؤول ماليّاً
         'journal_entry_id',
         'invoice_date',
@@ -55,8 +65,12 @@ class Sale extends Model
 
     protected $casts = [
         'uuid'                 => 'string',
+        'status'               => 'string',
+        'source'               => 'string',
         'invoice_sequence'     => 'integer',
         'cost_center_id'       => 'integer',
+        'confirmed_by'         => 'integer',
+        'confirmed_at'         => 'datetime',
         'invoice_date'         => 'datetime',
         'subtotal'             => 'float',
         'discount_amount'      => 'float',
@@ -82,6 +96,14 @@ class Sale extends Model
             // توليد معرف الوصول الآمن غير القابل للتخمين
             if (empty($sale->uuid)) {
                 $sale->uuid = (string) Str::uuid();
+            }
+
+            if (empty($sale->status)) {
+                $sale->status = self::STATUS_CONFIRMED;
+            }
+
+            if (empty($sale->source)) {
+                $sale->source = self::SOURCE_WEB;
             }
 
             $documentCode = $sale->invoice_type === 'return'
@@ -175,6 +197,34 @@ class Sale extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
+    }
+
+    /**
+     * المستخدم الذي اعتمد ورحّل الفاتورة
+     */
+    public function confirmer(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'confirmed_by');
+    }
+
+    public function isDraft(): bool
+    {
+        return $this->status === self::STATUS_DRAFT;
+    }
+
+    public function isConfirmed(): bool
+    {
+        return ($this->status ?? self::STATUS_CONFIRMED) === self::STATUS_CONFIRMED;
+    }
+
+    public function scopeConfirmed($query)
+    {
+        return $query->where($this->getTable() . '.status', self::STATUS_CONFIRMED);
+    }
+
+    public function scopeDraft($query)
+    {
+        return $query->where($this->getTable() . '.status', self::STATUS_DRAFT);
     }
 
     /**

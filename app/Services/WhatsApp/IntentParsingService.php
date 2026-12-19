@@ -60,6 +60,19 @@ class IntentParsingService
             return $quickResult;
         }
 
+        // 1.5 المسار السريع لاستعلام سعر وتوفر صنف (0 توكن)
+        if (preg_match('/^(?:سعر\s+وتوفر|توفر\s+وسعر|استعلام\s+صنف)\s+(.+)$/u', $cleanedMessage, $matches)) {
+            return [
+                'intent'     => 'rep_item_inquiry',
+                'branch'     => 'all',
+                'period'     => null,
+                'date'       => null,
+                'item_name'  => trim($matches[1]),
+                'party_name' => null,
+                'party_type' => 'all',
+            ];
+        }
+
         // 2. فحص التحيات والمجاملات وتوجيهها لدليل التعليمات (0 توكن)
         if ($this->isGreeting($cleanedMessage)) {
             return [
@@ -133,7 +146,7 @@ class IntentParsingService
                     ['role' => 'user', 'content' => $userPayload],
                 ],
                 'temperature'     => 0.0,
-                'max_tokens'      => 150,
+                'max_tokens'      => 450,
                 'response_format' => ['type' => 'json_object'],
             ]);
 
@@ -164,13 +177,16 @@ class IntentParsingService
         return <<<PROMPT
 Parse ERP queries into JSON only:
 {
-  "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|low_stock|latest_invoice|help_menu|unknown",
+  "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|rep_item_inquiry|low_stock|latest_invoice|create_sale_draft|help_menu|unknown",
   "branch": "omd|madani|port1|port2|all",
   "period": "today|yesterday|this_week|last_week|this_month|last_month|null",
   "date": "YYYY-MM-DD|null",
   "item_name": "clean string|null",
   "party_name": "clean string|null",
-  "party_type": "customer|supplier|all"
+  "party_type": "customer|supplier|all",
+  "customer_name": "clean string|null",
+  "payment_type": "cash|card|credit|null",
+  "items": [{"name": "clean item name", "qty": 1, "unit": "unit name|null"}]
 }
 
 Branch aliases:
@@ -186,17 +202,21 @@ Rules:
 3. If explicit date given, parse to YYYY-MM-DD.
 4. "ديون العملاء", "ارصدة العملاء", "كبار العملاء" -> intent: "top_debtors".
 5. "مستحقات الموردين", "ديون الموردين", "ارصدة الموردين" -> intent: "top_creditors".
-6. If user asks for instructions, commands or help, return intent=help_menu.
-7. Return JSON only. No explanations.
+6. When user wants to create a draft sale/order/invoice (e.g. "فاتورة لـ...", "مسودة فاتورة...", "طلبية لـ..."), return intent="create_sale_draft", set customer_name, payment_type (cash/card/credit or null), and items array [{name, qty, unit}].
+7. When user asks for selling price, availability, or expiry of an item (e.g. "سعر وتوفر ...", "سعر ...", "صلاحية ..."), return intent="rep_item_inquiry" and set item_name.
+8. If user asks for instructions, commands or help, return intent=help_menu.
+9. Return JSON only. No explanations.
 PROMPT;
     }
 
     /**
-     * تنظيف وضبط مدخلات الرسالة
+     * تنظيف وضبط مدخلات الرسالة (مع السماح بمسودات الفواتير متعددة الأسطر)
      */
     protected function sanitizeInput(string $text): string
     {
-        $text = preg_replace('/\s+/u', ' ', $text);
-        return trim(mb_substr((string) $text, 0, 150));
+        $text = preg_replace('/\R+/u', "\n", $text);
+        $text = preg_replace('/[ \t]+/u', ' ', (string) $text);
+
+        return trim(mb_substr((string) $text, 0, 800));
     }
 }

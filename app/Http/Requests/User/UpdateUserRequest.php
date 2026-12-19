@@ -16,6 +16,14 @@ class UpdateUserRequest extends FormRequest
         return true;
     }
 
+    protected function prepareForValidation(): void
+    {
+        if ($this->has('phone')) {
+            $normalized = User::normalizePhoneNumber($this->input('phone'));
+            $this->merge(['phone' => $normalized !== '' ? $normalized : null]);
+        }
+    }
+
     public function rules(): array
     {
         $user = $this->route('user');
@@ -36,16 +44,23 @@ class UpdateUserRequest extends FormRequest
                 'max:255',
                 Rule::unique('users', 'email')->ignore($userId),
             ],
+            'phone'         => [
+                'nullable',
+                'string',
+                'max:30',
+                Rule::unique('users', 'phone')->whereNull('deleted_at')->ignore($userId),
+            ],
             'password'      => ['nullable', 'confirmed', Password::defaults()],
             'roles'         => 'required|array',
             'roles.*'       => 'string|exists:roles,name,guard_name,api',
             'type'          => 'required|string|in:regular,designer,technician',
 
             // التحقق من صحة وجود المعرفات عند التحديث
-            'store_id'      => 'nullable|exists:stores,id',
-            'treasury_id'   => 'nullable|exists:treasuries,id',
-            'bank_id'        => 'nullable|exists:banks,id',
-            'cost_center_id' => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
+            'store_id'                => 'nullable|exists:stores,id',
+            'treasury_id'             => 'nullable|exists:treasuries,id',
+            'bank_id'                 => 'nullable|exists:banks,id',
+            'cost_center_id'          => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
+            'sales_representative_id' => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
 
             // ضبط التحكم بالمخزون
             'stock_control'  => 'nullable|boolean',

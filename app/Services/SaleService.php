@@ -23,6 +23,7 @@ use App\Services\InvoicePdfService;
 use App\Services\LicenseService;
 use App\Services\BatchStockService;
 use App\Services\InstallmentService;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Carbon\Carbon;
@@ -58,7 +59,7 @@ class SaleService
      */
     public function getPaginatedSales(array $filters = [], int $perPage = 15)
     {
-        $relations = ['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'items.item', 'items.itemUnit.unit', 'treasury', 'bank'];
+        $relations = ['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'confirmer', 'items.item', 'items.itemUnit.unit', 'treasury', 'bank'];
 
         if (Setting::get('inventory_enable_batches', false)) {
             $relations[] = 'items.batch';
@@ -81,6 +82,14 @@ class SaleService
 
         if (!empty($filters['invoice_type'])) {
             $query->where('invoice_type', $filters['invoice_type']);
+        }
+
+        if (!empty($filters['status'])) {
+            $query->where('status', $filters['status']);
+        }
+
+        if (!empty($filters['source'])) {
+            $query->where('source', $filters['source']);
         }
 
         if (!empty($filters['store_id'])) {
@@ -122,6 +131,7 @@ class SaleService
 
         $records = Sale::query()
             ->select(['id', 'invoice_type', 'payment_type', 'cash_amount', 'bank_amount', 'grand_total'])
+            ->where('status', Sale::STATUS_CONFIRMED)
             ->where('user_id', $userId)
             ->whereDate('invoice_date', $targetDate)
             ->get();
@@ -186,7 +196,7 @@ class SaleService
     }
 
     /**
-     * معالجة وحفظ فاتورة مبيعات أو مرتجع جديدة بالكامل وتفكيك الأصناف التجميعية والتشغيلات (FEFO) والأقساط
+     * معالجة وحفظ فاتورة مبيعات أو مرتجع جديدة بالكامل (مسودة بدون أثر، أو مؤكدة بترحيل فوري كامل)
      */
     public function createSale(array $data, int $userId): Sale
     {
@@ -194,35 +204,40 @@ class SaleService
         $this->licenseService->ensureActiveLicense();
 
         return DB::transaction(function () use ($data, $userId) {
-            $saleData = array_merge($data, ['user_id' => $userId]);
+            $status = $data['status'] ?? Sale::STATUS_CONFIRMED;
+            $source = $data['source'] ?? Sale::SOURCE_WEB;
+            $isConfirmed = $status === Sale::STATUS_CONFIRMED;
+
+            $saleData = array_merge($data, [
+                'user_id'      => $userId,
+                'status'       => $status,
+                'source'       => $source,
+                'confirmed_by' => $isConfirmed ? $userId : null,
+                'confirmed_at' => $isConfirmed ? now() : null,
+            ]);
+
             $items = $saleData['items'];
             $installmentsData = $saleData['installments'] ?? null;
             $storeId = (int) $saleData['store_id'];
             $invoiceType = $saleData['invoice_type'] ?? 'sale';
-            $today = Carbon::today()->toDateString();
 
-            // فحص المخزون قبل إنشاء الفاتورة وحجز الكميات
-            $this->validateStockAvailability(
-                $items,
-                $storeId,
-                $invoiceType,
-                $userId
-            );
+            if ($isConfirmed) {
+                $this->assertConfirmedPaymentChannels($saleData);
+
+                // فحص المخزون قبل إنشاء الفاتورة المؤكدة وحجز الكميات
+                $this->validateStockAvailability(
+                    $items,
+                    $storeId,
+                    $invoiceType,
+                    $userId
+                );
+            }
 
             unset($saleData['items'], $saleData['installments']);
             $saleData = array_merge($saleData, $this->resolveSalesRepresentativeCommission($saleData));
             $sale = Sale::create($saleData);
 
-            // تجهيز سجل المرتجعات السابقة للفاتورة الأم في حال كان المستند مرتجع مبيعات
-            $parentSale = null;
-            $alreadyReturnedByBatch = [];
-            if ($invoiceType === 'return' && !empty($sale->parent_id)) {
-                $parentSale = Sale::with('items.batchAllocations')->find($sale->parent_id);
-                if ($parentSale) {
-                    $alreadyReturnedByBatch = $this->calculateReturnedBaseByBatch((int) $sale->parent_id);
-                }
-            }
-
+            $createdItemsMeta = [];
             foreach ($items as $item) {
                 $itemUnit = ItemUnit::with(['unit', 'item.baseUnit'])
                     ->where('item_id', $item['item_id'])
@@ -233,6 +248,9 @@ class SaleService
                 $saleItem = $sale->items()->create([
                     'item_id'         => $item['item_id'],
                     'item_unit_id'    => $itemUnit->id,
+                    'item_batch_id'   => !empty($item['item_batch_id']) ? (int) $item['item_batch_id'] : null,
+                    'batch_number'    => $item['batch_number'] ?? null,
+                    'expiry_date'     => $item['expiry_date'] ?? null,
                     'quantity'        => $item['quantity'],
                     'unit_price'      => $item['unit_price'],
                     'price_type'      => $item['price_type'] ?? 'default',
@@ -241,195 +259,107 @@ class SaleService
                     'grand_total'     => $item['grand_total'],
                 ]);
 
-                $quantity = (float) $item['quantity'];
-                $unitFactor = (float) $itemUnit->conversion_factor;
-                $baseQuantity = round($quantity * $unitFactor, 4);
-                $unitName = $itemUnit->unit->name ?? 'حبة';
-
-                // 1. الأصناف التجميعية
-                if ($itemUnit->item && $itemUnit->item->is_composite) {
-                    $components = ItemComponent::where('parent_item_id', $itemUnit->item_id)->get();
-
-                    foreach ($components as $component) {
-                        $childItem = Item::find($component->child_item_id);
-                        if (!$childItem) continue;
-
-                        $childBaseUnit = ItemUnit::with('unit')
-                            ->where('item_id', $childItem->id)
-                            ->where('unit_id', $childItem->base_unit_id)
-                            ->first();
-
-                        if (!$childBaseUnit) continue;
-
-                        $componentQtyCalculated = $quantity * $unitFactor * (float) $component->quantity;
-                        $qty = $sale->invoice_type === 'sale' ? -$componentQtyCalculated : $componentQtyCalculated;
-                        $childUnitName = $childBaseUnit->unit->name ?? 'حبة';
-
-                        $this->stockService->recordMovement(
-                            $childItem->id,
-                            $sale->store_id,
-                            $childBaseUnit->id,
-                            $sale->invoice_type === 'sale' ? 'sales' : 'adjustment',
-                            $sale->invoice_number,
-                            $childUnitName,
-                            $qty,
-                            1.0,
-                            (float) $childBaseUnit->cost,
-                            $sale->notes
-                        );
-                    }
-                } elseif ($itemUnit->item && $itemUnit->item->usesBatchTracking()) {
-                    // 2. الأصناف الخاضعة لنظام التشغيلات وتواريخ الصلاحية (Batch & FEFO)
-                    $preferredBatchId = !empty($item['item_batch_id']) ? (int) $item['item_batch_id'] : null;
-
-                    if ($sale->invoice_type === 'sale') {
-                        $allocations = $this->batchService->allocateForSale(
-                            (int) $item['item_id'],
-                            $storeId,
-                            $baseQuantity,
-                            $preferredBatchId,
-                            $today
-                        );
-                    } else {
-                        $allocations = $this->batchService->allocateForSaleReturn(
-                            (int) $item['item_id'],
-                            $storeId,
-                            $baseQuantity,
-                            $parentSale,
-                            $preferredBatchId,
-                            $item['batch_number'] ?? null,
-                            $item['expiry_date'] ?? null,
-                            $alreadyReturnedByBatch
-                        );
-
-                        foreach ($allocations as $alloc) {
-                            $bId = (int) $alloc['batch']->id;
-                            $alreadyReturnedByBatch[$bId] = ($alreadyReturnedByBatch[$bId] ?? 0.0) + (float) $alloc['base_quantity'];
-                        }
-                    }
-
-                    $this->persistSaleItemBatchAllocations(
-                        $sale,
-                        $saleItem,
-                        $itemUnit,
-                        $allocations,
-                        (float) $item['unit_price']
-                    );
-                } else {
-                    // 3. الأصناف العادية غير الخاضعة للباتش: خصم/إضافة الكمية الصريحة مباشرة
-                    $qty = $sale->invoice_type === 'sale' ? -$quantity : $quantity;
-
-                    $this->stockService->recordMovement(
-                        $item['item_id'],
-                        $sale->store_id,
-                        $itemUnit->id,
-                        $sale->invoice_type === 'sale' ? 'sales' : 'adjustment',
-                        $sale->invoice_number,
-                        $unitName,
-                        $qty,
-                        $unitFactor,
-                        $item['unit_price'],
-                        $sale->notes
-                    );
-                }
+                $createdItemsMeta[] = [
+                    'sale_item'     => $saleItem,
+                    'item_unit'     => $itemUnit,
+                    'item_batch_id' => !empty($item['item_batch_id']) ? (int) $item['item_batch_id'] : null,
+                    'batch_number'  => $item['batch_number'] ?? null,
+                    'expiry_date'   => $item['expiry_date'] ?? null,
+                ];
             }
 
-            $journalEntry = $this->generateJournalEntry($sale);
-            $sale->update(['journal_entry_id' => $journalEntry->id]);
-
-            // حفظ جدول الأقساط لفاتورة المبيعات الآجلة أو تطبيق الخصم العكسي عند مرتجع المبيعات الآجل
-            if ($sale->invoice_type === 'sale') {
-                $this->installmentService->syncSaleInstallments($sale, $installmentsData);
-            } elseif ($sale->invoice_type === 'return' && !empty($sale->parent_id)) {
-                $targetParentSale = $parentSale ?? Sale::find($sale->parent_id);
-                if ($targetParentSale) {
-                    $this->installmentService->recalculateSaleReturnsOnInstallments($targetParentSale);
-                }
+            // تطبيق الأثر المخزني والمالي والأقساط فقط عند التأكيد
+            if ($isConfirmed) {
+                $this->applyConfirmedEffects(
+                    $sale,
+                    $createdItemsMeta,
+                    $installmentsData
+                );
             }
 
-            $relations = ['items.itemUnit.unit', 'salesRepresentative'];
-            if (Setting::get('inventory_enable_batches', false)) {
-                $relations[] = 'items.batch';
-                $relations[] = 'items.batchAllocations';
-            }
-            if (Setting::get('sales_enable_installments', false)) {
-                $relations[] = 'installments';
-            }
-
-            return $sale->load($relations);
+            return $sale->load($this->saleDisplayRelations());
         });
     }
 
     /**
-     * معالجة تعديل وتحديث فاتورة مبيعات قائمة
+     * معالجة تعديل وتحديث فاتورة مبيعات قائمة (مسودة أو مؤكدة، أو ترقية مسودة إلى مؤكدة)
      */
-    public function updateSale(Sale $sale, array $data): Sale
+    public function updateSale(Sale $sale, array $data, ?int $actorUserId = null): Sale
     {
         // فحص صلاحية الترخيص ومنع التعديل أثناء وضع القراءة فقط
         $this->licenseService->ensureActiveLicense();
 
-        return DB::transaction(function () use ($sale, $data) {
-            // منع تعديل فاتورة مبيعات خاضعة للتشغيلات إذا كان عليها مرتجع قائم لحماية دقة أرصدة الباتشات
-            $this->assertBatchTrackedSaleHasNoActiveReturns($sale, 'تعديل');
+        return DB::transaction(function () use ($sale, $data, $actorUserId) {
+            $wasConfirmed = $sale->isConfirmed();
+            $targetStatus = $data['status'] ?? ($sale->status ?? Sale::STATUS_CONFIRMED);
+
+            if ($wasConfirmed && $targetStatus === Sale::STATUS_DRAFT) {
+                throw new Exception('لا يمكن إعادة فاتورة مبيعات مؤكدة ومرحّلة إلى وضع المسودة.');
+            }
 
             $oldInvoiceType = $sale->invoice_type;
             $oldParentId = $sale->parent_id ? (int) $sale->parent_id : null;
 
-            // التقاط كميات التشغيلات المخصصة سابقاً في الفاتورة قبل مسحها لحماية الفواتير التي انتهت صلاحية باتشها بعد البيع
             $reusableBatchCaps = [];
-            if ($sale->invoice_type === 'sale') {
-                $oldAllocations = SaleItemBatch::where('sale_id', $sale->id)->get();
-                foreach ($oldAllocations as $oldAlloc) {
-                    $bId = (int) $oldAlloc->item_batch_id;
-                    $reusableBatchCaps[$bId] = ($reusableBatchCaps[$bId] ?? 0.0) + (float) $oldAlloc->base_quantity;
+            $affectedBatchIds = [];
+            $existingEntry = null;
+
+            if ($wasConfirmed) {
+                // منع تعديل فاتورة مبيعات خاضعة للتشغيلات إذا كان عليها مرتجع قائم لحماية دقة أرصدة الباتشات
+                $this->assertBatchTrackedSaleHasNoActiveReturns($sale, 'تعديل');
+
+                // التقاط كميات التشغيلات المخصصة سابقاً في الفاتورة قبل مسحها لحماية الفواتير التي انتهت صلاحية باتشها بعد البيع
+                if ($sale->invoice_type === 'sale') {
+                    $oldAllocations = SaleItemBatch::where('sale_id', $sale->id)->get();
+                    foreach ($oldAllocations as $oldAlloc) {
+                        $bId = (int) $oldAlloc->item_batch_id;
+                        $reusableBatchCaps[$bId] = ($reusableBatchCaps[$bId] ?? 0.0) + (float) $oldAlloc->base_quantity;
+                    }
                 }
+
+                // حذف تخصيصات التشغيلات القديمة نهائياً قبل إعادة بناء السطور
+                SaleItemBatch::where('sale_id', $sale->id)->forceDelete();
+
+                // 1. إعادة ترصيد المخزون القديم لحساب الرصيد الحقيقي واستلام التشغيلات المتأثرة
+                $affectedBatchIds = $this->stockService->clearDocumentMovements($sale->invoice_number);
+
+                // الاحتفاظ بالقيد الحالي لتحديث أسطره بدلاً من حذف رأسه وإنشاء قيد جديد
+                $existingEntry = $sale->journal_entry_id
+                    ? JournalEntry::with('lines')->find($sale->journal_entry_id)
+                    : null;
             }
-
-            // حذف تخصيصات التشغيلات القديمة نهائياً قبل إعادة بناء السطور
-            SaleItemBatch::where('sale_id', $sale->id)->forceDelete();
-
-            // 1. إعادة ترصيد المخزون القديم لحساب الرصيد الحقيقي واستلام التشغيلات المتأثرة
-            $affectedBatchIds = $this->stockService->clearDocumentMovements($sale->invoice_number);
-
-            // الاحتفاظ بالقيد الحالي لتحديث أسطره بدلاً من حذف رأسه وإنشاء قيد جديد
-            $existingEntry = $sale->journal_entry_id
-                ? JournalEntry::with('lines')->find($sale->journal_entry_id)
-                : null;
 
             $items = $data['items'];
             $installmentsData = $data['installments'] ?? null;
             $targetStoreId = (int) ($data['store_id'] ?? $sale->store_id);
             $invoiceType = $data['invoice_type'] ?? $sale->invoice_type;
-            $today = Carbon::today()->toDateString();
 
-            // 2. فحص المخزون المتاح بعد تفريغ الحركات القديمة
-            $this->validateStockAvailability(
-                $items,
-                $targetStoreId,
-                $invoiceType,
-                $sale->user_id,
-                $reusableBatchCaps
-            );
+            if ($targetStatus === Sale::STATUS_CONFIRMED) {
+                $this->assertConfirmedPaymentChannels($data, $sale);
+
+                // 2. فحص المخزون المتاح بعد تفريغ الحركات القديمة (إن وجدت)
+                $this->validateStockAvailability(
+                    $items,
+                    $targetStoreId,
+                    $invoiceType,
+                    $actorUserId ?? $sale->user_id,
+                    $reusableBatchCaps
+                );
+            }
 
             unset($data['items'], $data['installments']);
+            $data['status'] = $targetStatus;
+            if (!$wasConfirmed && $targetStatus === Sale::STATUS_CONFIRMED) {
+                $data['confirmed_by'] = $actorUserId ?? Auth::id() ?? $sale->user_id;
+                $data['confirmed_at'] = now();
+            }
+
             $data = array_merge($data, $this->resolveSalesRepresentativeCommission($data, $sale));
             $sale->update($data);
 
             $sale->items()->delete();
 
-            // تجهيز سجل المرتجعات الأخرى (مع استبعاد الفاتورة الحالية) في حال كان المستند مرتجع مبيعات
-            $parentSale = null;
-            $alreadyReturnedByBatch = [];
-            if ($invoiceType === 'return' && !empty($sale->parent_id)) {
-                $parentSale = Sale::with('items.batchAllocations')->find($sale->parent_id);
-                if ($parentSale) {
-                    $alreadyReturnedByBatch = $this->calculateReturnedBaseByBatch((int) $sale->parent_id, (int) $sale->id);
-                }
-            }
-
-            $remainingReusableCaps = $reusableBatchCaps;
-            $newlyTouchedBatchIds = [];
-
+            $createdItemsMeta = [];
             foreach ($items as $item) {
                 $itemUnit = ItemUnit::with(['unit', 'item.baseUnit'])
                     ->where('item_id', $item['item_id'])
@@ -439,6 +369,9 @@ class SaleService
                 $saleItem = $sale->items()->create([
                     'item_id'         => $item['item_id'],
                     'item_unit_id'    => $itemUnit->id,
+                    'item_batch_id'   => !empty($item['item_batch_id']) ? (int) $item['item_batch_id'] : null,
+                    'batch_number'    => $item['batch_number'] ?? null,
+                    'expiry_date'     => $item['expiry_date'] ?? null,
                     'quantity'        => $item['quantity'],
                     'unit_price'      => $item['unit_price'],
                     'price_type'      => $item['price_type'] ?? 'default',
@@ -447,150 +380,340 @@ class SaleService
                     'grand_total'     => $item['grand_total'],
                 ]);
 
-                $quantity = (float) $item['quantity'];
-                $unitFactor = (float) $itemUnit->conversion_factor;
-                $baseQuantity = round($quantity * $unitFactor, 4);
-                $unitName = $itemUnit->unit->name ?? 'حبة';
-
-                if ($itemUnit->item && $itemUnit->item->is_composite) {
-                    $components = ItemComponent::where('parent_item_id', $itemUnit->item_id)->get();
-
-                    foreach ($components as $component) {
-                        $childItem = Item::find($component->child_item_id);
-                        if (!$childItem) continue;
-
-                        $childBaseUnit = ItemUnit::with('unit')
-                            ->where('item_id', $childItem->id)
-                            ->where('unit_id', $childItem->base_unit_id)
-                            ->first();
-
-                        if (!$childBaseUnit) continue;
-
-                        $componentQtyCalculated = $quantity * $unitFactor * (float) $component->quantity;
-                        $qty = $sale->invoice_type === 'sale' ? -$componentQtyCalculated : $componentQtyCalculated;
-                        $childUnitName = $childBaseUnit->unit->name ?? 'حبة';
-
-                        $this->stockService->recordMovement(
-                            $childItem->id,
-                            $sale->store_id,
-                            $childBaseUnit->id,
-                            $sale->invoice_type === 'sale' ? 'sales' : 'adjustment',
-                            $sale->invoice_number,
-                            $childUnitName,
-                            $qty,
-                            1.0,
-                            (float) $childBaseUnit->cost,
-                            $sale->notes
-                        );
-                    }
-                } elseif ($itemUnit->item && $itemUnit->item->usesBatchTracking()) {
-                    $preferredBatchId = !empty($item['item_batch_id']) ? (int) $item['item_batch_id'] : null;
-
-                    if ($sale->invoice_type === 'sale') {
-                        $allocations = $this->batchService->allocateForSale(
-                            (int) $item['item_id'],
-                            $targetStoreId,
-                            $baseQuantity,
-                            $preferredBatchId,
-                            $today,
-                            $remainingReusableCaps
-                        );
-
-                        foreach ($allocations as $alloc) {
-                            $bId = (int) $alloc['batch']->id;
-                            $newlyTouchedBatchIds[] = $bId;
-                            if (isset($remainingReusableCaps[$bId])) {
-                                $remainingReusableCaps[$bId] = max(0.0, round($remainingReusableCaps[$bId] - (float) $alloc['base_quantity'], 4));
-                            }
-                        }
-                    } else {
-                        $allocations = $this->batchService->allocateForSaleReturn(
-                            (int) $item['item_id'],
-                            $targetStoreId,
-                            $baseQuantity,
-                            $parentSale,
-                            $preferredBatchId,
-                            $item['batch_number'] ?? null,
-                            $item['expiry_date'] ?? null,
-                            $alreadyReturnedByBatch
-                        );
-
-                        foreach ($allocations as $alloc) {
-                            $bId = (int) $alloc['batch']->id;
-                            $newlyTouchedBatchIds[] = $bId;
-                            $alreadyReturnedByBatch[$bId] = ($alreadyReturnedByBatch[$bId] ?? 0.0) + (float) $alloc['base_quantity'];
-                        }
-                    }
-
-                    $this->persistSaleItemBatchAllocations(
-                        $sale,
-                        $saleItem,
-                        $itemUnit,
-                        $allocations,
-                        (float) $item['unit_price']
-                    );
-                } else {
-                    $qty = $sale->invoice_type === 'sale' ? -$quantity : $quantity;
-
-                    $this->stockService->recordMovement(
-                        $item['item_id'],
-                        $sale->store_id,
-                        $itemUnit->id,
-                        $sale->invoice_type === 'sale' ? 'sales' : 'adjustment',
-                        $sale->invoice_number,
-                        $unitName,
-                        $qty,
-                        $unitFactor,
-                        $item['unit_price'],
-                        $sale->notes
-                    );
-                }
+                $createdItemsMeta[] = [
+                    'sale_item'     => $saleItem,
+                    'item_unit'     => $itemUnit,
+                    'item_batch_id' => !empty($item['item_batch_id']) ? (int) $item['item_batch_id'] : null,
+                    'batch_number'  => $item['batch_number'] ?? null,
+                    'expiry_date'   => $item['expiry_date'] ?? null,
+                ];
             }
 
-            // التحقق المؤجل من عدم انخفاض رصيد أي تشغيلة تحت الصفر (خاصة عند تقليص مرتجع مبيعات تم بيع كمياته لاحقاً)
-            $this->batchService->assertBatchesNonNegative(
-                array_merge($affectedBatchIds, $newlyTouchedBatchIds)
-            );
+            if ($targetStatus === Sale::STATUS_CONFIRMED) {
+                $newlyTouchedBatchIds = $this->applyConfirmedEffects(
+                    $sale,
+                    $createdItemsMeta,
+                    $installmentsData,
+                    $existingEntry,
+                    $reusableBatchCaps,
+                    $oldParentId,
+                    $oldInvoiceType
+                );
 
-            $newEntry = $this->generateJournalEntry($sale, $existingEntry);
-            $sale->update(['journal_entry_id' => $newEntry->id]);
-
-            // مزامنة جدول الأقساط عند تعديل فاتورة البيع أو إعادة احتساب أثر المرتجع الآجل
-            if ($sale->invoice_type === 'sale') {
-                $this->installmentService->syncSaleInstallments($sale, $installmentsData);
-            } else {
-                if ($oldInvoiceType === 'return' && $oldParentId && $oldParentId !== (int) $sale->parent_id) {
-                    $oldParentSale = Sale::find($oldParentId);
-                    if ($oldParentSale) {
-                        $this->installmentService->recalculateSaleReturnsOnInstallments($oldParentSale);
-                    }
-                }
-                if (!empty($sale->parent_id)) {
-                    $targetParentSale = $parentSale ?? Sale::find($sale->parent_id);
-                    if ($targetParentSale) {
-                        $this->installmentService->recalculateSaleReturnsOnInstallments($targetParentSale);
-                    }
-                }
+                // التحقق المؤجل من عدم انخفاض رصيد أي تشغيلة تحت الصفر
+                $this->batchService->assertBatchesNonNegative(
+                    array_merge($affectedBatchIds, $newlyTouchedBatchIds)
+                );
             }
 
             // مسح كاش الـ PDF القديم ليعاد توليد الفاتورة بالبيانات الجديدة فور فتحها
             $this->pdfService->clearPdfCache($sale);
 
-            $relations = ['items.itemUnit.unit', 'salesRepresentative'];
-            if (Setting::get('inventory_enable_batches', false)) {
-                $relations[] = 'items.batch';
-                $relations[] = 'items.batchAllocations';
-            }
-            if (Setting::get('sales_enable_installments', false)) {
-                $relations[] = 'installments';
-            }
-
-            return $sale->load($relations);
+            return $sale->load($this->saleDisplayRelations());
         });
     }
 
     /**
-     * حذف أرشيفي لفاتورة المبيعات مع تصفية أثرها المخزني والمالي وتخصيصات التشغيلات والأقساط
+     * اعتماد وترحيل مسودة فاتورة مبيعات مباشرة (خصم المخزون + تخصيص الباتشات + توليد القيد المحاسبي)
+     */
+    public function confirmSale(Sale $sale, int $userId): Sale
+    {
+        $this->licenseService->ensureActiveLicense();
+
+        return DB::transaction(function () use ($sale, $userId) {
+            /** @var Sale $lockedSale */
+            $lockedSale = Sale::with('items')
+                ->lockForUpdate()
+                ->findOrFail($sale->id);
+
+            if ($lockedSale->isConfirmed()) {
+                throw new Exception('هذه الفاتورة مؤكدة ومرحّلة مسبقاً.');
+            }
+
+            if ($lockedSale->items->isEmpty()) {
+                throw new Exception('لا يمكن اعتماد فاتورة لا تحتوي على أي أصناف.');
+            }
+
+            $this->assertConfirmedPaymentChannels($lockedSale->toArray(), $lockedSale);
+
+            $itemsPayload = [];
+            $createdItemsMeta = [];
+
+            foreach ($lockedSale->items as $index => $saleItem) {
+                $rowNumber = $index + 1;
+                if ((float) $saleItem->quantity <= 0) {
+                    throw new Exception("السطر رقم ({$rowNumber}): لا يمكن اعتماد كمية صفر أو أقل.");
+                }
+
+                $itemUnit = ItemUnit::with(['unit', 'item.baseUnit'])
+                    ->where('item_id', $saleItem->item_id)
+                    ->where('id', $saleItem->item_unit_id)
+                    ->firstOrFail();
+
+                $itemsPayload[] = [
+                    'item_id'      => $saleItem->item_id,
+                    'item_unit_id' => $saleItem->item_unit_id,
+                    'quantity'     => (float) $saleItem->quantity,
+                    'unit_price'   => (float) $saleItem->unit_price,
+                ];
+
+                $createdItemsMeta[] = [
+                    'sale_item'     => $saleItem,
+                    'item_unit'     => $itemUnit,
+                    'item_batch_id' => $saleItem->item_batch_id ? (int) $saleItem->item_batch_id : null,
+                    'batch_number'  => $saleItem->batch_number,
+                    'expiry_date'   => $saleItem->expiry_date?->format('Y-m-d'),
+                ];
+            }
+
+            $this->validateStockAvailability(
+                $itemsPayload,
+                (int) $lockedSale->store_id,
+                $lockedSale->invoice_type,
+                $userId
+            );
+
+            $commissionData = $this->resolveSalesRepresentativeCommission($lockedSale->toArray(), $lockedSale);
+
+            $lockedSale->update(array_merge($commissionData, [
+                'status'       => Sale::STATUS_CONFIRMED,
+                'confirmed_by' => $userId,
+                'confirmed_at' => now(),
+            ]));
+
+            $this->applyConfirmedEffects($lockedSale, $createdItemsMeta);
+
+            $this->pdfService->clearPdfCache($lockedSale);
+
+            return $lockedSale->load($this->saleDisplayRelations());
+        });
+    }
+
+    /**
+     * التحقق من توفر قنوات التحصيل المطلوبة (خزينة للنقدي / بنك للبطاقة) عند تأكيد الفاتورة
+     */
+    protected function assertConfirmedPaymentChannels(array $data, ?Sale $existingSale = null): void
+    {
+        $invoiceType = $data['invoice_type'] ?? ($existingSale?->invoice_type ?? 'sale');
+        $paymentType = $data['payment_type'] ?? ($existingSale?->payment_type ?? 'cash');
+        $grandTotal = round((float) ($data['grand_total'] ?? ($existingSale?->grand_total ?? 0)), 2);
+
+        $hasCash = array_key_exists('cash_amount', $data) && $data['cash_amount'] !== null;
+        $hasBank = array_key_exists('bank_amount', $data) && $data['bank_amount'] !== null;
+
+        if ($invoiceType === 'sale' && ($hasCash || $hasBank)) {
+            $cashAmount = round((float) ($data['cash_amount'] ?? 0), 2);
+            $bankAmount = round((float) ($data['bank_amount'] ?? 0), 2);
+        } else {
+            $cashAmount = $paymentType === 'cash' ? $grandTotal : 0.0;
+            $bankAmount = $paymentType === 'card' ? $grandTotal : 0.0;
+        }
+
+        $treasuryId = $data['treasury_id'] ?? $existingSale?->treasury_id;
+        $bankId = $data['bank_id'] ?? $existingSale?->bank_id;
+
+        if ($cashAmount > 0 && empty($treasuryId)) {
+            throw ValidationException::withMessages([
+                'treasury_id' => ['يجب تحديد الخزينة النقدية قبل اعتماد الفاتورة النقدية.'],
+            ]);
+        }
+
+        if ($bankAmount > 0 && empty($bankId)) {
+            throw ValidationException::withMessages([
+                'bank_id' => ['يجب تحديد الحساب البنكي قبل اعتماد الفاتورة المدفوعة عبر الشبكة/البنك.'],
+            ]);
+        }
+    }
+
+    /**
+     * تطبيق الآثار المخزنية والمالية والتشغيلات والأقساط لفاتورة مبيعات مؤكدة
+     *
+     * @param  array<int, array{sale_item: \App\Models\SaleItem, item_unit: ItemUnit, item_batch_id: int|null, batch_number: string|null, expiry_date: string|null}>  $createdItemsMeta
+     * @param  array<int, float>  $reusableBatchCaps
+     * @return array<int, int>
+     */
+    protected function applyConfirmedEffects(
+        Sale $sale,
+        array $createdItemsMeta,
+        ?array $installmentsData = null,
+        ?JournalEntry $existingEntry = null,
+        array $reusableBatchCaps = [],
+        ?int $oldParentId = null,
+        ?string $oldInvoiceType = null
+    ): array {
+        $storeId = (int) $sale->store_id;
+        $today = Carbon::today()->toDateString();
+
+        $parentSale = null;
+        $alreadyReturnedByBatch = [];
+        if ($sale->invoice_type === 'return' && !empty($sale->parent_id)) {
+            $parentSale = Sale::with('items.batchAllocations')->find($sale->parent_id);
+            if ($parentSale) {
+                $alreadyReturnedByBatch = $this->calculateReturnedBaseByBatch((int) $sale->parent_id, (int) $sale->id);
+            }
+        }
+
+        $remainingReusableCaps = $reusableBatchCaps;
+        $newlyTouchedBatchIds = [];
+
+        foreach ($createdItemsMeta as $meta) {
+            /** @var \App\Models\SaleItem $saleItem */
+            $saleItem = $meta['sale_item'];
+            /** @var ItemUnit $itemUnit */
+            $itemUnit = $meta['item_unit'];
+
+            $quantity = (float) $saleItem->quantity;
+            $unitFactor = (float) $itemUnit->conversion_factor;
+            $baseQuantity = round($quantity * $unitFactor, 4);
+            $unitName = $itemUnit->unit->name ?? 'حبة';
+
+            // 1. الأصناف التجميعية
+            if ($itemUnit->item && $itemUnit->item->is_composite) {
+                $components = ItemComponent::where('parent_item_id', $itemUnit->item_id)->get();
+
+                foreach ($components as $component) {
+                    $childItem = Item::find($component->child_item_id);
+                    if (!$childItem) {
+                        continue;
+                    }
+
+                    $childBaseUnit = ItemUnit::with('unit')
+                        ->where('item_id', $childItem->id)
+                        ->where('unit_id', $childItem->base_unit_id)
+                        ->first();
+
+                    if (!$childBaseUnit) {
+                        continue;
+                    }
+
+                    $componentQtyCalculated = $quantity * $unitFactor * (float) $component->quantity;
+                    $qty = $sale->invoice_type === 'sale' ? -$componentQtyCalculated : $componentQtyCalculated;
+                    $childUnitName = $childBaseUnit->unit->name ?? 'حبة';
+
+                    $this->stockService->recordMovement(
+                        $childItem->id,
+                        $sale->store_id,
+                        $childBaseUnit->id,
+                        $sale->invoice_type === 'sale' ? 'sales' : 'adjustment',
+                        $sale->invoice_number,
+                        $childUnitName,
+                        $qty,
+                        1.0,
+                        (float) $childBaseUnit->cost,
+                        $sale->notes
+                    );
+                }
+            } elseif ($itemUnit->item && $itemUnit->item->usesBatchTracking()) {
+                // 2. الأصناف الخاضعة لنظام التشغيلات وتواريخ الصلاحية (Batch & FEFO)
+                $preferredBatchId = $meta['item_batch_id'] ?? null;
+
+                if ($sale->invoice_type === 'sale') {
+                    $allocations = $this->batchService->allocateForSale(
+                        (int) $saleItem->item_id,
+                        $storeId,
+                        $baseQuantity,
+                        $preferredBatchId,
+                        $today,
+                        $remainingReusableCaps
+                    );
+
+                    foreach ($allocations as $alloc) {
+                        $bId = (int) $alloc['batch']->id;
+                        $newlyTouchedBatchIds[] = $bId;
+                        if (isset($remainingReusableCaps[$bId])) {
+                            $remainingReusableCaps[$bId] = max(0.0, round($remainingReusableCaps[$bId] - (float) $alloc['base_quantity'], 4));
+                        }
+                    }
+                } else {
+                    $allocations = $this->batchService->allocateForSaleReturn(
+                        (int) $saleItem->item_id,
+                        $storeId,
+                        $baseQuantity,
+                        $parentSale,
+                        $preferredBatchId,
+                        $meta['batch_number'] ?? null,
+                        $meta['expiry_date'] ?? null,
+                        $alreadyReturnedByBatch
+                    );
+
+                    foreach ($allocations as $alloc) {
+                        $bId = (int) $alloc['batch']->id;
+                        $newlyTouchedBatchIds[] = $bId;
+                        $alreadyReturnedByBatch[$bId] = ($alreadyReturnedByBatch[$bId] ?? 0.0) + (float) $alloc['base_quantity'];
+                    }
+                }
+
+                $this->persistSaleItemBatchAllocations(
+                    $sale,
+                    $saleItem,
+                    $itemUnit,
+                    $allocations,
+                    (float) $saleItem->unit_price
+                );
+            } else {
+                // 3. الأصناف العادية غير الخاضعة للباتش
+                $qty = $sale->invoice_type === 'sale' ? -$quantity : $quantity;
+
+                $this->stockService->recordMovement(
+                    $saleItem->item_id,
+                    $sale->store_id,
+                    $itemUnit->id,
+                    $sale->invoice_type === 'sale' ? 'sales' : 'adjustment',
+                    $sale->invoice_number,
+                    $unitName,
+                    $qty,
+                    $unitFactor,
+                    (float) $saleItem->unit_price,
+                    $sale->notes
+                );
+            }
+        }
+
+        $journalEntry = $this->generateJournalEntry($sale, $existingEntry);
+        $sale->update(['journal_entry_id' => $journalEntry->id]);
+
+        // مزامنة جدول الأقساط أو إعادة احتساب أثر المرتجع الآجل
+        if ($sale->invoice_type === 'sale') {
+            $this->installmentService->syncSaleInstallments($sale, $installmentsData);
+        } else {
+            if ($oldInvoiceType === 'return' && $oldParentId && $oldParentId !== (int) $sale->parent_id) {
+                $oldParentSale = Sale::find($oldParentId);
+                if ($oldParentSale) {
+                    $this->installmentService->recalculateSaleReturnsOnInstallments($oldParentSale);
+                }
+            }
+            if (!empty($sale->parent_id)) {
+                $targetParentSale = $parentSale ?? Sale::find($sale->parent_id);
+                if ($targetParentSale) {
+                    $this->installmentService->recalculateSaleReturnsOnInstallments($targetParentSale);
+                }
+            }
+        }
+
+        return $newlyTouchedBatchIds;
+    }
+
+    /**
+     * قائمة العلاقات المعتمدة لتحميل تفاصيل الفاتورة بعد الإنشاء أو التحديث أو الاعتماد
+     *
+     * @return array<int, string>
+     */
+    protected function saleDisplayRelations(): array
+    {
+        $relations = ['items.itemUnit.unit', 'salesRepresentative', 'confirmer'];
+        if (Setting::get('inventory_enable_batches', false)) {
+            $relations[] = 'items.batch';
+            $relations[] = 'items.batchAllocations';
+        }
+        if (Setting::get('sales_enable_installments', false)) {
+            $relations[] = 'installments';
+        }
+
+        return $relations;
+    }
+
+    /**
+     * حذف أرشيفي لفاتورة المبيعات مع تصفية أثرها المخزني والمالي (للفواتير المؤكدة فقط)
      */
     public function deleteSale(Sale $sale): void
     {
@@ -598,29 +721,33 @@ class SaleService
         $this->licenseService->ensureActiveLicense();
 
         DB::transaction(function () use ($sale) {
-            // منع حذف فاتورة مبيعات خاضعة للتشغيلات إذا كان عليها مرتجع قائم لتجنب توليد أرصدة وهمية
-            $this->assertBatchTrackedSaleHasNoActiveReturns($sale, 'حذف');
+            $parentIdForReturn = null;
 
-            // منع حذف فاتورة مبيعات إذا كانت أقساطها مرتبطة بسندات قبض قائمة، وتنظيف الأقساط غير المسدّدة
-            if ($sale->invoice_type === 'sale') {
-                $this->installmentService->assertSaleCanBeDeletedAndCleanup($sale);
-            }
+            if ($sale->isConfirmed()) {
+                // منع حذف فاتورة مبيعات خاضعة للتشغيلات إذا كان عليها مرتجع قائم لتجنب توليد أرصدة وهمية
+                $this->assertBatchTrackedSaleHasNoActiveReturns($sale, 'حذف');
 
-            $parentIdForReturn = ($sale->invoice_type === 'return' && !empty($sale->parent_id))
-                ? (int) $sale->parent_id
-                : null;
+                // منع حذف فاتورة مبيعات إذا كانت أقساطها مرتبطة بسندات قبض قائمة، وتنظيف الأقساط غير المسدّدة
+                if ($sale->invoice_type === 'sale') {
+                    $this->installmentService->assertSaleCanBeDeletedAndCleanup($sale);
+                }
 
-            // منع حذف مرتجع مبيعات أعاد كميات إلى تشغيلة تم بيعها أو صرفها لاحقاً
-            $this->batchService->assertDocumentBatchesCanReverse($sale->invoice_number);
+                $parentIdForReturn = ($sale->invoice_type === 'return' && !empty($sale->parent_id))
+                    ? (int) $sale->parent_id
+                    : null;
 
-            SaleItemBatch::where('sale_id', $sale->id)->delete();
+                // منع حذف مرتجع مبيعات أعاد كميات إلى تشغيلة تم بيعها أو صرفها لاحقاً
+                $this->batchService->assertDocumentBatchesCanReverse($sale->invoice_number);
 
-            $this->stockService->clearDocumentMovements($sale->invoice_number);
+                SaleItemBatch::where('sale_id', $sale->id)->delete();
 
-            if ($sale->journal_entry_id) {
-                $oldEntry = JournalEntry::find($sale->journal_entry_id);
-                if ($oldEntry) {
-                    $this->journalService->deleteEntry($oldEntry);
+                $this->stockService->clearDocumentMovements($sale->invoice_number);
+
+                if ($sale->journal_entry_id) {
+                    $oldEntry = JournalEntry::find($sale->journal_entry_id);
+                    if ($oldEntry) {
+                        $this->journalService->deleteEntry($oldEntry);
+                    }
                 }
             }
 
@@ -629,7 +756,7 @@ class SaleService
 
             $sale->delete();
 
-            // إعادة احتساب أقساط الفاتورة الأم في حال حذف مرتجع مبيعات كان مرتبطاً بها
+            // إعادة احتساب أقساط الفاتورة الأم في حال حذف مرتجع مبيعات مؤكد كان مرتبطاً بها
             if ($parentIdForReturn) {
                 $parentSale = Sale::find($parentIdForReturn);
                 if ($parentSale) {
@@ -656,6 +783,7 @@ class SaleService
 
         $hasActiveReturns = Sale::where('parent_id', $sale->id)
             ->where('invoice_type', 'return')
+            ->where('status', Sale::STATUS_CONFIRMED)
             ->exists();
 
         if ($hasActiveReturns) {
@@ -752,6 +880,7 @@ class SaleService
     {
         $query = Sale::where('parent_id', $parentSaleId)
             ->where('invoice_type', 'return')
+            ->where('status', Sale::STATUS_CONFIRMED)
             ->with('items.batchAllocations');
 
         if ($excludeSaleId !== null) {
@@ -1136,6 +1265,12 @@ class SaleService
     {
         // فحص صلاحية الترخيص ومنع استبدال الخامات أثناء وضع القراءة فقط
         $this->licenseService->ensureActiveLicense();
+
+        if ($sale->isDraft()) {
+            throw ValidationException::withMessages([
+                'sale' => ['لا يمكن تبديل خامات فاتورة في وضع المسودة؛ يرجى تعديل المسودة أو اعتمادها أولاً.'],
+            ]);
+        }
 
         if (Setting::get('inventory_enable_batches', false)) {
             $sale->loadMissing('items.item');

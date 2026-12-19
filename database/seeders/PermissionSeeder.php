@@ -69,8 +69,8 @@ class PermissionSeeder extends Seeder
             // موديول فواتير المشتريات ومردوداتها (مع فصل صلاحية المسودة والاعتماد)
             'purchase.view', 'purchase.create', 'purchase.draft', 'purchase.confirm', 'purchase.update', 'purchase.delete',
 
-            // موديول فواتير المبيعات ومردوداتها ملاءمة خامات الورشة والخصم
-            'sale.view', 'sale.create', 'sale.update', 'sale.delete', 'sale.swap_raw_materials', 'sale.discount',
+            // موديول فواتير المبيعات ومردوداتها ملاءمة خامات الورشة والخصم (مع فصل صلاحية المسودة والاعتماد)
+            'sale.view', 'sale.create', 'sale.draft', 'sale.confirm', 'sale.update', 'sale.delete', 'sale.swap_raw_materials', 'sale.discount',
 
             // موديول جدولة الأقساط وتحصيل السدادات
             'installment.view', 'installment.collect',

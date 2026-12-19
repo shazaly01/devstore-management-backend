@@ -237,8 +237,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('purchases/{purchase}/confirm', [PurchaseController::class, 'confirm'])->name('purchases.confirm');
     Route::apiResource('purchases', PurchaseController::class);
 
-    // مسارات موديول المبيعات ومرتجع الكاشير المدمج (تغطي الإضافة، التعديل الفوري، الحذف، والاستعراض)
+    // مسارات موديول المبيعات ومرتجع الكاشير المدمج (تغطي الإضافة، التعديل الفوري، الاعتماد، الحذف، والاستعراض)
     Route::get('sales/daily-summary', [SaleController::class, 'dailySummary'])->name('sales.daily_summary');
+    Route::post('sales/{sale}/confirm', [SaleController::class, 'confirm'])->name('sales.confirm');
     Route::apiResource('sales', SaleController::class);
 
     // مسارات موديول جدولة الأقساط وتحصيل السدادات وتقارير المديونيات الأسبوعية

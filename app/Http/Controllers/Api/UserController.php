@@ -23,7 +23,7 @@ class UserController extends Controller
     {
         $perPage = $request->get('per_page', 15);
 
-        $users = User::with(['roles', 'store', 'treasury', 'bank', 'costCenter'])
+        $users = User::with(['roles', 'store', 'treasury', 'bank', 'costCenter', 'salesRepresentative'])
             ->when($request->filled('type'), function ($query) use ($request) {
                 $query->where('type', $request->type);
             })
@@ -40,16 +40,18 @@ class UserController extends Controller
         DB::beginTransaction();
         try {
             $userData = [
-                'full_name'     => $validated['full_name'],
-                'username'      => $validated['username'],
-                'email'         => $validated['email'] ?? null,
-                'password'      => Hash::make($validated['password']),
-                'type'          => $validated['type'],
-                'store_id'       => $validated['store_id'] ?? null,
-                'treasury_id'    => $validated['treasury_id'] ?? null,
-                'bank_id'        => $validated['bank_id'] ?? null,
-                'cost_center_id' => $validated['cost_center_id'] ?? null,
-                'stock_control'  => (bool) ($validated['stock_control'] ?? false),
+                'full_name'               => $validated['full_name'],
+                'username'                => $validated['username'],
+                'email'                   => $validated['email'] ?? null,
+                'phone'                   => $validated['phone'] ?? null,
+                'password'                => Hash::make($validated['password']),
+                'type'                    => $validated['type'],
+                'store_id'                => $validated['store_id'] ?? null,
+                'treasury_id'             => $validated['treasury_id'] ?? null,
+                'bank_id'                 => $validated['bank_id'] ?? null,
+                'cost_center_id'          => $validated['cost_center_id'] ?? null,
+                'sales_representative_id' => $validated['sales_representative_id'] ?? null,
+                'stock_control'           => (bool) ($validated['stock_control'] ?? false),
             ];
 
             $user = User::create($userData);
@@ -57,7 +59,7 @@ class UserController extends Controller
             $user->assignRole($validated['roles']);
             DB::commit();
 
-            return new UserResource($user->load(['roles', 'store', 'treasury', 'bank', 'costCenter']));
+            return new UserResource($user->load(['roles', 'store', 'treasury', 'bank', 'costCenter', 'salesRepresentative']));
         } catch (\Exception $e) {
             DB::rollBack();
             return response()->json(['message' => 'Failed to create user.', 'error' => $e->getMessage()], 500);
@@ -66,7 +68,7 @@ class UserController extends Controller
 
     public function show(User $user)
     {
-        return new UserResource($user->load(['roles', 'store', 'treasury', 'bank']));
+        return new UserResource($user->load(['roles', 'store', 'treasury', 'bank', 'costCenter', 'salesRepresentative']));
     }
 
     public function update(UpdateUserRequest $request, User $user)
@@ -79,6 +81,7 @@ class UserController extends Controller
                 'full_name'     => $validated['full_name'],
                 'username'      => $validated['username'],
                 'email'         => $validated['email'] ?? $user->email,
+                'phone'         => array_key_exists('phone', $validated) ? $validated['phone'] : $user->phone,
                 'type'          => $validated['type'],
                 'store_id'       => $validated['store_id'] ?? $user->store_id,
                 'treasury_id'    => $validated['treasury_id'] ?? $user->treasury_id,
@@ -86,6 +89,9 @@ class UserController extends Controller
                 'cost_center_id' => array_key_exists('cost_center_id', $validated)
                     ? $validated['cost_center_id']
                     : $user->cost_center_id,
+                'sales_representative_id' => array_key_exists('sales_representative_id', $validated)
+                    ? $validated['sales_representative_id']
+                    : $user->sales_representative_id,
                 'stock_control'  => isset($validated['stock_control']) 
                     ? (bool) $validated['stock_control'] 
                     : (bool) $user->stock_control,
@@ -100,7 +106,7 @@ class UserController extends Controller
             $user->syncRoles($validated['roles']);
             DB::commit();
 
-            return new UserResource($user->fresh()->load(['roles', 'store', 'treasury', 'bank', 'costCenter']));
+            return new UserResource($user->fresh()->load(['roles', 'store', 'treasury', 'bank', 'costCenter', 'salesRepresentative']));
         } catch (\Exception $e) {
             DB::rollBack();
             return response()->json(['message' => 'Failed to update user.', 'error' => $e->getMessage()], 500);

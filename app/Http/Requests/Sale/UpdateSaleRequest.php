@@ -17,13 +17,22 @@ use Illuminate\Validation\Validator;
 class UpdateSaleRequest extends FormRequest
 {
     /**
-     * التحقق من صلاحية المستخدم لتعديل المستند بناءً على السياسات الأمنية للـ API
+     * التحقق من صلاحية المستخدم لتعديل المستند والتحقق من صلاحية الاعتماد عند تحويل المسودة إلى مؤكدة
      */
     public function authorize(): bool
     {
         $sale = $this->route('sale');
+        $user = $this->user();
 
-        return $sale && $this->user()->can('update', $sale);
+        if (!$sale || !$user->can('update', $sale)) {
+            return false;
+        }
+
+        if ($sale->isDraft() && $this->input('status') === Sale::STATUS_CONFIRMED) {
+            return $user->can('confirm', $sale);
+        }
+
+        return true;
     }
 
     protected function prepareForValidation(): void
@@ -78,30 +87,43 @@ class UpdateSaleRequest extends FormRequest
      */
     public function rules(): array
     {
+        $sale = $this->route('sale');
+        $allowedStatuses = ($sale && $sale->isConfirmed())
+            ? [Sale::STATUS_CONFIRMED]
+            : [Sale::STATUS_DRAFT, Sale::STATUS_CONFIRMED];
+
+        $effectiveStatus = $this->input('status', $sale?->status ?? Sale::STATUS_CONFIRMED);
+
         return [
             // --- قواعد رأس الفاتورة ---
             'invoice_type'       => ['required', Rule::in(['sale', 'return'])],
+            'status'             => ['nullable', Rule::in($allowedStatuses)],
+            'source'             => ['nullable', Rule::in([Sale::SOURCE_WEB, Sale::SOURCE_WHATSAPP])],
             'parent_id'          => [
                 'nullable',
                 Rule::requiredIf($this->invoice_type === 'return'),
-                'exists:sales,id'
+                Rule::exists('sales', 'id')
+                    ->where('status', Sale::STATUS_CONFIRMED)
+                    ->whereNull('deleted_at'),
             ],
             'store_id'           => ['required', 'exists:stores,id'],
             'cost_center_id'     => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
 
-            // الفاتورة القديمة: تعتمد شروط الخزينة والبنك على payment_type.
+            // الفاتورة القديمة: تعتمد شروط الخزينة والبنك على payment_type (ومعفاة عند إبقاء الفاتورة مسودة).
             // الفاتورة الجديدة المرسلة بمبالغ منفصلة: تعتمد الشروط على المبلغ المستخدم فعلياً.
             'treasury_id'        => [
-                Rule::requiredIf(fn () => $this->usesSplitPaymentAmounts()
-                    ? $this->paymentAmountIsPositive('cash_amount')
-                    : $this->payment_type === 'cash'),
+                Rule::requiredIf(fn () => $effectiveStatus !== Sale::STATUS_DRAFT
+                    && ($this->usesSplitPaymentAmounts()
+                        ? $this->paymentAmountIsPositive('cash_amount')
+                        : $this->payment_type === 'cash')),
                 'nullable',
                 'exists:treasuries,id'
             ],
             'bank_id'            => [
-                Rule::requiredIf(fn () => $this->usesSplitPaymentAmounts()
-                    ? $this->paymentAmountIsPositive('bank_amount')
-                    : $this->payment_type === 'card'),
+                Rule::requiredIf(fn () => $effectiveStatus !== Sale::STATUS_DRAFT
+                    && ($this->usesSplitPaymentAmounts()
+                        ? $this->paymentAmountIsPositive('bank_amount')
+                        : $this->payment_type === 'card')),
                 'nullable',
                 'exists:banks,id'
             ],
@@ -192,9 +214,10 @@ class UpdateSaleRequest extends FormRequest
                 $parentSale = Sale::with('items')->find($parentId);
 
                 if ($parentSale) {
-                    // جلب المرتجعات السابقة مع استبعاد المرتجع الحالي من الحساب
+                    // جلب المرتجعات السابقة المؤكدة مع استبعاد المرتجع الحالي من الحساب
                     $previousReturns = Sale::where('parent_id', $parentId)
                         ->where('invoice_type', 'return')
+                        ->where('status', Sale::STATUS_CONFIRMED)
                         ->where('id', '!=', $currentSale->id)
                         ->with('items')
                         ->get();

@@ -3,6 +3,7 @@
 namespace App\Http\Requests\User;
 
 use App\Models\CostCenter;
+use App\Models\User;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Password;
@@ -15,22 +16,32 @@ class StoreUserRequest extends FormRequest
         return true;
     }
 
+    protected function prepareForValidation(): void
+    {
+        if ($this->has('phone')) {
+            $normalized = User::normalizePhoneNumber($this->input('phone'));
+            $this->merge(['phone' => $normalized !== '' ? $normalized : null]);
+        }
+    }
+
     public function rules(): array
     {
         return [
             'full_name'     => 'required|string|max:255',
             'username'      => 'required|string|max:255|unique:users,username',
             'email'         => 'nullable|string|email|max:255',
+            'phone'         => ['nullable', 'string', 'max:30', Rule::unique('users', 'phone')->whereNull('deleted_at')],
             'password'      => ['required', 'confirmed', Password::defaults()],
             'roles'         => 'required|array',
             'roles.*'       => 'string|exists:roles,name,guard_name,api',
             'type'          => 'required|string|in:regular,designer,technician',
 
             // التحقق من صحة وجود المعرفات في الجداول الخاصة بها
-            'store_id'      => 'nullable|exists:stores,id',
-            'treasury_id'   => 'nullable|exists:treasuries,id',
-            'bank_id'        => 'nullable|exists:banks,id',
-            'cost_center_id' => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
+            'store_id'                => 'nullable|exists:stores,id',
+            'treasury_id'             => 'nullable|exists:treasuries,id',
+            'bank_id'                 => 'nullable|exists:banks,id',
+            'cost_center_id'          => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
+            'sales_representative_id' => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
 
             // ضبط التحكم بالمخزون
             'stock_control'  => 'nullable|boolean',

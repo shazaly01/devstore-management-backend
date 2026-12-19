@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api;
 
+use App\Models\Sale;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -52,6 +53,12 @@ class SaleResource extends JsonResource
             'pdf_url'             => $this->pdf_url,
             'invoice_type'        => $this->invoice_type,
             'invoice_type_lbl'    => $this->invoice_type === 'sale' ? 'فاتورة مبيعات' : 'مردودات مبيعات',
+            'status'              => $this->status ?? Sale::STATUS_CONFIRMED,
+            'status_lbl'          => ($this->status ?? Sale::STATUS_CONFIRMED) === Sale::STATUS_DRAFT ? 'مسودة' : 'مؤكدة',
+            'source'              => $this->source ?? Sale::SOURCE_WEB,
+            'confirmed_by'        => $this->confirmed_by,
+            'confirmed_by_name'   => $this->whenLoaded('confirmer', fn () => $this->confirmer?->name),
+            'confirmed_at'        => $this->confirmed_at ? $this->confirmed_at->format('Y-m-d H:i:s') : null,
             'invoice_sequence'    => $this->invoice_sequence,
             'invoice_number'      => $this->invoice_number,
             'parent_id'           => $this->parent_id,
