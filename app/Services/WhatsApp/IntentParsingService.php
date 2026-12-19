@@ -2,12 +2,30 @@
 
 namespace App\Services\WhatsApp;
 
-use Illuminate\Support\Facades\Http;
+use App\Services\WhatsApp\AI\DeepSeekAiProvider;
+use App\Services\WhatsApp\AI\GeminiAiProvider;
 use Illuminate\Support\Facades\Log;
-use Throwable;
 
 class IntentParsingService
 {
+    public const MODE_DEEPSEEK = 'deepseek';
+    public const MODE_HYBRID   = 'hybrid';
+    public const MODE_GEMINI   = 'gemini';
+
+    protected DeepSeekAiProvider $deepSeekProvider;
+    protected GeminiAiProvider $geminiProvider;
+    protected DocumentTextExtractorService $documentExtractor;
+
+    public function __construct(
+        ?DeepSeekAiProvider $deepSeekProvider = null,
+        ?GeminiAiProvider $geminiProvider = null,
+        ?DocumentTextExtractorService $documentExtractor = null
+    ) {
+        $this->deepSeekProvider  = $deepSeekProvider ?? app(DeepSeekAiProvider::class);
+        $this->geminiProvider    = $geminiProvider ?? app(GeminiAiProvider::class);
+        $this->documentExtractor = $documentExtractor ?? app(DocumentTextExtractorService::class);
+    }
+
     /**
      * المسار السريع للأنماط المباشرة الشائعة بألفاظ السوق المباشرة (0 توكن)
      */
@@ -44,10 +62,16 @@ class IntentParsingService
     ];
 
     /**
-     * تحليل نية النص الوارد من الواتساب
+     * تحليل نية النص أو الوسائط الواردة من الواتساب وفق وضع الذكاء الاصطناعي المضبوط (deepseek | hybrid | gemini).
+     *
+     * @param  array{path?: string, mime_type: string, category: string, filename?: string, contents?: string}|null  $media
      */
-    public function parseIntent(string $userMessage, string $phoneNumber): ?array
+    public function parseIntent(string $userMessage, string $phoneNumber, ?array $media = null): ?array
     {
+        if ($media !== null) {
+            return $this->parseMediaIntent($userMessage, $media);
+        }
+
         $cleanedMessage = $this->sanitizeInput($userMessage);
 
         if (empty($cleanedMessage)) {
@@ -86,8 +110,100 @@ class IntentParsingService
             ];
         }
 
-        // 3. الاستعانة بالذكاء الاصطناعي للاستعلامات المعقدة والبحث بالأسماء
-        return $this->executeAiInference($cleanedMessage);
+        // 3. الاستعانة بمزود الذكاء الاصطناعي حسب الوضع المضبوط
+        return $this->executeAiInference($cleanedMessage, null, 900);
+    }
+
+    /**
+     * معالجة الوسائط (DOCX / XLSX / CSV محلياً لجميع الأوضاع، و الصوت / الصور / PDF عبر Gemini في وضعي hybrid و gemini).
+     *
+     * @param  array{path?: string, mime_type: string, category: string, filename?: string, contents?: string}  $media
+     */
+    protected function parseMediaIntent(string $caption, array $media): ?array
+    {
+        $mimeType = (string) ($media['mime_type'] ?? '');
+        $filename = (string) ($media['filename'] ?? '');
+        $category = (string) ($media['category'] ?? 'document');
+
+        // 1. المستندات المكتبية (DOCX / XLSX / XLS / CSV / TXT) تُستخرج محلياً وتعمل على جميع الأوضاع الثلاثة
+        if ($this->documentExtractor->canExtractLocally($mimeType, $filename)) {
+            $path = (string) ($media['path'] ?? '');
+            $extracted = $path !== ''
+                ? $this->documentExtractor->extract($path, $mimeType, $filename)
+                : null;
+
+            if ($extracted === null) {
+                return [
+                    'intent'   => 'unsupported_media',
+                    '_message' => '⚠️ تعذر قراءة محتوى الملف المرسل. يرجى التأكد أن الملف غير تالف أو محمي بكلمة مرور.',
+                ];
+            }
+
+            $cleanCaption = $this->sanitizeInput($caption, 500);
+            $combinedText = $cleanCaption !== ''
+                ? "ملاحظة المرسل: {$cleanCaption}\n\nمحتوى الملف ({$filename}):\n{$extracted}"
+                : "محتوى الملف ({$filename}):\n{$extracted}";
+
+            $parsed = $this->executeAiInference(
+                $this->sanitizeInput($combinedText, DocumentTextExtractorService::MAX_CHARS + 600),
+                null,
+                2500
+            );
+
+            if ($parsed !== null) {
+                $parsed['_input_source']          = 'document';
+                $parsed['_requires_confirmation'] = true;
+            }
+
+            return $parsed;
+        }
+
+        // 2. الصوت والصور وملفات PDF تتطلب وضع hybrid أو gemini ومفتاح Gemini مهيأ
+        $mode = $this->getActiveMode();
+        if ($mode === self::MODE_DEEPSEEK) {
+            return [
+                'intent'   => 'unsupported_media',
+                '_message' => "ℹ️ معالجة الرسائل الصوتية والصور وملفات PDF غير مفعّلة في الباقة الحالية.\nيمكنك إرسال طلبك نصياً أو كملف Word (.docx) أو Excel (.xlsx).",
+            ];
+        }
+
+        if (!$this->geminiProvider->isConfigured()) {
+            Log::warning('⚠️ [WA-IntentParsing] وضع الوسائط مفعّل ولكن GEMINI_API_KEY غير مضبوط.');
+
+            return [
+                'intent'   => 'unsupported_media',
+                '_message' => '⚠️ خدمة معالجة الصوت والصور وملفات PDF غير مهيأة حالياً. يرجى مراجعة الإدارة.',
+            ];
+        }
+
+        $cleanCaption = $this->sanitizeInput($caption, 500);
+        $mediaPrompt  = $cleanCaption !== ''
+            ? "تعليق المرسل مع المرفق: {$cleanCaption}"
+            : match ($category) {
+                'audio' => 'استمع للرسالة الصوتية واستخرج النية أو تفاصيل مسودة الفاتورة كاملة، وضع نص ما قيل في حقل transcript.',
+                'image' => 'اقرأ الصورة (فاتورة أو طلبية) واستخرج النية وكل الأصناف والكميات والعميل إن وجدت.',
+                default => 'اقرأ ملف PDF المرفق واستخرج النية وكل الأصناف والكميات والعميل إن وجدت.',
+            };
+
+        $parsed = $this->executeAiInference($mediaPrompt, $media, 2500);
+        if ($parsed !== null) {
+            $parsed['_input_source']          = $category;
+            $parsed['_requires_confirmation'] = true;
+        }
+
+        return $parsed;
+    }
+
+    /**
+     * الوضع الفعّال لتحليل الذكاء الاصطناعي (deepseek | hybrid | gemini).
+     */
+    public function getActiveMode(): string
+    {
+        $mode = strtolower(trim((string) config('services.whatsapp_ai.mode', self::MODE_DEEPSEEK)));
+
+        return in_array($mode, [self::MODE_DEEPSEEK, self::MODE_HYBRID, self::MODE_GEMINI], true)
+            ? $mode
+            : self::MODE_DEEPSEEK;
     }
 
     /**
@@ -119,54 +235,47 @@ class IntentParsingService
     }
 
     /**
-     * الاتصال بـ DeepSeek API مع استغلال الـ Prompt Caching
+     * توجيه التحليل لمزود الذكاء الاصطناعي حسب الوضع (deepseek | hybrid | gemini) مع Auto-Fallback اختياري في الوضع الهجين.
+     *
+     * @param  array{path?: string, mime_type: string, category: string, filename?: string, contents?: string}|null  $media
      */
-    protected function executeAiInference(string $message): ?array
+    protected function executeAiInference(string $message, ?array $media = null, int $maxTokens = 900): ?array
     {
-        $apiKey  = config('services.deepseek.key');
-        $baseUrl = config('services.deepseek.url', 'https://api.deepseek.com');
-
-        $endpoint = str_contains($baseUrl, 'chat/completions')
-            ? $baseUrl
-            : rtrim($baseUrl, '/') . '/chat/completions';
-
-        $today = now()->format('Y-m-d');
-        $dayName = now()->locale('ar')->isoFormat('dddd');
-
+        $today       = now()->format('Y-m-d');
+        $dayName     = now()->locale('ar')->isoFormat('dddd');
         $userPayload = "[تاريخ اليوم: {$today} ({$dayName})]\nاستعلام: {$message}";
+        $system      = $this->getStaticSystemPrompt();
 
-        try {
-            $response = Http::withHeaders([
-                'Authorization' => 'Bearer ' . $apiKey,
-                'Content-Type'  => 'application/json',
-            ])->timeout(12)->post($endpoint, [
-                'model'           => 'deepseek-chat',
-                'messages'        => [
-                    ['role' => 'system', 'content' => $this->getStaticSystemPrompt()],
-                    ['role' => 'user', 'content' => $userPayload],
-                ],
-                'temperature'     => 0.0,
-                'max_tokens'      => 450,
-                'response_format' => ['type' => 'json_object'],
-            ]);
+        if ($media !== null) {
+            return $this->geminiProvider->parse($system, $userPayload, $media, $maxTokens);
+        }
 
-            if ($response->successful()) {
-                $content = $response->json('choices.0.message.content');
-                return json_decode($content, true);
+        $mode = $this->getActiveMode();
+
+        if ($mode === self::MODE_GEMINI) {
+            return $this->geminiProvider->parse($system, $userPayload, null, $maxTokens);
+        }
+
+        if ($mode === self::MODE_HYBRID) {
+            $result = $this->deepSeekProvider->isConfigured()
+                ? $this->deepSeekProvider->parse($system, $userPayload, null, $maxTokens)
+                : null;
+
+            if ($result !== null) {
+                return $result;
             }
 
-            Log::error('❌ [WA-IntentParsing] فشل استجابة DeepSeek API', [
-                'status' => $response->status(),
-                'body'   => $response->body(),
-            ]);
-            return null;
+            $fallbackEnabled = (bool) config('services.whatsapp_ai.fallback', true);
+            if ($fallbackEnabled && $this->geminiProvider->isConfigured()) {
+                Log::info('ℹ️ [WA-IntentParsing] تم تفعيل التحويل التلقائي (Auto-Fallback) إلى Gemini.');
 
-        } catch (Throwable $e) {
-            Log::error('❌ [WA-IntentParsing] استثناء أثناء الاتصال بـ DeepSeek', [
-                'error' => $e->getMessage(),
-            ]);
+                return $this->geminiProvider->parse($system, $userPayload, null, $maxTokens);
+            }
+
             return null;
         }
+
+        return $this->deepSeekProvider->parse($system, $userPayload, null, $maxTokens);
     }
 
     /**
@@ -175,7 +284,7 @@ class IntentParsingService
     protected function getStaticSystemPrompt(): string
     {
         return <<<PROMPT
-Parse ERP queries into JSON only:
+Parse ERP queries (text, audio transcript, image, PDF, or document table) into JSON only:
 {
   "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|rep_item_inquiry|low_stock|latest_invoice|create_sale_draft|help_menu|unknown",
   "branch": "omd|madani|port1|port2|all",
@@ -186,6 +295,7 @@ Parse ERP queries into JSON only:
   "party_type": "customer|supplier|all",
   "customer_name": "clean string|null",
   "payment_type": "cash|card|credit|null",
+  "transcript": "short Arabic summary of spoken audio or null",
   "items": [{"name": "clean item name", "qty": 1, "unit": "unit name|null"}]
 }
 
@@ -202,21 +312,22 @@ Rules:
 3. If explicit date given, parse to YYYY-MM-DD.
 4. "ديون العملاء", "ارصدة العملاء", "كبار العملاء" -> intent: "top_debtors".
 5. "مستحقات الموردين", "ديون الموردين", "ارصدة الموردين" -> intent: "top_creditors".
-6. When user wants to create a draft sale/order/invoice (e.g. "فاتورة لـ...", "مسودة فاتورة...", "طلبية لـ..."), return intent="create_sale_draft", set customer_name, payment_type (cash/card/credit or null), and items array [{name, qty, unit}].
+6. When user wants to create a draft sale/order/invoice (e.g. "فاتورة لـ...", "مسودة فاتورة...", "طلبية لـ..."), or sends a table/image/PDF/voice listing items to order, return intent="create_sale_draft", set customer_name, payment_type (cash/card/credit or null), and extract ALL rows into items [{name, qty, unit}] without omitting any item.
 7. When user asks for selling price, availability, or expiry of an item (e.g. "سعر وتوفر ...", "سعر ...", "صلاحية ..."), return intent="rep_item_inquiry" and set item_name.
-8. If user asks for instructions, commands or help, return intent=help_menu.
-9. Return JSON only. No explanations.
+8. If input is audio, put a faithful Arabic transcript in "transcript".
+9. If user asks for instructions, commands or help, return intent=help_menu.
+10. Return JSON only. No explanations.
 PROMPT;
     }
 
     /**
-     * تنظيف وضبط مدخلات الرسالة (مع السماح بمسودات الفواتير متعددة الأسطر)
+     * تنظيف وضبط مدخلات الرسالة (مع السماح بمسودات الفواتير متعددة الأسطر ومحتوى المستندات الطويلة)
      */
-    protected function sanitizeInput(string $text): string
+    protected function sanitizeInput(string $text, int $maxLength = 800): string
     {
         $text = preg_replace('/\R+/u', "\n", $text);
         $text = preg_replace('/[ \t]+/u', ' ', (string) $text);
 
-        return trim(mb_substr((string) $text, 0, 800));
+        return trim(mb_substr((string) $text, 0, $maxLength));
     }
 }

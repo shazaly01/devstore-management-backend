@@ -143,7 +143,7 @@ class WhatsAppGatewayTest extends TestCase
             ['event' => 'onmessage', 'from' => '123456@g.us', 'isGroupMsg' => true, 'body' => 'hello'],
             ['event' => 'onmessage', 'from' => 'status@broadcast', 'body' => 'status'],
             ['event' => 'onmessage', 'from' => '12345@newsletter', 'body' => 'news'],
-            ['event' => 'onmessage', 'type' => 'image', 'from' => '249922621110@c.us', 'body' => '/9j/4AAQSkZJRg=='],
+            ['event' => 'onmessage', 'type' => 'sticker', 'from' => '249922621110@c.us', 'body' => '/9j/4AAQSkZJRg=='],
             ['event' => 'onmessage', 'type' => 'chat', 'from' => '249922621110@c.us', 'body' => '   '],
             ['event' => 'onmessage', 'type' => 'chat', 'from' => '249922621110@c.us', 'body' => "\u{200B}bot reply"],
         ];

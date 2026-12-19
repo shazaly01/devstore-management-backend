@@ -23,9 +23,11 @@ class WppConnectDriver implements WhatsAppDriverInterface
             return null;
         }
 
-        // تجاهل الرسائل غير النصية (حتى لا نمرر base64 thumbnails لـ DeepSeek)
         $messageType = strtolower((string) ($payload['type'] ?? data_get($payload, 'data.type', '')));
-        if ($messageType !== '' && !in_array($messageType, ['chat', 'extended_text'], true)) {
+        $isMediaType = in_array($messageType, ['ptt', 'audio', 'image', 'document'], true);
+
+        // قبول النصوص أو الوسائط المدعومة فقط (تجاهل الفيديو/الملصقات/المواقع)
+        if ($messageType !== '' && !$isMediaType && !in_array($messageType, ['chat', 'extended_text'], true)) {
             return null;
         }
 
@@ -64,18 +66,25 @@ class WppConnectDriver implements WhatsAppDriverInterface
             return null;
         }
 
-        $rawBody = $payload['body']
-            ?? $payload['content']
-            ?? data_get($payload, 'data.body')
-            ?? data_get($payload, 'data.content')
-            ?? '';
+        $rawBody = $isMediaType
+            ? ($payload['caption'] ?? data_get($payload, 'data.caption') ?? '')
+            : (
+                $payload['body']
+                ?? $payload['content']
+                ?? data_get($payload, 'data.body')
+                ?? data_get($payload, 'data.content')
+                ?? ''
+            );
 
         if (is_array($rawBody)) {
-            return null;
+            $rawBody = '';
         }
 
         $text = trim((string) $rawBody);
-        if ($text === '' || str_starts_with($text, "\u{200B}")) {
+        if (!$isMediaType && ($text === '' || str_starts_with($text, "\u{200B}"))) {
+            return null;
+        }
+        if ($text !== '' && str_starts_with($text, "\u{200B}")) {
             return null;
         }
 
@@ -100,7 +109,48 @@ class WppConnectDriver implements WhatsAppDriverInterface
         );
 
         $timestamp = (string) ($payload['t'] ?? $payload['timestamp'] ?? data_get($payload, 'data.t', ''));
-        $messageId = $rawId !== '' ? $rawId : md5($rawFrom . '_' . $text . '_' . $timestamp);
+        $messageId = $rawId !== '' ? $rawId : md5($rawFrom . '_' . $text . '_' . $messageType . '_' . $timestamp);
+
+        $media = null;
+        if ($isMediaType) {
+            $rawMime  = trim((string) ($payload['mimetype'] ?? data_get($payload, 'data.mimetype') ?? ''));
+            $filename = trim((string) ($payload['filename'] ?? data_get($payload, 'data.filename') ?? ''));
+            $size     = (int) ($payload['size'] ?? data_get($payload, 'data.size') ?? 0);
+            $category = match ($messageType) {
+                'ptt', 'audio' => 'audio',
+                'image'        => 'image',
+                default        => (strtolower(pathinfo($filename, PATHINFO_EXTENSION)) === 'pdf' || str_contains(strtolower($rawMime), 'pdf'))
+                    ? 'pdf'
+                    : 'document',
+            };
+
+            if ($rawMime === '') {
+                $rawMime = match ($category) {
+                    'audio' => 'audio/ogg',
+                    'image' => 'image/jpeg',
+                    default => '',
+                };
+            }
+
+            if ($filename === '') {
+                $filename = match ($category) {
+                    'audio' => 'voice.ogg',
+                    'image' => 'image.jpg',
+                    default => '',
+                };
+            }
+
+            $media = [
+                'category'  => $category,
+                'mime_type' => $rawMime,
+                'filename'  => $filename,
+                'size'      => $size,
+                'source'    => [
+                    'message_id' => $messageId,
+                    'type'       => $messageType,
+                ],
+            ];
+        }
 
         return new IncomingWhatsAppMessage(
             messageId: $messageId,
@@ -111,6 +161,7 @@ class WppConnectDriver implements WhatsAppDriverInterface
             text: $text,
             isGroup: false,
             fromMe: false,
+            media: $media,
         );
     }
 
@@ -250,6 +301,96 @@ class WppConnectDriver implements WhatsAppDriverInterface
         }
 
         return false;
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function downloadMedia(WhatsAppGatewaySession $session, IncomingWhatsAppMessage $message): ?array
+    {
+        $baseUrl = rtrim($session->base_url, '/');
+        $token   = $session->auth_token;
+        $media   = $message->media;
+
+        if ($baseUrl === '' || $token === '' || !is_array($media)) {
+            return null;
+        }
+
+        $msgId = (string) ($media['source']['message_id'] ?? $message->messageId);
+        if ($msgId === '') {
+            return null;
+        }
+
+        $encodedId = rawurlencode($msgId);
+
+        try {
+            $response = Http::withToken($token)
+                ->timeout(20)
+                ->get("{$baseUrl}/get-media-by-message/{$encodedId}");
+
+            if (!$response->successful()) {
+                Log::warning('⚠️ [WA-GW][WppConnect] فشل تحميل الوسائط من الجلسة', [
+                    'session'    => $session->name,
+                    'message_id' => $msgId,
+                    'status'     => $response->status(),
+                ]);
+                return null;
+            }
+
+            $contentType = strtolower((string) $response->header('Content-Type', ''));
+            $mime        = (string) ($media['mime_type'] ?? '');
+            $filename    = (string) ($media['filename'] ?? '');
+            $bytes       = '';
+
+            if (str_contains($contentType, 'application/json')) {
+                $json = $response->json();
+                if (!is_array($json)) {
+                    return null;
+                }
+
+                $rawBase64 = (string) (
+                    $json['base64']
+                    ?? data_get($json, 'response.base64')
+                    ?? data_get($json, 'data.base64')
+                    ?? $json['body']
+                    ?? ''
+                );
+
+                if (str_starts_with($rawBase64, 'data:')) {
+                    if (preg_match('/^data:([^;]+)(?:;[^,]+)*;base64,(.+)$/s', $rawBase64, $m)) {
+                        $mime      = $mime !== '' ? $mime : $m[1];
+                        $rawBase64 = $m[2];
+                    }
+                }
+
+                $mime     = $mime !== '' ? $mime : (string) ($json['mimetype'] ?? data_get($json, 'response.mimetype') ?? '');
+                $filename = $filename !== '' ? $filename : (string) ($json['filename'] ?? data_get($json, 'response.filename') ?? '');
+                $decoded  = base64_decode($rawBase64, true);
+                $bytes    = $decoded === false ? '' : $decoded;
+            } else {
+                $bytes = $response->body();
+                if ($mime === '' && $contentType !== '' && $contentType !== 'application/octet-stream') {
+                    $mime = $contentType;
+                }
+            }
+
+            if ($bytes === '') {
+                return null;
+            }
+
+            return [
+                'contents'  => $bytes,
+                'mime_type' => $mime,
+                'filename'  => $filename,
+            ];
+        } catch (Throwable $e) {
+            Log::warning('⚠️ [WA-GW][WppConnect] استثناء أثناء تحميل الوسائط', [
+                'session'    => $session->name,
+                'message_id' => $msgId,
+                'error'      => $e->getMessage(),
+            ]);
+            return null;
+        }
     }
 
     /**

@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Services\WhatsApp\IntentParsingService;
+use App\Services\WhatsApp\PendingActionStoreService;
 use App\Services\WhatsApp\ReportManagerService;
 use App\Services\WhatsApp\WhatsAppResponseService;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
@@ -11,6 +12,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -26,52 +28,114 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
     public $tries = 1;
 
     /**
-     * مهلة تنفيذ الوظيفة بالثواني
+     * مهلة تنفيذ الوظيفة بالثواني (أقل من queue retry_after = 90 لمنع التكرار)
      *
      * @var int
      */
-    public $timeout = 40;
+    public $timeout = 60;
 
     /**
      * إنشاء كائن المهمة
      *
-     * @param string $senderPhone
-     * @param string $messageText
-     * @param string $messageId
+     * @param  array{download_url: string, category: string, mime_type: string, filename: string, size: int}|null  $media
      */
     public function __construct(
         public string $senderPhone,
         public string $messageText,
         public string $messageId,
         public string $replyTo = '',
+        public ?array $media = null,
     ) {}
 
     /**
-     * تنفيذ معالجة الرسالة والاستعلام
-     *
-     * @param IntentParsingService $intentParser
-     * @param ReportManagerService $reportManager
-     * @param WhatsAppResponseService $whatsappResponse
-     * @return void
+     * تنفيذ معالجة الرسالة والاستعلام أو الوسائط
      */
     public function handle(
         IntentParsingService $intentParser,
         ReportManagerService $reportManager,
         WhatsAppResponseService $whatsappResponse,
-        WhatsAppUserResolverService $userResolver
+        WhatsAppUserResolverService $userResolver,
+        ?PendingActionStoreService $pendingActions = null
     ): void {
-        try {
-            // 1. تحليل النية واستخراج المقاصد (عبر المسار السريع بـ 0 توكن أو DeepSeek)
-            $parsedIntent = $intentParser->parseIntent($this->messageText, $this->senderPhone);
+        $pendingActions ??= app(PendingActionStoreService::class);
+        $tempFilePath     = null;
 
-            // 2. ضمان وجود مصفوفة نية صالحة وتمرير سياق رقم المرسل والنص الأصلي
+        try {
+            // 0. التحقق المبكر من ردود التأكيد أو الإلغاء للعمليات المعلقة (0 توكن)
+            if ($this->media === null && $pendingActions->has($this->senderPhone)) {
+                if ($pendingActions->isConfirmCommand($this->messageText)) {
+                    $pending = $pendingActions->pull($this->senderPhone);
+                    if ($pending !== null) {
+                        $this->executePendingAction($pending, $reportManager, $whatsappResponse, $userResolver);
+                        return;
+                    }
+                } elseif ($pendingActions->isCancelCommand($this->messageText)) {
+                    $pendingActions->pull($this->senderPhone);
+                    $whatsappResponse->sendTextMessage(
+                        $this->senderPhone,
+                        '❎ تم إلغاء المسودة المعلقة بنجاح. يمكنك إرسال طلب جديد في أي وقت.',
+                        $this->replyTo,
+                        $this->messageId
+                    );
+                    return;
+                } else {
+                    // أي طلب جديد يلغي الحالة المعلقة تلقائياً حتى لا يعلق المستخدم
+                    $pendingActions->forget($this->senderPhone);
+                }
+            }
+
+            // 1. فحص مبكر لهوية المرسل قبل تنزيل الوسائط أو استدعاء Gemini لمنع هدر الرصيد
+            if ($this->media !== null) {
+                $earlyUser = $userResolver->resolveByPhone($this->senderPhone);
+                if ($earlyUser === null && $userResolver->hasAnyConfiguredPhones()) {
+                    $whatsappResponse->sendTextMessage(
+                        $this->senderPhone,
+                        '⛔ رقم هاتفك غير مرتبط بحساب مستخدم في النظام. يرجى مراجعة الإدارة لإضافة رقمك في شاشة المستخدمين.',
+                        $this->replyTo,
+                        $this->messageId
+                    );
+                    return;
+                }
+            }
+
+            // 2. تنزيل الوسائط المؤقتة من البوابة المركزية عند وجودها وحذفها تلقائياً في finally
+            $localMedia = null;
+            if ($this->media !== null) {
+                $localMedia = $this->downloadGatewayMedia($this->media);
+                if ($localMedia === null) {
+                    $whatsappResponse->sendTextMessage(
+                        $this->senderPhone,
+                        '⚠️ تعذر تحميل الملف المرفق أو انتهت صلاحيته. يرجى إعادة الإرسال.',
+                        $this->replyTo,
+                        $this->messageId
+                    );
+                    return;
+                }
+                $tempFilePath = $localMedia['path'];
+            }
+
+            // 3. تحليل النية واستخراج المقاصد (المسار السريع أو DeepSeek / Hybrid / Gemini)
+            $parsedIntent = $intentParser->parseIntent($this->messageText, $this->senderPhone, $localMedia);
+
             if (!$parsedIntent) {
                 $parsedIntent = ['intent' => 'unknown'];
             }
+
+            // رسالة مباشرة عند عدم دعم/تفعيل الوسائط في الباقة الحالية
+            if (($parsedIntent['intent'] ?? '') === 'unsupported_media' && !empty($parsedIntent['_message'])) {
+                $whatsappResponse->sendTextMessage(
+                    $this->senderPhone,
+                    (string) $parsedIntent['_message'],
+                    $this->replyTo,
+                    $this->messageId
+                );
+                return;
+            }
+
             $parsedIntent['sender_phone'] = $this->senderPhone;
             $parsedIntent['raw_message']  = $this->messageText;
 
-            // 3. التحقق من هوية المستخدم وصلاحيات Spatie الخاصة به
+            // 4. التحقق من هوية المستخدم وصلاحيات Spatie الخاصة به
             $intentName = (string) ($parsedIntent['intent'] ?? 'unknown');
             $auth       = $userResolver->authorizeIntent($this->senderPhone, $intentName);
 
@@ -88,10 +152,10 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
 
             $parsedIntent['user'] = $auth['user'];
 
-            // 4. استعلام قاعدة البيانات وتوليد التقرير أو المسودة المطلوبة عبر المعالج المسجل
+            // 5. استعلام قاعدة البيانات وتوليد التقرير أو المسودة المطلوبة عبر المعالج المسجل
             $reportResult = $reportManager->generateReport($parsedIntent);
 
-            // 5. إرسال التقرير النهائي عبر البوابة المركزية للواتساب
+            // 6. إرسال التقرير النهائي عبر البوابة المركزية للواتساب
             $whatsappResponse->sendTextMessage($this->senderPhone, $reportResult, $this->replyTo, $this->messageId);
 
         } catch (Throwable $e) {
@@ -99,17 +163,125 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                 'message_id'   => $this->messageId,
                 'sender_phone' => $this->senderPhone,
                 'message_text' => $this->messageText,
+                'has_media'    => $this->media !== null,
                 'error'        => $e->getMessage(),
                 'trace'        => $e->getTraceAsString(),
             ]);
 
-            // إرسال تنبيه آمن ومباشر للمستخدم
             $whatsappResponse->sendTextMessage(
                 $this->senderPhone,
-                "⚠️ عذراً، تعذر إكمال الاستعلام حالياً بسبب عطل مؤقت في معالجة البيانات. يرجى المحاولة لاحقاً.",
+                '⚠️ عذراً، تعذر إكمال الطلب حالياً بسبب عطل مؤقت في المعالجة. يرجى المحاولة لاحقاً.',
                 $this->replyTo,
                 $this->messageId . '_err'
             );
+        } finally {
+            if ($tempFilePath !== null && is_file($tempFilePath)) {
+                @unlink($tempFilePath);
+            }
+        }
+    }
+
+    /**
+     * تنفيذ إجراء معلّق بعد تأكيد المستخدم الذري (مع إعادة فحص الصلاحية).
+     *
+     * @param  array<string, mixed>  $pending
+     */
+    protected function executePendingAction(
+        array $pending,
+        ReportManagerService $reportManager,
+        WhatsAppResponseService $whatsappResponse,
+        WhatsAppUserResolverService $userResolver
+    ): void {
+        $intentName = (string) ($pending['intent'] ?? 'unknown');
+        $auth       = $userResolver->authorizeIntent($this->senderPhone, $intentName);
+
+        if (!$auth['allowed']) {
+            $whatsappResponse->sendTextMessage(
+                $this->senderPhone,
+                (string) $auth['reason'],
+                $this->replyTo,
+                $this->messageId
+            );
+            return;
+        }
+
+        $payload = [
+            'intent'          => $intentName,
+            'sender_phone'    => $this->senderPhone,
+            'user'            => $auth['user'],
+            'confirmed_draft' => $pending['data'] ?? null,
+        ];
+
+        $result = $reportManager->generateReport($payload);
+        $whatsappResponse->sendTextMessage($this->senderPhone, $result, $this->replyTo, $this->messageId);
+    }
+
+    /**
+     * تنزيل ملف الوسائط من رابط البوابة المؤقت لمرة واحدة وحفظه في مجلد النظام المؤقت.
+     *
+     * @param  array{download_url: string, category: string, mime_type: string, filename: string, size: int}  $media
+     * @return array{path: string, category: string, mime_type: string, filename: string}|null
+     */
+    protected function downloadGatewayMedia(array $media): ?array
+    {
+        $tenantCode    = trim((string) config('services.whatsapp_client.tenant_code', ''));
+        $gatewaySecret = (string) config('services.whatsapp_client.gateway_secret', '');
+
+        if ($tenantCode === '' || $gatewaySecret === '') {
+            return null;
+        }
+
+        try {
+            $response = Http::withHeaders([
+                'X-Tenant-Code'    => $tenantCode,
+                'X-Gateway-Secret' => $gatewaySecret,
+            ])->timeout(15)->get($media['download_url']);
+
+            if (!$response->successful()) {
+                Log::warning('⚠️ [WA-Queue] فشل تنزيل الوسائط من البوابة المركزية', [
+                    'status'     => $response->status(),
+                    'message_id' => $this->messageId,
+                ]);
+                return null;
+            }
+
+            $bytes = $response->body();
+            if ($bytes === '') {
+                return null;
+            }
+
+            $ext      = strtolower(pathinfo($media['filename'], PATHINFO_EXTENSION));
+            $safeExt  = ($ext !== '' && preg_match('/^[a-z0-9]{2,5}$/', $ext)) ? ".{$ext}" : '';
+            $tempPath = tempnam(sys_get_temp_dir(), 'wa_media_');
+
+            if ($tempPath === false) {
+                return null;
+            }
+
+            if ($safeExt !== '') {
+                $withExt = $tempPath . $safeExt;
+                @rename($tempPath, $withExt);
+                $tempPath = $withExt;
+            }
+
+            if (file_put_contents($tempPath, $bytes) === false) {
+                @unlink($tempPath);
+                return null;
+            }
+
+            return [
+                'path'      => $tempPath,
+                'category'  => $media['category'],
+                'mime_type' => $media['mime_type'],
+                'filename'  => $media['filename'],
+            ];
+        } catch (Throwable $e) {
+            Log::warning('⚠️ [WA-Queue] استثناء أثناء تنزيل الوسائط من البوابة', [
+                'message_id' => $this->messageId,
+                'error'      => $e->getMessage(),
+            ]);
+
+            return null;
         }
     }
 }

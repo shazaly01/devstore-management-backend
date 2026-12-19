@@ -35,13 +35,29 @@ class BaileysEvolutionDriver implements WhatsAppDriverInterface
         }
 
         $messageNode = is_array($data['message'] ?? null) ? $data['message'] : [];
+
+        // فك تغليف رسائل المستند ذات التعليق (documentWithCaptionMessage)
+        if (is_array(data_get($messageNode, 'documentWithCaptionMessage.message'))) {
+            $messageNode = data_get($messageNode, 'documentWithCaptionMessage.message');
+        }
+
         $text = trim((string) (
             $messageNode['conversation']
             ?? data_get($messageNode, 'extendedTextMessage.text')
             ?? ''
         ));
 
-        if ($text === '' || str_starts_with($text, "\u{200B}")) {
+        $media = $this->extractMediaInfo($messageNode, $key, $data);
+        if ($media !== null && $text === '') {
+            $text = trim((string) ($media['caption'] ?? ''));
+            unset($media['caption']);
+        }
+
+        if ($media === null && ($text === '' || str_starts_with($text, "\u{200B}"))) {
+            return null;
+        }
+
+        if ($text !== '' && str_starts_with($text, "\u{200B}")) {
             return null;
         }
 
@@ -76,6 +92,7 @@ class BaileysEvolutionDriver implements WhatsAppDriverInterface
             text: $text,
             isGroup: false,
             fromMe: false,
+            media: $media,
         );
     }
 
@@ -149,6 +166,132 @@ class BaileysEvolutionDriver implements WhatsAppDriverInterface
         }
 
         return false;
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function downloadMedia(WhatsAppGatewaySession $session, IncomingWhatsAppMessage $message): ?array
+    {
+        $baseUrl = rtrim($session->base_url, '/');
+        $apiKey  = $session->auth_token;
+        $media   = $message->media;
+
+        if ($baseUrl === '' || $apiKey === '' || !is_array($media)) {
+            return null;
+        }
+
+        $keyData = $media['source']['key'] ?? ['id' => $message->messageId];
+        $mime    = (string) ($media['mime_type'] ?? '');
+        $name    = (string) ($media['filename'] ?? '');
+
+        try {
+            $response = Http::withHeaders(['apikey' => $apiKey])
+                ->acceptJson()
+                ->timeout(20)
+                ->post("{$baseUrl}/chat/getBase64FromMediaMessage/{$session->name}", [
+                    'message' => [
+                        'key' => $keyData,
+                    ],
+                    'convertToMp4' => false,
+                ]);
+
+            if (!$response->successful()) {
+                Log::warning('⚠️ [WA-GW][Baileys] فشل تحميل الوسائط من Evolution API', [
+                    'session'    => $session->name,
+                    'message_id' => $message->messageId,
+                    'status'     => $response->status(),
+                ]);
+                return null;
+            }
+
+            $json = $response->json();
+            if (!is_array($json)) {
+                return null;
+            }
+
+            $rawBase64 = (string) ($json['base64'] ?? data_get($json, 'data.base64') ?? '');
+            if (str_starts_with($rawBase64, 'data:')) {
+                if (preg_match('/^data:([^;]+)(?:;[^,]+)*;base64,(.+)$/s', $rawBase64, $m)) {
+                    $mime      = $mime !== '' ? $mime : $m[1];
+                    $rawBase64 = $m[2];
+                }
+            }
+
+            $mime  = $mime !== '' ? $mime : (string) ($json['mimetype'] ?? '');
+            $name  = $name !== '' ? $name : (string) ($json['fileName'] ?? '');
+            $bytes = base64_decode($rawBase64, true);
+
+            if ($bytes === false || $bytes === '') {
+                return null;
+            }
+
+            return [
+                'contents'  => $bytes,
+                'mime_type' => $mime,
+                'filename'  => $name,
+            ];
+        } catch (Throwable $e) {
+            Log::warning('⚠️ [WA-GW][Baileys] استثناء أثناء تحميل الوسائط', [
+                'session'    => $session->name,
+                'message_id' => $message->messageId,
+                'error'      => $e->getMessage(),
+            ]);
+            return null;
+        }
+    }
+
+    /**
+     * استخراج بيانات الصوت/الصورة/المستند من حمولة Evolution API v2.
+     *
+     * @param  array<string, mixed>  $messageNode
+     * @param  array<string, mixed>  $key
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>|null
+     */
+    protected function extractMediaInfo(array $messageNode, array $key, array $data): ?array
+    {
+        if (is_array($messageNode['audioMessage'] ?? null)) {
+            $node = $messageNode['audioMessage'];
+            return [
+                'category'  => 'audio',
+                'mime_type' => (string) ($node['mimetype'] ?? 'audio/ogg'),
+                'filename'  => 'voice.ogg',
+                'size'      => (int) ($node['fileLength'] ?? 0),
+                'caption'   => '',
+                'source'    => ['key' => $key],
+            ];
+        }
+
+        if (is_array($messageNode['imageMessage'] ?? null)) {
+            $node = $messageNode['imageMessage'];
+            return [
+                'category'  => 'image',
+                'mime_type' => (string) ($node['mimetype'] ?? 'image/jpeg'),
+                'filename'  => 'image.jpg',
+                'size'      => (int) ($node['fileLength'] ?? 0),
+                'caption'   => (string) ($node['caption'] ?? ''),
+                'source'    => ['key' => $key],
+            ];
+        }
+
+        if (is_array($messageNode['documentMessage'] ?? null)) {
+            $node     = $messageNode['documentMessage'];
+            $mime     = (string) ($node['mimetype'] ?? '');
+            $filename = (string) ($node['fileName'] ?? $node['title'] ?? 'document');
+            $isPdf    = strtolower(pathinfo($filename, PATHINFO_EXTENSION)) === 'pdf' || str_contains(strtolower($mime), 'pdf');
+
+            return [
+                'category'  => $isPdf ? 'pdf' : 'document',
+                'mime_type' => $mime,
+                'filename'  => $filename,
+                'size'      => (int) ($node['fileLength'] ?? 0),
+                'caption'   => (string) ($node['caption'] ?? ''),
+                'source'    => ['key' => $key],
+            ];
+        }
+
+        return null;
     }
 
     /**

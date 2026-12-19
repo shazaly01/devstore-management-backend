@@ -30,19 +30,17 @@ class WhatsAppWebhookController extends Controller
             ?? $request->input('content')
             ?? '';
 
-        if (!is_scalar($rawMessageText)) {
-            return response()->json(['status' => 'ignored_empty_message'], Response::HTTP_OK);
-        }
+        $trimmedText = is_scalar($rawMessageText) ? trim((string) $rawMessageText) : '';
+        $media       = $this->extractMediaPayload($request->input('media'));
 
-        $trimmedText = trim((string) $rawMessageText);
-        if ($trimmedText === '') {
+        if ($trimmedText === '' && $media === null) {
             return response()->json(['status' => 'ignored_empty_message'], Response::HTTP_OK);
         }
 
         $rawMessageId = $request->input('message_id') ?? $request->input('id') ?? '';
         $messageId    = is_scalar($rawMessageId) && trim((string) $rawMessageId) !== ''
             ? trim((string) $rawMessageId)
-            : md5($senderPhone . '_' . $trimmedText);
+            : md5($senderPhone . '_' . $trimmedText . '_' . ($media['download_url'] ?? ''));
 
         // منع معالجة نفس الرسالة مرتين بشكل ذري لمدة دقيقتين
         $cacheKey = 'wa_msg_' . md5($messageId);
@@ -51,7 +49,7 @@ class WhatsAppWebhookController extends Controller
         }
 
         try {
-            ProcessWhatsAppMessageJob::dispatch($senderPhone, $trimmedText, $messageId, $replyTo);
+            ProcessWhatsAppMessageJob::dispatch($senderPhone, $trimmedText, $messageId, $replyTo, $media);
 
             return response()->json([
                 'status'  => 'success',
@@ -69,5 +67,48 @@ class WhatsAppWebhookController extends Controller
                 'message' => 'Failed to dispatch message processing',
             ], Response::HTTP_INTERNAL_SERVER_ERROR);
         }
+    }
+
+    /**
+     * التحقق من بنية بيانات الوسائط الممررة من البوابة المركزية.
+     *
+     * @return array{download_url: string, category: string, mime_type: string, filename: string, size: int}|null
+     */
+    protected function extractMediaPayload(mixed $rawMedia): ?array
+    {
+        if (!is_array($rawMedia)) {
+            return null;
+        }
+
+        $downloadUrl = trim((string) ($rawMedia['download_url'] ?? ''));
+        if ($downloadUrl === '' || !filter_var($downloadUrl, FILTER_VALIDATE_URL)) {
+            return null;
+        }
+
+        $scheme = strtolower((string) parse_url($downloadUrl, PHP_URL_SCHEME));
+        if (!in_array($scheme, ['http', 'https'], true)) {
+            return null;
+        }
+
+        // حماية SSRF: يجب أن يطابق رابط تنزيل الوسائط مضيف البوابة المركزية المعتمد في .env
+        $gatewayUrl  = trim((string) config('services.whatsapp_client.gateway_url', ''));
+        $gatewayHost = $gatewayUrl !== '' ? strtolower((string) parse_url($gatewayUrl, PHP_URL_HOST)) : '';
+        $mediaHost   = strtolower((string) parse_url($downloadUrl, PHP_URL_HOST));
+
+        if ($gatewayHost === '' || $mediaHost === '' || !hash_equals($gatewayHost, $mediaHost)) {
+            Log::warning('⚠️ [WA-Webhook] تم رفض رابط وسائط من مضيف غير مطابق للبوابة المركزية', [
+                'expected_host' => $gatewayHost,
+                'provided_host' => $mediaHost,
+            ]);
+            return null;
+        }
+
+        return [
+            'download_url' => $downloadUrl,
+            'category'     => trim((string) ($rawMedia['category'] ?? 'document')),
+            'mime_type'    => trim((string) ($rawMedia['mime_type'] ?? 'application/octet-stream')),
+            'filename'     => trim((string) ($rawMedia['filename'] ?? 'media')),
+            'size'         => (int) ($rawMedia['size'] ?? 0),
+        ];
     }
 }

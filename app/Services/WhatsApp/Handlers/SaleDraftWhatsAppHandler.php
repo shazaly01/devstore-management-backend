@@ -14,15 +14,21 @@ use App\Models\Store;
 use App\Models\User;
 use App\Services\SaleService;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
+use App\Services\WhatsApp\PendingActionStoreService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class SaleDraftWhatsAppHandler implements QueryHandlerInterface
 {
+    protected PendingActionStoreService $pendingActions;
+
     public function __construct(
-        protected SaleService $saleService
-    ) {}
+        protected SaleService $saleService,
+        ?PendingActionStoreService $pendingActions = null
+    ) {
+        $this->pendingActions = $pendingActions ?? app(PendingActionStoreService::class);
+    }
 
     public function getIntentName(): string
     {
@@ -42,20 +48,36 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
             return '⛔ لإنشاء مسودات الفواتير عبر الواتساب، يجب أولاً ربط رقم هاتفك بحساب مستخدم داخل النظام.';
         }
 
+        // تنفيذ مباشر لمسودة سبق تأكيدها من المستخدم عبر رد (تأكيد)
+        if (!empty($parsedIntent['confirmed_draft']) && is_array($parsedIntent['confirmed_draft'])) {
+            return $this->persistConfirmedDraft($user, $parsedIntent['confirmed_draft']);
+        }
+
+        $senderPhone = trim((string) ($parsedIntent['sender_phone'] ?? ''));
+        $inputSource = (string) ($parsedIntent['_input_source'] ?? 'text');
+        $transcript  = trim((string) ($parsedIntent['transcript'] ?? ''));
+        $forceConfirm = !empty($parsedIntent['_requires_confirmation']);
+
         $customerSearch = trim((string) ($parsedIntent['customer_name'] ?? $parsedIntent['party_name'] ?? ''));
         $rawItems = is_array($parsedIntent['items'] ?? null) ? $parsedIntent['items'] : [];
 
         if ($customerSearch === '' || empty($rawItems)) {
-            return "⚠️ لإنشاء مسودة فاتورة، يرجى ذكر *اسم العميل* و *الأصناف والكميات*.\n\n"
+            $transcriptHint = $transcript !== '' ? "\n🗣️ *ما تم فهمه*: _{$transcript}_\n" : '';
+
+            return "⚠️ لإنشاء مسودة فاتورة، يرجى ذكر *اسم العميل* و *الأصناف والكميات*.{$transcriptHint}\n\n"
                 . "📌 *مثال:*\n"
                 . "`فاتورة لصيدلية الأمل: 10 بنادول، 5 أوجمنتين آجل`";
         }
 
-        $customer = $this->findCustomer($customerSearch);
+        $customerMatch = $this->findCustomerWithAlternatives($customerSearch);
+        $customer      = $customerMatch['match'];
         if (!$customer) {
             return "❌ لم نجد عميلاً مسجلاً بالاسم: \"{$customerSearch}\".\n"
                 . 'يرجى التأكد من اسم العميل المسجل في النظام والمحاولة مجدداً.';
         }
+
+        $customerAmbiguous    = $customerMatch['ambiguous'];
+        $customerAlternatives = $customerMatch['alternatives'];
 
         $storeId = $user->store_id ?: Store::query()->orderBy('id')->value('id');
         if (!$storeId) {
@@ -72,6 +94,7 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         $itemSummaries = [];
         $unmatchedItems = [];
         $warnings = [];
+        $hasFuzzyOrAmbiguousItem = false;
 
         foreach ($rawItems as $rawRow) {
             if (!is_array($rawRow)) {
@@ -89,10 +112,15 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                 continue;
             }
 
-            $item = $this->findItem($itemName);
+            $itemMatch = $this->findItemWithAlternatives($itemName);
+            $item      = $itemMatch['match'];
             if (!$item) {
                 $unmatchedItems[] = $itemName;
                 continue;
+            }
+
+            if ($itemMatch['ambiguous'] || $itemMatch['fuzzy']) {
+                $hasFuzzyOrAmbiguousItem = true;
             }
 
             $itemUnit = $this->resolveItemUnit($item, $requestedUnit);
@@ -116,6 +144,9 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                     'item_unit_id' => $itemUnit->id,
                     'quantity'     => 0.0,
                     'unit_price'   => $unitPrice,
+                    'alternatives' => $itemMatch['alternatives'],
+                    'fuzzy'        => $itemMatch['fuzzy'],
+                    'raw_name'     => $itemName,
                 ];
             }
 
@@ -132,6 +163,8 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
 
         $saleItemsPayload = [];
         $subtotal = 0.0;
+
+        $hasAnyShortage = false;
 
         foreach ($aggregatedItems as $row) {
             /** @var Item $item */
@@ -154,11 +187,13 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
             $hasShortage = $stockInfo['available_base'] + 0.0001 < $requiredBaseQty;
 
             if ($hasShortage) {
+                $hasAnyShortage = true;
                 $warnings[] = "نقص رصيد للصنف ({$item->name}): المطلوب {$requiredBaseQty} والمتوفر {$stockInfo['available_base']}.";
             }
 
             $itemSummaries[] = [
                 'name'          => $item->name,
+                'raw_name'      => $row['raw_name'] ?? $item->name,
                 'qty'           => $row['quantity'],
                 'unit_name'     => $row['unit_name'],
                 'unit_price'    => $row['unit_price'],
@@ -167,6 +202,8 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                 'available'     => $stockInfo['available_base'],
                 'base_unit'     => $item->baseUnit?->name ?? 'وحدة',
                 'nearest_exp'   => $stockInfo['nearest_expiry'],
+                'alternatives'  => $row['alternatives'] ?? [],
+                'fuzzy'         => (bool) ($row['fuzzy'] ?? false),
             ];
         }
 
@@ -191,26 +228,98 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
 
         $salesRepId = $user->sales_representative_id ?: $customer->sales_representative_id;
 
+        $salePayload = [
+            'invoice_type'            => 'sale',
+            'status'                  => Sale::STATUS_DRAFT,
+            'source'                  => Sale::SOURCE_WHATSAPP,
+            'store_id'                => (int) $storeId,
+            'cost_center_id'          => $costCenterId,
+            'treasury_id'             => $paymentType === 'cash' ? $user->treasury_id : null,
+            'bank_id'                 => $paymentType === 'card' ? $user->bank_id : null,
+            'customer_id'             => $customer->id,
+            'sales_representative_id' => $salesRepId,
+            'invoice_date'            => now()->format('Y-m-d H:i:s'),
+            'payment_type'            => $paymentType,
+            'subtotal'                => $subtotal,
+            'discount_amount'         => 0.00,
+            'tax_amount'              => 0.00,
+            'grand_total'             => $subtotal,
+            'notes'                   => $notes,
+            'items'                   => $saleItemsPayload,
+        ];
+
+        $requiresConfirmation = $senderPhone !== '' && (
+            $forceConfirm
+            || $customerAmbiguous
+            || $hasFuzzyOrAmbiguousItem
+            || !empty($unmatchedItems)
+            || $hasAnyShortage
+            || $creditWarning !== null
+        );
+
+        if ($requiresConfirmation) {
+            $this->pendingActions->put($senderPhone, [
+                'intent' => 'create_sale_draft',
+                'data'   => [
+                    'sale_payload'    => $salePayload,
+                    'customer_id'     => $customer->id,
+                    'payment_type'    => $paymentType,
+                    'item_summaries'  => $itemSummaries,
+                    'unmatched_items' => $unmatchedItems,
+                    'credit_warning'  => $creditWarning,
+                    'currency'        => $currency,
+                ],
+            ]);
+
+            return $this->formatPreviewMessage(
+                $customer,
+                $paymentType,
+                $subtotal,
+                $itemSummaries,
+                $unmatchedItems,
+                $creditWarning,
+                $currency,
+                $inputSource,
+                $transcript,
+                $customerAlternatives
+            );
+        }
+
+        return $this->persistConfirmedDraft($user, [
+            'sale_payload'    => $salePayload,
+            'customer_id'     => $customer->id,
+            'payment_type'    => $paymentType,
+            'item_summaries'  => $itemSummaries,
+            'unmatched_items' => $unmatchedItems,
+            'credit_warning'  => $creditWarning,
+            'currency'        => $currency,
+        ]);
+    }
+
+    /**
+     * حفظ المسودة فعلياً في النظام عبر SaleService بعد التأكيد أو التطابق التام.
+     *
+     * @param  array<string, mixed>  $confirmedData
+     */
+    protected function persistConfirmedDraft(User $user, array $confirmedData): string
+    {
+        $salePayload    = is_array($confirmedData['sale_payload'] ?? null) ? $confirmedData['sale_payload'] : [];
+        $customerId     = (int) ($confirmedData['customer_id'] ?? $salePayload['customer_id'] ?? 0);
+        $customer       = $customerId > 0 ? Customer::find($customerId) : null;
+        $paymentType    = (string) ($confirmedData['payment_type'] ?? $salePayload['payment_type'] ?? 'credit');
+        $itemSummaries  = is_array($confirmedData['item_summaries'] ?? null) ? $confirmedData['item_summaries'] : [];
+        $unmatchedItems = is_array($confirmedData['unmatched_items'] ?? null) ? $confirmedData['unmatched_items'] : [];
+        $creditWarning  = isset($confirmedData['credit_warning']) ? (string) $confirmedData['credit_warning'] : null;
+        $currency       = (string) ($confirmedData['currency'] ?? config('app.currency', 'SDG'));
+
+        if (empty($salePayload) || !$customer) {
+            return '⚠️ انتهت صلاحية بيانات المسودة المعلقة. يرجى إعادة إرسال الطلب.';
+        }
+
+        $salePayload['invoice_date'] = now()->format('Y-m-d H:i:s');
+
         try {
-            $sale = $this->saleService->createSale([
-                'invoice_type'            => 'sale',
-                'status'                  => Sale::STATUS_DRAFT,
-                'source'                  => Sale::SOURCE_WHATSAPP,
-                'store_id'                => (int) $storeId,
-                'cost_center_id'          => $costCenterId,
-                'treasury_id'             => $paymentType === 'cash' ? $user->treasury_id : null,
-                'bank_id'                 => $paymentType === 'card' ? $user->bank_id : null,
-                'customer_id'             => $customer->id,
-                'sales_representative_id' => $salesRepId,
-                'invoice_date'            => now()->format('Y-m-d H:i:s'),
-                'payment_type'            => $paymentType,
-                'subtotal'                => $subtotal,
-                'discount_amount'         => 0.00,
-                'tax_amount'              => 0.00,
-                'grand_total'             => $subtotal,
-                'notes'                   => $notes,
-                'items'                   => $saleItemsPayload,
-            ], $user->id);
+            $sale = $this->saleService->createSale($salePayload, $user->id);
 
             return $this->formatSuccessMessage(
                 $sale,
@@ -230,6 +339,87 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
 
             return '⚠️ تعذر حفظ مسودة الفاتورة حالياً: ' . $e->getMessage();
         }
+    }
+
+    /**
+     * تنسيق معاينة المسودة قبل الحفظ مع طلب رد (تأكيد) أو (إلغاء).
+     *
+     * @param  array<int, array<string, mixed>>  $itemSummaries
+     * @param  array<int, string>  $unmatchedItems
+     * @param  array<int, string>  $customerAlternatives
+     */
+    protected function formatPreviewMessage(
+        Customer $customer,
+        string $paymentType,
+        float $subtotal,
+        array $itemSummaries,
+        array $unmatchedItems,
+        ?string $creditWarning,
+        string $currency,
+        string $inputSource,
+        string $transcript,
+        array $customerAlternatives
+    ): string {
+        $paymentLabels = [
+            'cash'   => 'نقدي',
+            'card'   => 'بنك / شبكة',
+            'credit' => 'آجل',
+        ];
+
+        $header = match ($inputSource) {
+            'audio'    => '🎙️ *معاينة مسودة فاتورة من الرسالة الصوتية*',
+            'image'    => '🖼️ *معاينة مسودة فاتورة من الصورة*',
+            'pdf'      => '📄 *معاينة مسودة فاتورة من ملف PDF*',
+            'document' => '📑 *معاينة مسودة فاتورة من المستند*',
+            default    => '📝 *معاينة مسودة فاتورة قبل الحفظ*',
+        };
+
+        $out = "{$header}\n";
+        $out .= "-----------------------------------\n";
+        if ($transcript !== '') {
+            $out .= "🗣️ *ما تم سماعه*: _{$transcript}_\n";
+        }
+        $out .= "👤 *العميل*: {$customer->name}\n";
+        if (!empty($customerAlternatives)) {
+            $out .= '   └ عملاء مشابهون: ' . implode('، ', $customerAlternatives) . "\n";
+        }
+        $out .= '💳 *طريقة الدفع*: ' . ($paymentLabels[$paymentType] ?? $paymentType) . "\n";
+        $out .= "-----------------------------------\n";
+        $out .= "📦 *الأصناف المستخرجة:*\n";
+
+        foreach ($itemSummaries as $idx => $line) {
+            $num        = $idx + 1;
+            $qtyStr     = $this->formatQty((float) $line['qty']);
+            $priceStr   = number_format((float) $line['unit_price'], 0);
+            $totalStr   = number_format((float) $line['line_total'], 0);
+            $statusIcon = ($line['has_shortage'] || !empty($line['fuzzy']) || !empty($line['alternatives'])) ? '⚠️' : '✅';
+
+            $out .= "{$num}. *{$line['name']}* — {$qtyStr} {$line['unit_name']} × {$priceStr} = *{$totalStr} {$currency}* {$statusIcon}\n";
+            if (!empty($line['fuzzy']) && !empty($line['raw_name']) && $line['raw_name'] !== $line['name']) {
+                $out .= "   └ مطابقة تقريبية لعبارة: \"{$line['raw_name']}\"\n";
+            }
+            if (!empty($line['alternatives'])) {
+                $out .= '   └ أصناف مشابهة: ' . implode('، ', $line['alternatives']) . "\n";
+            }
+            if (!empty($line['has_shortage'])) {
+                $out .= '   └ المتوفر بالمخزن: ' . $this->formatQty((float) $line['available']) . " {$line['base_unit']}\n";
+            }
+        }
+
+        $out .= "-----------------------------------\n";
+        $out .= '💵 *الإجمالي التقديري*: *' . number_format($subtotal, 0) . " {$currency}*\n";
+
+        if (!empty($unmatchedItems)) {
+            $out .= "\n⚠️ *أصناف لم تُضف (غير مطابقة)*: " . implode('، ', $unmatchedItems) . "\n";
+        }
+
+        if ($creditWarning !== null) {
+            $out .= "\n🚨 *تنبيه ائتمان*: {$creditWarning}\n";
+        }
+
+        $out .= "\n✅ لحفظ المسودة أرسل: *تأكيد*\n❎ للتراجع أرسل: *إلغاء*\n_(تنتهي صلاحية المعاينة خلال 5 دقائق)_";
+
+        return trim($out);
     }
 
     protected function formatSuccessMessage(
@@ -288,11 +478,16 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         return trim($out);
     }
 
-    protected function findCustomer(string $search): ?Customer
+    /**
+     * البحث عن العميل مع كشف تعدد النتائج المتشابهة لتنبيه المستخدم قبل حفظ المسودة.
+     *
+     * @return array{match: ?Customer, ambiguous: bool, alternatives: array<int, string>}
+     */
+    protected function findCustomerWithAlternatives(string $search): array
     {
         $normalized = $this->normalizeArabic($search);
 
-        return Customer::query()
+        $candidates = Customer::query()
             ->where(function ($q) use ($search, $normalized) {
                 $q->where('name', 'like', "%{$search}%")
                     ->orWhere('phone', 'like', "%{$search}%")
@@ -302,15 +497,38 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                     );
             })
             ->orderByRaw('CASE WHEN name = ? THEN 1 WHEN name LIKE ? THEN 2 ELSE 3 END', [$search, "{$search}%"])
-            ->first();
+            ->limit(4)
+            ->get();
+
+        if ($candidates->isEmpty()) {
+            return ['match' => null, 'ambiguous' => false, 'alternatives' => []];
+        }
+
+        $first       = $candidates->first();
+        $isExact     = $this->normalizeArabic((string) $first->name) === $normalized || (string) $first->phone === $search;
+        $ambiguous   = !$isExact && $candidates->count() > 1;
+        $alternatives = $ambiguous
+            ? $candidates->slice(1)->pluck('name')->values()->all()
+            : [];
+
+        return [
+            'match'        => $first,
+            'ambiguous'    => $ambiguous,
+            'alternatives' => $alternatives,
+        ];
     }
 
-    protected function findItem(string $search): ?Item
+    /**
+     * البحث عن الصنف مع كشف التعدد ومطابقة تقريبية احتياطية لأخطاء التفريغ الصوتي/الإملائي.
+     *
+     * @return array{match: ?Item, ambiguous: bool, fuzzy: bool, alternatives: array<int, string>}
+     */
+    protected function findItemWithAlternatives(string $search): array
     {
         $normalized = $this->normalizeArabic($search);
 
-        return Item::query()
-            ->with(['baseUnit', 'units.unit', 'units.prices'])
+        $candidates = Item::query()
+            ->with(['baseUnit', 'units.unit', 'units.prices', 'barcodes'])
             ->where('is_active', true)
             ->where(function ($q) use ($search, $normalized) {
                 $q->where('name', 'like', "%{$search}%")
@@ -323,7 +541,90 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                     });
             })
             ->orderByRaw('CASE WHEN name = ? THEN 1 WHEN name LIKE ? THEN 2 ELSE 3 END', [$search, "{$search}%"])
-            ->first();
+            ->limit(4)
+            ->get();
+
+        if ($candidates->isNotEmpty()) {
+            $first        = $candidates->first();
+            $exactBarcode = $first->relationLoaded('barcodes')
+                ? $first->barcodes->contains(fn ($b) => (string) $b->barcode === $search)
+                : false;
+            $isExact      = $exactBarcode || $this->normalizeArabic((string) $first->name) === $normalized;
+            $ambiguous    = !$isExact && $candidates->count() > 1;
+            $alternatives = $ambiguous
+                ? $candidates->slice(1)->pluck('name')->values()->all()
+                : [];
+
+            return [
+                'match'        => $first,
+                'ambiguous'    => $ambiguous,
+                'fuzzy'        => false,
+                'alternatives' => $alternatives,
+            ];
+        }
+
+        // مطابقة تقريبية ذكية عند فشل LIKE (مثال: أوقمنتين / أوغمنتين / أوجمنتين في التفريغ الصوتي)
+        $fuzzyKey = $this->normalizePhoneticArabic($search);
+        if (mb_strlen($fuzzyKey) < 3) {
+            return ['match' => null, 'ambiguous' => false, 'fuzzy' => false, 'alternatives' => []];
+        }
+
+        $catalog = Item::query()
+            ->select(['id', 'name'])
+            ->where('is_active', true)
+            ->limit(500)
+            ->get();
+
+        $scored = [];
+        foreach ($catalog as $row) {
+            $candidateKey = $this->normalizePhoneticArabic((string) $row->name);
+            if ($candidateKey === '') {
+                continue;
+            }
+
+            if (str_contains($candidateKey, $fuzzyKey) || str_contains($fuzzyKey, $candidateKey)) {
+                $scored[] = ['id' => $row->id, 'name' => $row->name, 'score' => 92.0];
+                continue;
+            }
+
+            similar_text($fuzzyKey, $candidateKey, $percent);
+            if ($percent >= 72.0) {
+                $scored[] = ['id' => $row->id, 'name' => $row->name, 'score' => $percent];
+            }
+        }
+
+        if (empty($scored)) {
+            return ['match' => null, 'ambiguous' => false, 'fuzzy' => false, 'alternatives' => []];
+        }
+
+        usort($scored, fn (array $a, array $b): int => $b['score'] <=> $a['score']);
+        $topMatch = Item::query()
+            ->with(['baseUnit', 'units.unit', 'units.prices'])
+            ->find($scored[0]['id']);
+
+        if (!$topMatch) {
+            return ['match' => null, 'ambiguous' => false, 'fuzzy' => false, 'alternatives' => []];
+        }
+
+        $alternatives = array_map(
+            fn (array $s): string => (string) $s['name'],
+            array_slice($scored, 1, 2)
+        );
+
+        return [
+            'match'        => $topMatch,
+            'ambiguous'    => count($scored) > 1,
+            'fuzzy'        => true,
+            'alternatives' => $alternatives,
+        ];
+    }
+
+    protected function normalizePhoneticArabic(string $text): string
+    {
+        $normalized = $this->normalizeArabic($text);
+        $normalized = str_replace(['غ', 'ق', 'ج', 'ؤ', 'ئ', 'ط', 'ذ', 'ظ', 'ص', 'ض'], ['ق', 'ق', 'ق', 'و', 'ي', 'ت', 'ز', 'ز', 'س', 'د'], $normalized);
+
+        return trim((string) preg_replace('/[^\p{L}\p{N}]+/u', ' ', $normalized));
     }
 
     protected function resolveItemUnit(Item $item, ?string $requestedUnit): ?ItemUnit

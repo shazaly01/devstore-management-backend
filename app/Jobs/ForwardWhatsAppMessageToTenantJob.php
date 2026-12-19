@@ -2,7 +2,11 @@
 
 namespace App\Jobs;
 
+use App\Models\WhatsAppGatewaySession;
 use App\Models\WhatsAppGatewayTenant;
+use App\Services\WhatsAppGateway\DTOs\IncomingWhatsAppMessage;
+use App\Services\WhatsAppGateway\GatewayMediaStoreService;
+use App\Services\WhatsAppGateway\WhatsAppDriverFactory;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -21,8 +25,11 @@ class ForwardWhatsAppMessageToTenantJob implements ShouldQueue
      */
     public int $tries = 1;
 
-    public int $timeout = 20;
+    public int $timeout = 45;
 
+    /**
+     * @param  array<string, mixed>|null  $media
+     */
     public function __construct(
         public int $tenantId,
         public int $sessionId,
@@ -31,10 +38,13 @@ class ForwardWhatsAppMessageToTenantJob implements ShouldQueue
         public string $replyTo,
         public string $messageText,
         public string $messageId,
+        public ?array $media = null,
     ) {}
 
-    public function handle(): void
-    {
+    public function handle(
+        ?WhatsAppDriverFactory $driverFactory = null,
+        ?GatewayMediaStoreService $mediaStore = null
+    ): void {
         $tenant = WhatsAppGatewayTenant::query()->active()->find($this->tenantId);
 
         if ($tenant === null) {
@@ -45,21 +55,56 @@ class ForwardWhatsAppMessageToTenantJob implements ShouldQueue
             return;
         }
 
+        $forwardedMedia = null;
+        $mediaToken     = null;
+        if ($this->media !== null) {
+            $driverFactory ??= app(WhatsAppDriverFactory::class);
+            $mediaStore    ??= app(GatewayMediaStoreService::class);
+
+            $prepared = $this->prepareOneTimeMedia($tenant, $driverFactory, $mediaStore);
+            if (isset($prepared['error'])) {
+                $errorMsg = match ($prepared['error']) {
+                    'file_too_large'   => '⚠️ حجم الملف المرسل أكبر من الحد المسموح به. يرجى إرسال ملف أصغر.',
+                    'unsupported_type' => '⚠️ نوع الملف المرسل غير مدعوم. الأنواع المدعومة: صوت، صورة، PDF، Word (.docx)، Excel (.xlsx)، CSV.',
+                    default            => '⚠️ تعذر تحميل الملف المرفق من الواتساب حالياً. يرجى إعادة إرساله أو كتابة الطلب نصاً.',
+                };
+
+                SendGatewayWhatsAppMessageJob::dispatch(
+                    $this->sessionId,
+                    $this->replyTo !== '' ? $this->replyTo : $this->senderPhone,
+                    $errorMsg,
+                    false
+                );
+
+                return;
+            }
+
+            $mediaToken     = $prepared['_token'] ?? null;
+            unset($prepared['_token']);
+            $forwardedMedia = $prepared;
+        }
+
         try {
+            $body = [
+                'event'        => 'message',
+                'message_id'   => $this->messageId,
+                'sender_phone' => $this->senderPhone,
+                'reply_to'     => $this->replyTo,
+                'message'      => $this->messageText,
+                'session'      => $this->sessionName,
+            ];
+
+            if ($forwardedMedia !== null) {
+                $body['media'] = $forwardedMedia;
+            }
+
             $response = Http::withHeaders([
                 'X-Tenant-Code'    => $tenant->code,
                 'X-Gateway-Secret' => $tenant->webhook_secret,
             ])
                 ->acceptJson()
-                ->timeout(10)
-                ->post($tenant->webhook_url, [
-                    'event'        => 'message',
-                    'message_id'   => $this->messageId,
-                    'sender_phone' => $this->senderPhone,
-                    'reply_to'     => $this->replyTo,
-                    'message'      => $this->messageText,
-                    'session'      => $this->sessionName,
-                ]);
+                ->timeout(12)
+                ->post($tenant->webhook_url, $body);
 
             if ($response->successful()) {
                 return;
@@ -81,11 +126,73 @@ class ForwardWhatsAppMessageToTenantJob implements ShouldQueue
             ]);
         }
 
+        if ($mediaToken !== null && $mediaStore !== null) {
+            $mediaStore->discard($mediaToken);
+        }
+
         SendGatewayWhatsAppMessageJob::dispatch(
             $this->sessionId,
             $this->replyTo !== '' ? $this->replyTo : $this->senderPhone,
             "⚠️ عذراً، خادم نظام ({$tenant->name}) غير متاح حالياً. يرجى المحاولة بعد قليل.",
             false
         );
+    }
+
+    /**
+     * تنزيل الوسائط من جلسة الواتساب وحفظها مؤقتاً وإصدار رابط تنزيل لمرة واحدة مرتبط بالشركة.
+     *
+     * @return array<string, mixed>
+     */
+    protected function prepareOneTimeMedia(
+        WhatsAppGatewayTenant $tenant,
+        WhatsAppDriverFactory $driverFactory,
+        GatewayMediaStoreService $mediaStore
+    ): array {
+        $session = WhatsAppGatewaySession::query()->active()->find($this->sessionId);
+        if ($session === null || !is_array($this->media)) {
+            return ['error' => 'download_failed'];
+        }
+
+        $incoming = new IncomingWhatsAppMessage(
+            messageId: $this->messageId,
+            rawFrom: $this->senderPhone,
+            replyTo: $this->replyTo,
+            phoneHint: $this->senderPhone,
+            lid: null,
+            text: $this->messageText,
+            isGroup: false,
+            fromMe: false,
+            media: $this->media,
+        );
+
+        $driver     = $driverFactory->forSession($session);
+        $downloaded = $driver->downloadMedia($session, $incoming);
+
+        if ($downloaded === null || empty($downloaded['contents'])) {
+            return ['error' => 'download_failed'];
+        }
+
+        $rawMime  = (string) ($downloaded['mime_type'] ?: ($this->media['mime_type'] ?? ''));
+        $filename = (string) ($downloaded['filename'] ?: ($this->media['filename'] ?? ''));
+
+        $stored = $mediaStore->storeTemporary(
+            $tenant->id,
+            $downloaded['contents'],
+            $rawMime,
+            $filename
+        );
+
+        if (isset($stored['error'])) {
+            return $stored;
+        }
+
+        return [
+            '_token'       => $stored['token'],
+            'download_url' => route('whatsapp_gateway.media', ['token' => $stored['token']]),
+            'category'     => $stored['category'],
+            'mime_type'    => $stored['mime_type'],
+            'filename'     => $stored['filename'],
+            'size'         => $stored['size'],
+        ];
     }
 }

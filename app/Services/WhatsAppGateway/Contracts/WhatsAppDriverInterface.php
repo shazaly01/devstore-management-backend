@@ -31,6 +31,13 @@ interface WhatsAppDriverInterface
     ): bool;
 
     /**
+     * تحميل محتوى الوسائط (صوت/صورة/مستند) لرسالة واردة من API المزود.
+     *
+     * @return array{contents: string, mime_type: string, filename: string}|null
+     */
+    public function downloadMedia(WhatsAppGatewaySession $session, IncomingWhatsAppMessage $message): ?array;
+
+    /**
      * فحص حالة اتصال الجلسة لدى المزود.
      *
      * @return array{connected: bool, status: string, raw: array<string, mixed>}

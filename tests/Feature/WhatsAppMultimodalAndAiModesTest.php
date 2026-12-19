@@ -1,0 +1,516 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Jobs\ProcessWhatsAppMessageJob;
+use App\Models\Account;
+use App\Models\Category;
+use App\Models\CostCenter;
+use App\Models\Customer;
+use App\Models\Item;
+use App\Models\ItemStock;
+use App\Models\ItemUnit;
+use App\Models\Sale;
+use App\Models\Store;
+use App\Models\Unit;
+use App\Models\User;
+use App\Models\WhatsAppGatewaySession;
+use App\Models\WhatsAppGatewayTenant;
+use App\Services\LicenseService;
+use App\Services\WhatsApp\AI\GeminiAiProvider;
+use App\Services\WhatsApp\DocumentTextExtractorService;
+use App\Services\WhatsApp\IntentParsingService;
+use App\Services\WhatsApp\PendingActionStoreService;
+use App\Services\WhatsApp\WhatsAppResponseService;
+use App\Services\WhatsAppGateway\Drivers\BaileysEvolutionDriver;
+use App\Services\WhatsAppGateway\Drivers\WppConnectDriver;
+use App\Services\WhatsAppGateway\GatewayMediaStoreService;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
+use Spatie\Permission\Models\Permission;
+use Spatie\Permission\PermissionRegistrar;
+use Tests\TestCase;
+use ZipArchive;
+
+class WhatsAppMultimodalAndAiModesTest extends TestCase
+{
+    use DatabaseTransactions;
+
+    protected Store $store;
+    protected Customer $customer;
+    protected Item $item;
+    protected ItemUnit $itemUnit;
+    protected User $user;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Cache::flush();
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+        config()->set('services.whatsapp_gateway.enabled', true);
+        config()->set('services.wppconnect.admin_phone', '');
+        config()->set('services.whatsapp_client.tenant_code', 'tenant_alpha');
+        config()->set('services.whatsapp_client.gateway_secret', 'secret-alpha-123');
+        config()->set('services.whatsapp_client.gateway_url', 'https://gw.example.test/api/whatsapp-gateway/send');
+        config()->set('services.deepseek.key', 'ds-test-key');
+        config()->set('services.deepseek.url', 'https://api.deepseek.com/chat/completions');
+        config()->set('services.gemini.key', 'gm-test-key');
+        config()->set('services.gemini.model', 'gemini-3.5-flash-lite');
+        config()->set('services.gemini.url', 'https://generativelanguage.googleapis.com/v1beta/interactions');
+
+        $licenseMock = $this->mock(LicenseService::class);
+        $licenseMock->shouldReceive('getStatus')->andReturn([
+            'is_read_only' => false,
+            'message'      => 'Active',
+        ]);
+        $licenseMock->shouldReceive('ensureActiveLicense')->andReturnNull();
+
+        foreach (['sale.draft', 'sale.create', 'item.view', 'customer.view'] as $perm) {
+            Permission::firstOrCreate(['name' => $perm, 'guard_name' => 'api']);
+        }
+
+        $inventoryAccount = Account::firstOrCreate(
+            ['code' => Account::CODE_INVENTORY],
+            ['name' => 'المخزون', 'type' => 'system', 'nature' => 'debit', 'opening_balance' => 0, 'current_balance' => 0]
+        );
+        $arAccount = Account::firstOrCreate(
+            ['code' => Account::CODE_CUSTOMERS],
+            ['name' => 'العملاء', 'type' => 'customer', 'nature' => 'debit', 'opening_balance' => 0, 'current_balance' => 0]
+        );
+
+        $this->store = Store::query()->create([
+            'name'            => 'المخزن الرئيسي اختبار وسائط',
+            'location'        => 'الخرطوم',
+            'account_id'      => $inventoryAccount->id,
+            'opening_balance' => 0,
+            'current_balance' => 0,
+        ]);
+
+        $unit = Unit::query()->create(['name' => 'علبة اختبار']);
+        $cat  = Category::query()->create(['name' => 'أدوية اختبار وسائط']);
+
+        $this->item = Item::create([
+            'name'         => 'أوجمنتين 1000',
+            'item_type'    => 'product',
+            'category_id'  => $cat->id,
+            'base_unit_id' => $unit->id,
+            'is_active'    => true,
+        ]);
+
+        $this->itemUnit = ItemUnit::create([
+            'item_id'           => $this->item->id,
+            'unit_id'           => $unit->id,
+            'conversion_factor' => 1,
+            'cost'              => 1000,
+            'price'             => 1500,
+        ]);
+
+        ItemStock::create([
+            'item_id'          => $this->item->id,
+            'store_id'         => $this->store->id,
+            'current_quantity' => 50,
+        ]);
+
+        $this->customer = Customer::create([
+            'name'            => 'صيدلية الأمل الكبرى',
+            'phone'           => '249911000111',
+            'account_id'      => $arAccount->id,
+            'credit_limit'    => 1000000,
+            'opening_balance' => 0,
+            'current_balance' => 0,
+        ]);
+
+        $leafCenter = CostCenter::query()->where('is_active', true)->get()->first(fn ($c) => !$c->hasChildren());
+        $this->user = User::create([
+            'full_name'      => 'مندوب الاختبار',
+            'username'       => 'wa_mm_rep_' . uniqid(),
+            'password'       => bcrypt('secret123'),
+            'phone'          => '249912345678',
+            'store_id'       => $this->store->id,
+            'cost_center_id' => $leafCenter?->id,
+            'is_active'      => true,
+        ]);
+        $this->user->givePermissionTo(['sale.draft', 'sale.create', 'item.view']);
+    }
+
+    public function test_three_ai_modes_route_correctly(): void
+    {
+        Http::fake([
+            'api.deepseek.com/*' => Http::response([
+                'choices' => [['message' => ['content' => json_encode(['intent' => 'sales_report', 'period' => 'today'])]]],
+            ], 200),
+            'generativelanguage.googleapis.com/*' => Http::response([
+                'outputs' => [['type' => 'text', 'text' => json_encode(['intent' => 'expenses_summary', 'period' => 'today'])]],
+            ], 200),
+        ]);
+
+        // 1. deepseek mode
+        config()->set('services.whatsapp_ai.mode', 'deepseek');
+        $parser = app(IntentParsingService::class);
+        $this->assertSame('sales_report', $parser->parseIntent('اعرض لي تقرير المبيعات لو سمحت', '249912345678')['intent']);
+
+        // 2. deepseek rejects audio politely without hitting Gemini
+        $audioRes = $parser->parseIntent('', '249912345678', [
+            'category'  => 'audio',
+            'mime_type' => 'audio/ogg; codecs=opus',
+            'filename'  => 'voice.ogg',
+            'path'      => __FILE__,
+        ]);
+        $this->assertSame('unsupported_media', $audioRes['intent']);
+        Http::assertNotSent(fn ($req) => str_contains($req->url(), 'generativelanguage.googleapis.com'));
+
+        // 3. gemini mode routes text directly to Gemini
+        config()->set('services.whatsapp_ai.mode', 'gemini');
+        $this->assertSame('expenses_summary', $parser->parseIntent('كم صرفنا على الكهرباء؟', '249912345678')['intent']);
+    }
+
+    public function test_hybrid_mode_falls_back_to_gemini_when_deepseek_fails(): void
+    {
+        config()->set('services.whatsapp_ai.mode', 'hybrid');
+        config()->set('services.whatsapp_ai.fallback', true);
+
+        Http::fake([
+            'api.deepseek.com/*' => Http::response(['error' => 'server error'], 500),
+            'generativelanguage.googleapis.com/*' => Http::response([
+                'outputs' => [['type' => 'text', 'text' => json_encode(['intent' => 'low_stock', 'branch' => 'all'])]],
+            ], 200),
+        ]);
+
+        $parser = app(IntentParsingService::class);
+        $fallbackRes = $parser->parseIntent('ما هي الأصناف الناقصة عندنا؟', '249912345678');
+        $this->assertSame('low_stock', $fallbackRes['intent']);
+    }
+
+    public function test_gemini_provider_cleans_opus_mime_and_omits_temperature(): void
+    {
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::response([
+                'outputs' => [[
+                    'type' => 'text',
+                    'text' => json_encode([
+                        'intent'        => 'create_sale_draft',
+                        'customer_name' => 'صيدلية الأمل',
+                        'transcript'    => 'فاتورة لصيدلية الأمل 5 أوجمنتين',
+                        'items'         => [['name' => 'أوجمنتين', 'qty' => 5, 'unit' => 'علبة']],
+                    ]),
+                ]],
+            ], 200),
+        ]);
+
+        $provider = app(GeminiAiProvider::class);
+        $result = $provider->parse('system', 'user', [
+            'category'  => 'audio',
+            'mime_type' => 'audio/ogg; codecs=opus',
+            'contents'  => 'fake-ogg-bytes',
+        ], 2500);
+
+        $this->assertSame('create_sale_draft', $result['intent']);
+        Http::assertSent(function ($request) {
+            $body = $request->data();
+            $hasNoTemp = !isset($body['generation_config']['temperature']);
+            $thinkingLow = ($body['generation_config']['thinking_level'] ?? '') === 'low';
+            $minTokens = ($body['generation_config']['max_output_tokens'] ?? 0) >= 4096;
+            $audioPart = $body['input'][1] ?? [];
+
+            return $request->hasHeader('Api-Revision', GeminiAiProvider::API_REVISION)
+                && $hasNoTemp
+                && $thinkingLow
+                && $minTokens
+                && ($audioPart['type'] ?? '') === 'audio'
+                && ($audioPart['mime_type'] ?? '') === 'audio/ogg';
+        });
+    }
+
+    public function test_docx_extractor_reads_paragraphs_and_tables_safely(): void
+    {
+        $tmpDocx = tempnam(sys_get_temp_dir(), 'wa_docx_') . '.docx';
+        $zip = new ZipArchive();
+        $this->assertTrue($zip->open($tmpDocx, ZipArchive::CREATE) === true);
+
+        $xml = <<<XML
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>طلبية صيدلية الأمل الكبرى</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>أوجمنتين 1000</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>5</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>
+XML;
+        $zip->addFromString('word/document.xml', $xml);
+        $zip->close();
+
+        try {
+            $extractor = app(DocumentTextExtractorService::class);
+            $text = $extractor->extract(
+                $tmpDocx,
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                'order.docx'
+            );
+
+            $this->assertNotNull($text);
+            $this->assertStringContainsString('طلبية صيدلية الأمل الكبرى', $text);
+            $this->assertStringContainsString('أوجمنتين 1000 | 5', $text);
+        } finally {
+            @unlink($tmpDocx);
+        }
+    }
+
+    public function test_gateway_media_endpoint_is_single_use_and_tenant_isolated(): void
+    {
+        Storage::fake('local');
+
+        $tenantA = WhatsAppGatewayTenant::create([
+            'name'           => 'Company A',
+            'code'           => 'comp_a',
+            'webhook_url'    => 'https://a.example.test/webhook',
+            'webhook_secret' => 'sec_a',
+            'is_active'      => true,
+        ]);
+
+        $tenantB = WhatsAppGatewayTenant::create([
+            'name'           => 'Company B',
+            'code'           => 'comp_b',
+            'webhook_url'    => 'https://b.example.test/webhook',
+            'webhook_secret' => 'sec_b',
+            'is_active'      => true,
+        ]);
+
+        $store  = app(GatewayMediaStoreService::class);
+        $stored = $store->storeTemporary($tenantA->id, 'binary-pdf-data', 'application/pdf', 'invoice.pdf');
+        $this->assertArrayHasKey('token', $stored);
+
+        // Tenant B cannot access Tenant A's media
+        $this->withHeaders([
+            'X-Tenant-Code'    => $tenantB->code,
+            'X-Gateway-Secret' => $tenantB->webhook_secret,
+        ])->get("/api/whatsapp-gateway/media/{$stored['token']}")
+            ->assertNotFound();
+
+        // Tenant A downloads once successfully
+        $res = $this->withHeaders([
+            'X-Tenant-Code'    => $tenantA->code,
+            'X-Gateway-Secret' => $tenantA->webhook_secret,
+        ])->get("/api/whatsapp-gateway/media/{$stored['token']}");
+
+        $res->assertOk();
+        $this->assertSame('binary-pdf-data', $res->getContent());
+
+        // Second attempt fails (one-time token + file deleted)
+        $this->withHeaders([
+            'X-Tenant-Code'    => $tenantA->code,
+            'X-Gateway-Secret' => $tenantA->webhook_secret,
+        ])->get("/api/whatsapp-gateway/media/{$stored['token']}")
+            ->assertNotFound();
+    }
+
+    public function test_drivers_parse_voice_and_document_messages_without_text(): void
+    {
+        $wpp = new WppConnectDriver();
+        $wppMsg = $wpp->parseIncoming([
+            'event'    => 'onmessage',
+            'type'     => 'ptt',
+            'id'       => 'wpp_audio_1',
+            'from'     => '249912345678@c.us',
+            'mimetype' => 'audio/ogg; codecs=opus',
+            'size'     => 10240,
+            'body'     => 'RAW_BASE64_IGNORED',
+        ]);
+        $this->assertNotNull($wppMsg);
+        $this->assertSame('', $wppMsg->text);
+        $this->assertSame('audio', $wppMsg->media['category']);
+
+        $baileys = new BaileysEvolutionDriver();
+        $baileysMsg = $baileys->parseIncoming([
+            'event' => 'messages.upsert',
+            'data'  => [
+                'key' => [
+                    'id'        => 'evo_pdf_1',
+                    'remoteJid' => '249912345678@s.whatsapp.net',
+                    'fromMe'    => false,
+                ],
+                'message' => [
+                    'documentMessage' => [
+                        'mimetype' => 'application/pdf',
+                        'fileName' => 'order.pdf',
+                        'caption'  => 'فاتورة مطلوبة',
+                    ],
+                ],
+            ],
+        ]);
+        $this->assertNotNull($baileysMsg);
+        $this->assertSame('فاتورة مطلوبة', $baileysMsg->text);
+        $this->assertSame('pdf', $baileysMsg->media['category']);
+    }
+
+    public function test_client_webhook_accepts_media_without_text(): void
+    {
+        Queue::fake();
+
+        $this->withHeaders([
+            'X-Tenant-Code'    => 'tenant_alpha',
+            'X-Gateway-Secret' => 'secret-alpha-123',
+        ])->postJson('/api/whatsapp/webhook', [
+            'message_id'   => 'msg_audio_01',
+            'sender_phone' => '249912345678',
+            'message'      => '',
+            'media'        => [
+                'download_url' => 'https://gw.example.test/api/whatsapp-gateway/media/abc',
+                'category'     => 'audio',
+                'mime_type'    => 'audio/ogg',
+                'filename'     => 'voice.ogg',
+                'size'         => 5000,
+            ],
+        ])->assertOk()->assertJson(['status' => 'success']);
+
+        Queue::assertPushed(ProcessWhatsAppMessageJob::class, function ($job) {
+            return $job->media !== null && $job->media['category'] === 'audio';
+        });
+    }
+
+    public function test_fuzzy_voice_match_triggers_preview_and_atomic_confirm(): void
+    {
+        $sentMessages = [];
+        $mockWa = $this->mock(WhatsAppResponseService::class);
+        $mockWa->shouldReceive('sendTextMessage')->andReturnUsing(function ($phone, $text) use (&$sentMessages) {
+            $sentMessages[] = $text;
+            return true;
+        });
+
+        $mockParser = $this->mock(IntentParsingService::class);
+        $mockParser->shouldReceive('parseIntent')->once()->andReturn([
+            'intent'                 => 'create_sale_draft',
+            'customer_name'          => 'صيدلية الأمل',
+            'payment_type'           => 'credit',
+            'transcript'             => 'اعمل لي فاتورة لصيدلية الأمل أربعة اوقمنتين',
+            'items'                  => [['name' => 'اوقمنتين 1000', 'qty' => 4, 'unit' => 'علبة']],
+            '_input_source'          => 'audio',
+            '_requires_confirmation' => true,
+        ]);
+
+        // Step 1: Preview sent, NO sale created yet
+        $job1 = new ProcessWhatsAppMessageJob('249912345678', '', 'm1', '249912345678');
+        app()->call([$job1, 'handle']);
+
+        $this->assertSame(0, Sale::where('customer_id', $this->customer->id)->count());
+        $this->assertStringContainsString('تأكيد', $sentMessages[0]);
+        $this->assertStringContainsString('أوجمنتين 1000', $sentMessages[0]);
+        $this->assertTrue(app(PendingActionStoreService::class)->has('249912345678'));
+
+        // Step 2: Confirm creates exactly ONE draft
+        $job2 = new ProcessWhatsAppMessageJob('249912345678', 'تأكيد', 'm2', '249912345678');
+        app()->call([$job2, 'handle']);
+
+        $this->assertSame(1, Sale::where('customer_id', $this->customer->id)->where('status', Sale::STATUS_DRAFT)->count());
+        $this->assertStringContainsString('تم إنشاء مسودة فاتورة مبيعات بنجاح', $sentMessages[1]);
+        $this->assertFalse(app(PendingActionStoreService::class)->has('249912345678'));
+
+        // Step 3: Duplicate confirm does NOT create a second sale
+        $mockParser->shouldReceive('parseIntent')->once()->andReturn(['intent' => 'unknown']);
+        $job3 = new ProcessWhatsAppMessageJob('249912345678', 'تأكيد', 'm3', '249912345678');
+        app()->call([$job3, 'handle']);
+
+        $this->assertSame(1, Sale::where('customer_id', $this->customer->id)->count());
+    }
+
+    public function test_unlinked_sender_with_media_is_blocked_before_download(): void
+    {
+        Http::fake();
+
+        $sentMessages = [];
+        $mockWa = $this->mock(WhatsAppResponseService::class);
+        $mockWa->shouldReceive('sendTextMessage')->andReturnUsing(function ($phone, $text) use (&$sentMessages) {
+            $sentMessages[] = $text;
+            return true;
+        });
+
+        $job = new ProcessWhatsAppMessageJob(
+            '249900000000',
+            '',
+            'm_unauth',
+            '249900000000',
+            [
+                'download_url' => 'https://gw.example.test/api/whatsapp-gateway/media/should-not-hit',
+                'category'     => 'audio',
+                'mime_type'    => 'audio/ogg',
+                'filename'     => 'voice.ogg',
+                'size'         => 1000,
+            ]
+        );
+        app()->call([$job, 'handle']);
+
+        Http::assertNothingSent();
+        $this->assertStringContainsString('غير مرتبط بحساب مستخدم', $sentMessages[0]);
+    }
+
+    public function test_wppconnect_defaults_missing_mimetype_for_voice_and_image(): void
+    {
+        $wpp = new WppConnectDriver();
+
+        $voice = $wpp->parseIncoming([
+            'event' => 'onmessage',
+            'type'  => 'ptt',
+            'id'    => 'wpp_ptt_no_mime',
+            'from'  => '249912345678@c.us',
+        ]);
+        $this->assertNotNull($voice);
+        $this->assertSame('audio/ogg', $voice->media['mime_type']);
+        $this->assertSame('voice.ogg', $voice->media['filename']);
+
+        $image = $wpp->parseIncoming([
+            'event' => 'onmessage',
+            'type'  => 'image',
+            'id'    => 'wpp_img_no_mime',
+            'from'  => '249912345678@c.us',
+        ]);
+        $this->assertNotNull($image);
+        $this->assertSame('image/jpeg', $image->media['mime_type']);
+        $this->assertSame('image.jpg', $image->media['filename']);
+    }
+
+    public function test_client_webhook_rejects_ssrf_media_url_from_untrusted_host(): void
+    {
+        Queue::fake();
+
+        $this->withHeaders([
+            'X-Tenant-Code'    => 'tenant_alpha',
+            'X-Gateway-Secret' => 'secret-alpha-123',
+        ])->postJson('/api/whatsapp/webhook', [
+            'message_id'   => 'msg_ssrf_01',
+            'sender_phone' => '249912345678',
+            'message'      => '',
+            'media'        => [
+                'download_url' => 'https://evil.attacker.example/secret',
+                'category'     => 'audio',
+                'mime_type'    => 'audio/ogg',
+                'filename'     => 'voice.ogg',
+                'size'         => 1000,
+            ],
+        ])->assertOk()->assertJson(['status' => 'ignored_empty_message']);
+
+        Queue::assertNothingPushed();
+    }
+
+    public function test_gateway_media_store_discard_and_purge_prevent_disk_leak(): void
+    {
+        Storage::fake('local');
+
+        $store  = app(GatewayMediaStoreService::class);
+        $stored = $store->storeTemporary(99, 'temp-bytes', 'application/pdf', 'doc.pdf');
+        $this->assertArrayHasKey('token', $stored);
+        $this->assertCount(1, Storage::disk('local')->files(GatewayMediaStoreService::TMP_DIR));
+
+        $store->discard($stored['token']);
+        $this->assertCount(0, Storage::disk('local')->files(GatewayMediaStoreService::TMP_DIR));
+        $this->assertNull($store->consumeForTenant($stored['token'], 99));
+    }
+}

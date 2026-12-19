@@ -75,6 +75,8 @@ Route::prefix('whatsapp-gateway')
             ->name('whatsapp_gateway.incoming');
         Route::post('/send', [WhatsAppGatewayController::class, 'send'])
             ->name('whatsapp_gateway.send');
+        Route::get('/media/{token}', [WhatsAppGatewayController::class, 'media'])
+            ->name('whatsapp_gateway.media');
     });
 
 // --- مسار عرض شعار الشركة العام للفواتير والتقارير ---

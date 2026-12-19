@@ -47,6 +47,21 @@ return [
         'url' => env('DEEPSEEK_API_URL', 'https://api.deepseek.com/chat/completions'),
     ],
 
+    'gemini' => [
+        'key'   => env('GEMINI_API_KEY'),
+        'model' => env('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
+        'url'   => env('GEMINI_API_URL', 'https://generativelanguage.googleapis.com/v1beta/interactions'),
+    ],
+
+    'whatsapp_ai' => [
+        'mode'           => strtolower(trim((string) env('WHATSAPP_AI_MODE', 'deepseek'))), // deepseek | hybrid | gemini
+        'fallback'       => (bool) env('WHATSAPP_AI_FALLBACK', true),
+        'max_audio_mb'   => (int) env('WHATSAPP_MAX_AUDIO_MB', 5),
+        'max_image_mb'   => (int) env('WHATSAPP_MAX_IMAGE_MB', 8),
+        'max_doc_mb'     => (int) env('WHATSAPP_MAX_DOC_MB', 10),
+        'media_ttl_secs' => (int) env('WHATSAPP_MEDIA_TTL_SECS', 180),
+    ],
+
     'wppconnect' => [
         'base_url'    => env('WPP_BASE_URL'),
         'token'       => env('WPP_BEARER_TOKEN'),

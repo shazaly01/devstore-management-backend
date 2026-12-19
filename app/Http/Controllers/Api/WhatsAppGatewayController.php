@@ -9,6 +9,7 @@ use App\Jobs\SendGatewayWhatsAppMessageJob;
 use App\Models\WhatsAppGatewayPhone;
 use App\Models\WhatsAppGatewaySession;
 use App\Models\WhatsAppGatewayTenant;
+use App\Services\WhatsAppGateway\GatewayMediaStoreService;
 use App\Services\WhatsAppGateway\GatewayRoutingService;
 use App\Services\WhatsAppGateway\WhatsAppDriverFactory;
 use Illuminate\Http\JsonResponse;
@@ -25,7 +26,8 @@ class WhatsAppGatewayController extends Controller
         Request $request,
         string $sessionName,
         WhatsAppDriverFactory $driverFactory,
-        GatewayRoutingService $routingService
+        GatewayRoutingService $routingService,
+        GatewayMediaStoreService $mediaStore
     ): JsonResponse {
         $session = WhatsAppGatewaySession::query()
             ->active()
@@ -79,11 +81,41 @@ class WhatsAppGatewayController extends Controller
 
         $replyTarget = $incoming->replyTo !== '' ? $incoming->replyTo : $phone;
 
-        $switchReply = $routingService->handleSwitchCommand($phone, $session->id, $incoming->text, $routes);
-        if ($switchReply !== null) {
-            SendGatewayWhatsAppMessageJob::dispatch($session->id, $replyTarget, $switchReply, false);
+        if ($incoming->media !== null) {
+            $category = $mediaStore->resolveAllowedCategory(
+                (string) ($incoming->media['mime_type'] ?? ''),
+                (string) ($incoming->media['filename'] ?? '')
+            );
 
-            return response()->json(['status' => 'switch_handled'], Response::HTTP_OK);
+            if ($category === null) {
+                SendGatewayWhatsAppMessageJob::dispatch(
+                    $session->id,
+                    $replyTarget,
+                    '⚠️ نوع الملف المرسل غير مدعوم. الأنواع المدعومة: صوت، صورة، PDF، Word (.docx)، Excel (.xlsx)، CSV.',
+                    false
+                );
+
+                return response()->json(['status' => 'ignored_unsupported_media'], Response::HTTP_OK);
+            }
+
+            $advertisedSize = (int) ($incoming->media['size'] ?? 0);
+            if ($advertisedSize > 0 && $advertisedSize > $mediaStore->maxBytesForCategory($category)) {
+                SendGatewayWhatsAppMessageJob::dispatch(
+                    $session->id,
+                    $replyTarget,
+                    '⚠️ حجم الملف المرسل أكبر من الحد المسموح به. يرجى إرسال ملف أصغر.',
+                    false
+                );
+
+                return response()->json(['status' => 'ignored_media_too_large'], Response::HTTP_OK);
+            }
+        } elseif ($incoming->text !== '') {
+            $switchReply = $routingService->handleSwitchCommand($phone, $session->id, $incoming->text, $routes);
+            if ($switchReply !== null) {
+                SendGatewayWhatsAppMessageJob::dispatch($session->id, $replyTarget, $switchReply, false);
+
+                return response()->json(['status' => 'switch_handled'], Response::HTTP_OK);
+            }
         }
 
         $activeRoute = $routingService->resolveActiveRoute($routes);
@@ -98,7 +130,8 @@ class WhatsAppGatewayController extends Controller
             $phone,
             $replyTarget,
             $incoming->text,
-            $incoming->messageId
+            $incoming->messageId,
+            $incoming->media
         );
 
         return response()->json(['status' => 'queued'], Response::HTTP_OK);
@@ -189,5 +222,51 @@ class WhatsAppGatewayController extends Controller
             'status'  => 'queued',
             'message' => 'Message queued for delivery.',
         ], Response::HTTP_ACCEPTED);
+    }
+
+    /**
+     * تنزيل ملف وسائط مؤقت لمرة واحدة فقط خاص بالشركة المصرح لها.
+     */
+    public function media(
+        Request $request,
+        string $token,
+        GatewayMediaStoreService $mediaStore
+    ): Response {
+        $tenantCode = trim((string) $request->header('X-Tenant-Code', ''));
+        $secret     = (string) $request->header('X-Gateway-Secret', '');
+
+        if ($tenantCode === '' || $secret === '') {
+            return response()->json([
+                'status'  => 'unauthorized',
+                'message' => 'Missing gateway authentication headers.',
+            ], Response::HTTP_UNAUTHORIZED);
+        }
+
+        $tenant = WhatsAppGatewayTenant::query()
+            ->active()
+            ->where('code', $tenantCode)
+            ->first();
+
+        if ($tenant === null || !hash_equals((string) $tenant->webhook_secret, $secret)) {
+            return response()->json([
+                'status'  => 'unauthorized',
+                'message' => 'Invalid tenant credentials.',
+            ], Response::HTTP_UNAUTHORIZED);
+        }
+
+        $media = $mediaStore->consumeForTenant($token, $tenant->id);
+        if ($media === null) {
+            return response()->json([
+                'status'  => 'not_found',
+                'message' => 'Media token expired, invalid, or already consumed.',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        return response($media['contents'], Response::HTTP_OK, [
+            'Content-Type'     => $media['mime_type'],
+            'X-Media-Category' => $media['category'],
+            'X-Media-Filename' => rawurlencode($media['filename']),
+            'Cache-Control'    => 'no-store, private',
+        ]);
     }
 }
