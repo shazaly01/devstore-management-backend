@@ -4,6 +4,7 @@ namespace App\Services\WhatsApp\Handlers;
 
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\Traits\HandlesBranchConnections;
+use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
 use App\Models\Item;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Collection;
@@ -13,6 +14,13 @@ class ItemStockQueryHandler implements QueryHandlerInterface
 {
     use HandlesBranchConnections;
 
+    protected WhatsAppCatalogMatcherService $matcher;
+
+    public function __construct(?WhatsAppCatalogMatcherService $matcher = null)
+    {
+        $this->matcher = $matcher ?? app(WhatsAppCatalogMatcherService::class);
+    }
+
     public function getIntentName(): string
     {
         return 'item_stock';
@@ -20,7 +28,7 @@ class ItemStockQueryHandler implements QueryHandlerInterface
 
     public function getDescription(): string
     {
-        return 'استعلام عن رصيد الكميات المتوفرة وأسعار البيع لصنف معين أو عدة أصناف (مثل: رصيد بنر 130، جرد ورق 70 جرام، سعر ورصيد رول اب).';
+        return 'استعلام عن رصيد الكميات المتوفرة وأسعار البيع لصنف معين أو عدة أصناف (مثل: رصيد [اسم الصنف]، سعر وتوفر [اسم الصنف]).';
     }
 
     public function handle(array $parsedIntent): string
@@ -54,10 +62,10 @@ class ItemStockQueryHandler implements QueryHandlerInterface
             if (empty($branchResults['items']) or$branchResults['items']->isEmpty()) {
                 return "❌ *لم نجد أي صنف يطابق*: \"{$search}\"\n\n"
                      . "💡 *نصائح للوصول لنتيجة دقيقة:*\n"
-                     . "• اكتب الكلمة الأساسية فقط للصنف (مثال: `رول اب`).\n"
+                     . "• اكتب الكلمة الأساسية فقط من اسم الصنف.\n"
                      . "• يمكنك البحث باستخدام الباركود مباشرة.\n\n"
-                     . "📌 *استعلامات أخرى يمكنك تجربتها:*\n"
-                     . "• `رصيد بنر 130` - `مبيعات اليوم`";
+                     . "📌 *استعلامات أخرى:*\n"
+                     . "• `رصيد [اسم الصنف]` · `مبيعات اليوم`";
             }
 
             $output = "📦 *تقرير توفر المخزون والأسعار*: _{$search}_\n";
@@ -79,7 +87,7 @@ class ItemStockQueryHandler implements QueryHandlerInterface
             if (!empty($branchResults['has_more'])) {$totalMoreItems = $branchResults['total_count'] -$branchResults['items']->count();
                 if ($totalMoreItems > 0) {$output .= "-----------------------------------\n";
                     $output .= "💡 *ملاحظة*: توجد *{$totalMoreItems} أصناف أخرى* تطابق كلمة \"{$search}\".\n";
-                    $output .= "يرجى تحديد البحث بدقة (مثال: *{$search} 150*).\n";
+                    $output .= "يرجى تحديد اسم الصنف بدقة أكثر.\n";
                 }
             }
 
@@ -117,11 +125,11 @@ class ItemStockQueryHandler implements QueryHandlerInterface
 
             return "❌ *لم نجد أي صنف يطابق*: \"{$search}\"{$branchNotice}\n\n"
                  . "💡 *نصائح للوصول لنتيجة دقيقة:*\n"
-                 . "• اكتب الكلمة الأساسية فقط للصنف (مثال: `رول اب`).\n"
+                 . "• اكتب الكلمة الأساسية فقط من اسم الصنف.\n"
                  . "• تأكد من اختيار الفرع الصحيح.\n"
                  . "• يمكنك البحث باستخدام الباركود مباشرة.\n\n"
-                 . "📌 *استعلامات أخرى يمكنك تجربتها:*\n"
-                 . "• `رصيد بنر 130` - `مبيعات اليوم`";
+                 . "📌 *استعلامات أخرى:*\n"
+                 . "• `رصيد [اسم الصنف]` · `مبيعات اليوم`";
         }
 
         return $this->formatWhatsAppReport($search, $results,$targetBranch);
@@ -143,13 +151,13 @@ class ItemStockQueryHandler implements QueryHandlerInterface
             'prices',
         ])
         ->where(function ($q) use ($rawSearch,$normalizedSearch) {
-            $q->where('name', 'like', "\%{$rawSearch}%")
+            $q->where('name', 'like', "%{$rawSearch}%")
               ->orWhereRaw("
                     LOWER(
                         REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(name, 'أ', 'ا'), 'إ', 'ا'), 'آ', 'ا'), 'ى', 'ي'), 'ة', 'ه')
                     ) LIKE ?", ["%{$normalizedSearch}%"])
               ->orWhereHas('barcodes', function ($bQ) use ($rawSearch) {
-                  $bQ->where('barcode', 'like', "\%{$rawSearch}%");
+                  $bQ->where('barcode', 'like', "%{$rawSearch}%");
               });
         })
         ->orderByRaw("
@@ -160,7 +168,19 @@ class ItemStockQueryHandler implements QueryHandlerInterface
             END
         ", [$rawSearch, "{$rawSearch}%"]);
 
-        $totalMatches = $query->count();$items = $query->take($maxResults)->get();
+        $totalMatches = $query->count();
+        $items = $query->take($maxResults)->get();
+
+        // عند عدم وجود تطابق مباشر في قاعدة البيانات الواحدة، نستخدم محرك المطابقة الذكي (الاختصارات والصوتي والعربي/الإنجليزي)
+        if ($items->isEmpty() && empty($connection)) {
+            $items = $this->matcher->searchItems($rawSearch, null, $maxResults, [
+                'baseUnit',
+                'units.unit',
+                'stocks.store',
+                'prices',
+            ]);
+            $totalMatches = $items->count();
+        }
 
         $mappedItems = $items->map(function ($item) {
             $baseUnitName =$item->baseUnit->name ?? 'قطعة';
@@ -313,7 +333,7 @@ class ItemStockQueryHandler implements QueryHandlerInterface
 
         if ($totalMoreItems > 0) {$output .= "-----------------------------------\n";
             $output .= "💡 *ملاحظة*: توجد *{$totalMoreItems} أصناف أخرى* تطابق كلمة \"{$search}\".\n";
-            $output .= "يرجى تحديد البحث بدقة (مثال: *{$search} 150*).\n";
+            $output .= "يرجى تحديد اسم الصنف بدقة أكثر.\n";
         }
 
         return trim($output);

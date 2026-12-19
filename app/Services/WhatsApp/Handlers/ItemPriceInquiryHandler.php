@@ -8,12 +8,19 @@ use App\Models\ItemUnit;
 use App\Models\Setting;
 use App\Models\User;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
+use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class ItemPriceInquiryHandler implements QueryHandlerInterface
 {
+    protected WhatsAppCatalogMatcherService $matcher;
+
+    public function __construct(?WhatsAppCatalogMatcherService $matcher = null)
+    {
+        $this->matcher = $matcher ?? app(WhatsAppCatalogMatcherService::class);
+    }
     public function getIntentName(): string
     {
         return 'rep_item_inquiry';
@@ -29,7 +36,7 @@ class ItemPriceInquiryHandler implements QueryHandlerInterface
         $search = trim((string) ($parsedIntent['item_name'] ?? $parsedIntent['search'] ?? ''));
 
         if ($search === '') {
-            return "⚠️ يرجى تحديد اسم الصنف أو الباركود.\nمثال: *سعر وتوفر بنادول*";
+            return "⚠️ يرجى تحديد اسم الصنف أو الباركود.\nمثال: *سعر وتوفر [اسم الصنف]*";
         }
 
         /** @var User|null $user */
@@ -66,11 +73,23 @@ class ItemPriceInquiryHandler implements QueryHandlerInterface
             $totalMatches = $query->count();
             $items = $query->take(5)->get();
 
+            // إذا لم يُعثر على تطابق مباشر، نستخدم محرك المطابقة الذكي (الاختصارات مثل BNC/PNC والصوتي والعربي/الإنجليزي)
             if ($items->isEmpty()) {
-                return "❌ *لم نجد أي صنف فعّال يطابق*: \"{$search}\".";
+                $items = $this->matcher->searchItems(
+                    $search,
+                    isset($parsedIntent['alt_name']) ? (string) $parsedIntent['alt_name'] : null,
+                    5,
+                    ['baseUnit', 'units.unit', 'units.prices.priceList', 'stocks.store']
+                );
+                $totalMatches = $items->count();
             }
 
-            $output = "💊 *استعلام السعر والتوفر*: _{$search}_\n";
+            if ($items->isEmpty()) {
+                return "❌ *لم نجد أي صنف فعّال يطابق*: \"{$search}\".\n"
+                    . '💡 جرب كتابة جزء من الاسم أو البحث بالباركود مباشرة.';
+            }
+
+            $output = "🔍 *استعلام السعر والتوفر*: _{$search}_\n";
             $output .= "-----------------------------------\n";
 
             foreach ($items as $item) {

@@ -1062,5 +1062,44 @@ XML;
         // 8. Wrong noun with same acronym does not falsely match BNC cameras via single-acronym boost
         $resWrongNoun = $matcher->findItem('bnc سماعات');
         $this->assertNull($resWrongNoun['match']);
+
+        // 9. ItemPriceInquiryHandler & ItemStockQueryHandler also resolve acronyms via smart catalog matcher
+        ItemUnit::create([
+            'item_id'           => $bncItem->id,
+            'unit_id'           => $unit->id,
+            'conversion_factor' => 1,
+            'cost'              => 800,
+            'price'             => 1500,
+        ]);
+        ItemStock::create([
+            'item_id'          => $bncItem->id,
+            'store_id'         => $this->store->id,
+            'current_quantity' => 25,
+        ]);
+
+        $priceReply = app(\App\Services\WhatsApp\Handlers\ItemPriceInquiryHandler::class)->handle([
+            'intent'    => 'rep_item_inquiry',
+            'item_name' => 'pnc',
+            'user'      => $this->user,
+        ]);
+        $this->assertStringContainsString('بى ان سى كاميرات', $priceReply);
+        $this->assertStringContainsString('1,500', $priceReply);
+        $this->assertStringContainsString('25', $priceReply);
+
+        $stockReply = app(\App\Services\WhatsApp\Handlers\ItemStockQueryHandler::class)->handle([
+            'intent'    => 'item_stock',
+            'item_name' => 'bnc',
+            'branch'    => 'all',
+        ]);
+        $this->assertStringContainsString('بى ان سى كاميرات', $stockReply);
+        $this->assertStringContainsString('25', $stockReply);
+
+        $notFoundReply = app(\App\Services\WhatsApp\Handlers\ItemStockQueryHandler::class)->handle([
+            'intent'    => 'item_stock',
+            'item_name' => 'صنف غير موجود اطلاقا',
+            'branch'    => 'all',
+        ]);
+        $this->assertStringNotContainsString('رول اب', $notFoundReply);
+        $this->assertStringNotContainsString('بنر', $notFoundReply);
     }
 }

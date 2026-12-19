@@ -50,10 +50,10 @@ class HelpQueryHandler implements QueryHandlerInterface
 
             $output .= "🧾 *{$sectionNumber}. {$title}*\n";
             if ($canSaleDraft) {
-                $output .= "• `فاتورة مبيعات [اسم العميل] آجل: 10 بنادول، 5 أوجمنتين`\n";
+                $output .= "• `فاتورة مبيعات [اسم العميل] آجل: 10 [الصنف 1]، 5 [الصنف 2]`\n";
             }
             if ($canPurchaseDraft) {
-                $output .= "• `فاتورة مشتريات من [اسم المورد] آجل: 20 بنادول`\n";
+                $output .= "• `فاتورة مشتريات من [اسم المورد] آجل: 20 [اسم الصنف]`\n";
             }
             if ($geminiEnabled) {
                 $output .= "• 🎙️ كما يمكنك إرسال *رسالة صوتية* أو *صورة فاتورة* أو ملف *PDF / Word / Excel* لإنشاء المسودة تلقائياً.\n\n";
@@ -95,7 +95,7 @@ class HelpQueryHandler implements QueryHandlerInterface
             || $this->userResolver->canHandleIntent($user, 'item_stock')
         ) {
             $output .= "📦 *{$sectionNumber}. المخزون والأسعار والنواقص:*\n";
-            $output .= "• `سعر وتوفر [اسم الصنف]` (مثال: `توفر بنادول`)\n";
+            $output .= "• `سعر وتوفر [اسم الصنف]` أو `رصيد [اسم الصنف]`\n";
             if ($this->userResolver->canHandleIntent($user, 'low_stock')) {
                 $output .= "• `النواقص` (الأصناف القريبة من النفاد)\n";
             }

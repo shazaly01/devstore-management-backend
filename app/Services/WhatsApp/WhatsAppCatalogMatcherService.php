@@ -6,6 +6,7 @@ use App\Models\Customer;
 use App\Models\Item;
 use App\Models\ItemBarcode;
 use App\Models\Supplier;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 
 class WhatsAppCatalogMatcherService
@@ -137,6 +138,91 @@ class WhatsAppCatalogMatcherService
             'fuzzy'        => $isFuzzy,
             'alternatives' => $alternatives,
         ];
+    }
+
+    /**
+     * البحث الذكي عن عدة أصناف مطابقة مرتبة بالدقة (للاستعلام عن الرصيد والسعر والتوفر).
+     *
+     * @param  array<int, string>  $with
+     * @return Collection<int, Item>
+     */
+    public function searchItems(
+        string $primarySearch,
+        ?string $altSearch = null,
+        int $limit = 5,
+        array $with = ['baseUnit', 'units.unit', 'units.prices.priceList', 'stocks.store']
+    ): Collection {
+        $primary = trim($primarySearch);
+        $alt     = trim((string) ($altSearch ?? ''));
+
+        if ($primary === '' && $alt === '') {
+            return collect();
+        }
+
+        if ($primary !== '') {
+            $barcodeItemId = ItemBarcode::query()
+                ->where('barcode', $primary)
+                ->value('item_id');
+
+            if ($barcodeItemId) {
+                $barcodeItem = Item::query()->with($with)->where('is_active', true)->find($barcodeItemId);
+                if ($barcodeItem) {
+                    return collect([$barcodeItem]);
+                }
+            }
+        }
+
+        $index = $this->getItemIndex();
+        if (empty($index)) {
+            return collect();
+        }
+
+        $scoredById = [];
+        foreach ([$primary, $alt] as $term) {
+            if ($term === '') {
+                continue;
+            }
+            foreach ($this->scoreIndex($index, $term) as $row) {
+                $id = (int) $row['id'];
+                if (!isset($scoredById[$id]) || $row['score'] > $scoredById[$id]['score']) {
+                    $scoredById[$id] = $row;
+                }
+            }
+        }
+
+        if (empty($scoredById)) {
+            return collect();
+        }
+
+        $ranked = array_values($scoredById);
+        usort($ranked, function (array $a, array $b): int {
+            if ($a['exact'] !== $b['exact']) {
+                return $a['exact'] ? -1 : 1;
+            }
+
+            return $b['score'] <=> $a['score'];
+        });
+
+        $ids = array_map(
+            fn (array $row): int => (int) $row['id'],
+            array_slice($ranked, 0, max(1, $limit))
+        );
+
+        $models = Item::query()
+            ->with($with)
+            ->where('is_active', true)
+            ->whereIn('id', $ids)
+            ->get()
+            ->keyBy('id');
+
+        $ordered = collect();
+        foreach ($ids as $id) {
+            if ($models->has($id)) {
+                $ordered->push($models->get($id));
+            }
+        }
+
+        return $ordered;
     }
 
     /**
