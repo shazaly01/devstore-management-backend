@@ -57,7 +57,7 @@ class SaleResource extends JsonResource
             'status_lbl'          => ($this->status ?? Sale::STATUS_CONFIRMED) === Sale::STATUS_DRAFT ? 'مسودة' : 'مؤكدة',
             'source'              => $this->source ?? Sale::SOURCE_WEB,
             'confirmed_by'        => $this->confirmed_by,
-            'confirmed_by_name'   => $this->whenLoaded('confirmer', fn () => $this->confirmer?->name),
+            'confirmed_by_name'   => $this->whenLoaded('confirmer', fn () => $this->confirmer?->full_name ?? $this->confirmer?->username),
             'confirmed_at'        => $this->confirmed_at ? $this->confirmed_at->format('Y-m-d H:i:s') : null,
             'invoice_sequence'    => $this->invoice_sequence,
             'invoice_number'      => $this->invoice_number,
@@ -89,7 +89,7 @@ class SaleResource extends JsonResource
             'commission_amount'         => (float) ($this->commission_amount ?? 0),
 
             'user_id'             => $this->user_id,
-            'user_name'           => $this->user->name ?? null,
+            'user_name'           => $this->user?->full_name ?? $this->user?->username,
 
             // البيانات المالية والزمنية للفاتورة
             'invoice_date'        => $this->invoice_date ? $this->invoice_date->format('Y-m-d H:i:s') : null,

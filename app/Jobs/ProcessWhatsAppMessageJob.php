@@ -5,12 +5,15 @@ namespace App\Jobs;
 use App\Services\WhatsApp\IntentParsingService;
 use App\Services\WhatsApp\PendingActionStoreService;
 use App\Services\WhatsApp\ReportManagerService;
+use App\Services\WhatsApp\WhatsAppDraftSessionService;
 use App\Services\WhatsApp\WhatsAppResponseService;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
+use DateTimeInterface;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -21,11 +24,17 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     /**
-     * تحديد المحاولة بمرة واحدة فقط لمنع تكرار استهلاك التوكن ومنع إرسال رسائل مكررة للمدير
+     * السماح بإعادة الجدولة فقط عند انتظار قفل تسلسل رسائل نفس المستخدم،
+     * بينما أي استثناء حقيقي يوقف المهمة بعد مرة واحدة لمنع تكرار استهلاك التوكن.
      *
      * @var int
      */
-    public $tries = 1;
+    public $tries = 0;
+
+    /**
+     * @var int
+     */
+    public $maxExceptions = 1;
 
     /**
      * مهلة تنفيذ الوظيفة بالثواني (أقل من queue retry_after = 90 لمنع التكرار)
@@ -33,6 +42,28 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
      * @var int
      */
     public $timeout = 60;
+
+    public function retryUntil(): DateTimeInterface
+    {
+        return now()->addMinutes(2);
+    }
+
+    /**
+     * تسلسل رسائل نفس الرقم حتى تُدمج الرسائل الصوتية المتتالية في نفس جلسة المسودة بلا سباق تزامن.
+     *
+     * @return array<int, object>
+     */
+    public function middleware(): array
+    {
+        $digits = (string) preg_replace('/[^0-9]/', '', $this->senderPhone);
+        $lockId = $digits !== '' ? $digits : md5($this->senderPhone);
+
+        return [
+            (new WithoutOverlapping("wa_user_{$lockId}"))
+                ->releaseAfter(3)
+                ->expireAfter(75),
+        ];
+    }
 
     /**
      * إنشاء كائن المهمة
@@ -55,18 +86,43 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
         ReportManagerService $reportManager,
         WhatsAppResponseService $whatsappResponse,
         WhatsAppUserResolverService $userResolver,
-        ?PendingActionStoreService $pendingActions = null
+        ?PendingActionStoreService $pendingActions = null,
+        ?WhatsAppDraftSessionService $draftSessions = null
     ): void {
         $pendingActions ??= app(PendingActionStoreService::class);
+        $draftSessions  ??= app(WhatsAppDraftSessionService::class);
         $tempFilePath     = null;
+        $activeSession    = $draftSessions->get($this->senderPhone);
 
         try {
-            // 0. التحقق المبكر من ردود التأكيد أو الإلغاء أو استكمال اسم العميل للعمليات المعلقة (0 توكن)
+            // 0. التحقق المبكر من أوامر الجلسة السريعة والردود المعلقة (0 توكن)
             if ($this->media === null) {
                 $peekedPending = $pendingActions->get($this->senderPhone);
+
+                // أوامر الجلسة السريعة (ملخص / احذف / عدل الكمية / كاش-آجل-بنك / حفظ / إلغاء)
+                if ($activeSession !== null) {
+                    $quickCmd = $draftSessions->parseQuickSessionCommand($this->messageText);
+                    if ($quickCmd !== null) {
+                        $handled = $this->handleQuickSessionCommand(
+                            $quickCmd,
+                            $activeSession,
+                            $peekedPending,
+                            $pendingActions,
+                            $draftSessions,
+                            $reportManager,
+                            $whatsappResponse,
+                            $userResolver
+                        );
+                        if ($handled) {
+                            return;
+                        }
+                    }
+                }
+
                 if ($peekedPending !== null) {
                     if ($pendingActions->isCancelCommand($this->messageText)) {
                         $pendingActions->pull($this->senderPhone);
+                        $draftSessions->forget($this->senderPhone);
                         $whatsappResponse->sendTextMessage(
                             $this->senderPhone,
                             '❎ تم إلغاء المسودة المعلقة بنجاح. يمكنك إرسال طلب جديد في أي وقت.',
@@ -79,6 +135,28 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                     $stage = (string) ($peekedPending['stage'] ?? 'confirm_draft');
 
                     if ($stage === 'awaiting_invoice_type') {
+                        if ($this->isStandardQueryOrHelp($this->messageText)) {
+                            // نبقي الجلسة المفتوحة حية عند الاستعلامات القرائية السريعة
+                            $pendingActions->forget($this->senderPhone);
+                        } else {
+                            $switch = $this->parseDraftTypeSwitchCommand($this->messageText);
+                            if ($switch !== null) {
+                                $pending = $pendingActions->pull($this->senderPhone);
+                                if ($pending !== null) {
+                                    $this->routeDraftWithSelectedType(
+                                        $pending,
+                                        $switch['type'],
+                                        $switch['party'],
+                                        $switch['payment_type'],
+                                        $reportManager,
+                                        $whatsappResponse,
+                                        $userResolver
+                                    );
+                                    return;
+                                }
+                            }
+                        }
+                    } elseif ($stage === 'awaiting_party' || $stage === 'awaiting_customer') {
                         if ($this->isStandardQueryOrHelp($this->messageText)) {
                             $pendingActions->forget($this->senderPhone);
                         } else {
@@ -97,28 +175,9 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                                     );
                                     return;
                                 }
-                            } else {
-                                $pendingActions->forget($this->senderPhone);
-                            }
-                        }
-                    } elseif ($stage === 'awaiting_party' || $stage === 'awaiting_customer') {
-                        if ($this->isStandardQueryOrHelp($this->messageText)) {
-                            $pendingActions->forget($this->senderPhone);
-                        } else {
-                            $pending = $pendingActions->pull($this->senderPhone);
-                            if ($pending !== null) {
-                                $switch = $this->parseDraftTypeSwitchCommand($this->messageText);
-                                if ($switch !== null) {
-                                    $this->routeDraftWithSelectedType(
-                                        $pending,
-                                        $switch['type'],
-                                        $switch['party'],
-                                        $switch['payment_type'],
-                                        $reportManager,
-                                        $whatsappResponse,
-                                        $userResolver
-                                    );
-                                } else {
+                            } elseif ($this->looksLikeShortPartyReply($this->messageText)) {
+                                $pending = $pendingActions->pull($this->senderPhone);
+                                if ($pending !== null) {
                                     $this->completeAwaitingPartyDraft(
                                         $pending,
                                         $this->messageText,
@@ -126,12 +185,13 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                                         $whatsappResponse,
                                         $userResolver
                                     );
+                                    return;
                                 }
-                                return;
                             }
                         }
                     } elseif ($pendingActions->isConfirmCommand($this->messageText)) {
                         $pending = $pendingActions->pull($this->senderPhone);
+                        $draftSessions->forget($this->senderPhone);
                         if ($pending !== null) {
                             $this->executePendingAction($pending, $reportManager, $whatsappResponse, $userResolver);
                             return;
@@ -154,8 +214,10 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                             }
                         }
 
-                        // أي طلب جديد يلغي الحالة المعلقة تلقائياً حتى لا يعلق المستخدم
-                        $pendingActions->forget($this->senderPhone);
+                        // لا نمسح جلسة المسودة المفتوحة: قد تكون الرسالة إضافة صنف جديد أو استعلاماً جانبياً
+                        if ($activeSession === null) {
+                            $pendingActions->forget($this->senderPhone);
+                        }
                     }
                 }
             }
@@ -190,8 +252,8 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                 $tempFilePath = $localMedia['path'];
             }
 
-            // 3. تحليل النية واستخراج المقاصد (المسار السريع أو DeepSeek / Hybrid / Gemini)
-            $parsedIntent = $intentParser->parseIntent($this->messageText, $this->senderPhone, $localMedia);
+            // 3. تحليل النية واستخراج المقاصد (المسار السريع أو DeepSeek / Hybrid / Gemini مع سياق الجلسة المفتوحة)
+            $parsedIntent = $intentParser->parseIntent($this->messageText, $this->senderPhone, $localMedia, $activeSession);
 
             if (!$parsedIntent) {
                 $parsedIntent = ['intent' => 'unknown'];
@@ -239,8 +301,32 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
 
             $parsedIntent['user'] = $auth['user'];
 
+            // 4.5 معالجة أوامر ودمج جلسة المسودة المفتوحة (بما في ذلك الرسائل الصوتية والصور المتفرقة!)
+            if ($activeSession !== null) {
+                $sessionHandled = $this->handleActiveSessionIntent(
+                    $intentName,
+                    $parsedIntent,
+                    $activeSession,
+                    $pendingActions,
+                    $draftSessions,
+                    $reportManager,
+                    $whatsappResponse,
+                    $userResolver
+                );
+
+                if ($sessionHandled) {
+                    return;
+                }
+            }
+
             // 5. استعلام قاعدة البيانات وتوليد التقرير أو المسودة المطلوبة عبر المعالج المسجل
             $reportResult = $reportManager->generateReport($parsedIntent);
+
+            // إذا كان هناك جلسة مسودة مفتوحة وأرسل المستخدم استعلاماً قرائياً وسط الفاتورة، نبقِ الجلسة حية ونذكّره بها
+            if ($activeSession !== null && !in_array($intentName, WhatsAppUserResolverService::WRITE_INTENTS, true)) {
+                $openCount     = count($activeSession['items'] ?? []);
+                $reportResult .= "\n\n📌 _ما زالت لديك مسودة مفتوحة ({$openCount} صنف) — أضف أصنافاً أخرى أو أرسل *تأكيد* أو *إلغاء*._";
+            }
 
             // 6. إرسال التقرير النهائي عبر البوابة المركزية للواتساب
             $whatsappResponse->sendTextMessage($this->senderPhone, $reportResult, $this->replyTo, $this->messageId);
@@ -485,9 +571,340 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
         $trimmed = trim((string) preg_replace('/\s+/u', ' ', $text));
 
         return (bool) preg_match(
-            '/^(التعليمات|تعليمات|مساعدة|الأوامر|الاوامر|القائمة|help|menu|\?|؟|مبيعات\s+.+|مصروفات\s+.+|السيولة|الكاش|النواقص|ديون العملاء|مستحقات الموردين)$/iu',
+            '/^(التعليمات|تعليمات|مساعدة|الأوامر|الاوامر|القائمة|help|menu|\?|؟|مبيعات\s+(?:اليوم|أمس|امس|هذا|الاسبوع|الأسبوع|الشهر|الماضي|فرع).*|مصروفات\s+.+|السيولة|الكاش|النواقص|ديون العملاء|مستحقات الموردين|(?:سعر\s+وتوفر|توفر\s+وسعر|استعلام\s+صنف|رصيد)\s+.+)$/iu',
             $trimmed
         );
+    }
+
+    /**
+     * التحقق من أن الرد القصير يشبه اسم عميل/مورد وليس إضافة صنف جديد بكمية.
+     */
+    protected function looksLikeShortPartyReply(string $text): bool
+    {
+        $trimmed = trim((string) preg_replace('/\s+/u', ' ', $text));
+        if ($trimmed === '' || mb_strlen($trimmed) > 80) {
+            return false;
+        }
+
+        // إذا احتوى على أسطر متعددة أو كلمات إضافة/تعديل (حتى مع واو العطف مثل: وزود، وكمان، وضيف) يُمرر للذكاء الاصطناعي لدمجه
+        if (str_contains($trimmed, "\n") || preg_match('/(?:^|\s)و?(?:زود|زوّد|اضف|أضف|ضيف|كمان|ايضا|أيضاً|احذف|عدل|عدّل|غير|غيّر)(?:\s|$)/iu', $trimmed)) {
+            return false;
+        }
+
+        if (preg_match('/\d+\s+(?:علبة|علبه|شريط|كرتونة|كرتونه|باكت|قطعة|قطعه|حبة|حبه)/iu', $trimmed)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * تنفيذ أوامر الجلسة السريعة (0 توكن) قبل استدعاء الذكاء الاصطناعي.
+     *
+     * @param  array<string, mixed>  $quickCmd
+     * @param  array<string, mixed>  $activeSession
+     * @param  array<string, mixed>|null  $peekedPending
+     */
+    protected function handleQuickSessionCommand(
+        array $quickCmd,
+        array $activeSession,
+        ?array $peekedPending,
+        PendingActionStoreService $pendingActions,
+        WhatsAppDraftSessionService $draftSessions,
+        ReportManagerService $reportManager,
+        WhatsAppResponseService $whatsappResponse,
+        WhatsAppUserResolverService $userResolver
+    ): bool {
+        $action = (string) ($quickCmd['action'] ?? '');
+
+        if ($action === 'cancel') {
+            $pendingActions->forget($this->senderPhone);
+            $draftSessions->forget($this->senderPhone);
+            $whatsappResponse->sendTextMessage(
+                $this->senderPhone,
+                '❎ تم إلغاء جلسة المسودة المفتوحة بنجاح. يمكنك البدء بفاتورة جديدة في أي وقت.',
+                $this->replyTo,
+                $this->messageId
+            );
+            return true;
+        }
+
+        if ($action === 'confirm') {
+            if ($peekedPending !== null && ($peekedPending['stage'] ?? '') === 'confirm_draft') {
+                $pending = $pendingActions->pull($this->senderPhone);
+                $draftSessions->forget($this->senderPhone);
+                if ($pending !== null) {
+                    $this->executePendingAction($pending, $reportManager, $whatsappResponse, $userResolver);
+                    return true;
+                }
+            }
+
+            // لا يمكن الحفظ قبل تحديد النوع واسم العميل/المورد
+            $reply = empty($activeSession['invoice_type'])
+                ? '⚠️ لم يُحدد نوع الفاتورة بعد. أرسل: `مبيعات [اسم العميل]` أو `مشتريات [اسم المورد]` أو `إلغاء`.'
+                : '⚠️ لم يُحدد اسم ' . ($activeSession['invoice_type'] === 'purchase' ? 'المورد' : 'العميل') . ' بعد. أرسل اسمه الآن لإظهار المعاينة النهائية ثم `تأكيد`.';
+            $whatsappResponse->sendTextMessage($this->senderPhone, $reply, $this->replyTo, $this->messageId);
+            return true;
+        }
+
+        if ($action === 'summary') {
+            $this->renderSessionDraft($activeSession, $reportManager, $whatsappResponse, $userResolver, true);
+            return true;
+        }
+
+        if ($action === 'remove') {
+            $res = $draftSessions->removeItem($activeSession['items'] ?? [], (string) ($quickCmd['selector'] ?? ''));
+            if ($res['removed'] === null) {
+                $whatsappResponse->sendTextMessage(
+                    $this->senderPhone,
+                    '⚠️ لم أجد صنفاً مطابقاً للحذف داخل المسودة المفتوحة. أرسل `ملخص` لعرض أرقام السطور.',
+                    $this->replyTo,
+                    $this->messageId
+                );
+                return true;
+            }
+
+            if (empty($res['items'])) {
+                $pendingActions->forget($this->senderPhone);
+                $draftSessions->forget($this->senderPhone);
+                $whatsappResponse->sendTextMessage(
+                    $this->senderPhone,
+                    "🗑️ تم حذف (*{$res['removed']}*) وأصبحت المسودة فارغة فأُغلقت الجلسة.",
+                    $this->replyTo,
+                    $this->messageId
+                );
+                return true;
+            }
+
+            $activeSession['items'] = $res['items'];
+            $draftSessions->put($this->senderPhone, $activeSession);
+            $this->renderSessionDraft($activeSession, $reportManager, $whatsappResponse, $userResolver, false, "🗑️ تم حذف: *{$res['removed']}*");
+            return true;
+        }
+
+        if ($action === 'update_qty') {
+            $res = $draftSessions->updateItemQty(
+                $activeSession['items'] ?? [],
+                (string) ($quickCmd['selector'] ?? ''),
+                (float) ($quickCmd['qty'] ?? 0)
+            );
+            if ($res['updated'] === null) {
+                $whatsappResponse->sendTextMessage(
+                    $this->senderPhone,
+                    '⚠️ لم أجد الصنف المطلوب تعديله داخل المسودة. أرسل `ملخص` لعرض أرقام السطور.',
+                    $this->replyTo,
+                    $this->messageId
+                );
+                return true;
+            }
+
+            $activeSession['items'] = $res['items'];
+            $draftSessions->put($this->senderPhone, $activeSession);
+            $this->renderSessionDraft($activeSession, $reportManager, $whatsappResponse, $userResolver, false, "✏️ تم تعديل كمية: *{$res['updated']}*");
+            return true;
+        }
+
+        if ($action === 'set_payment') {
+            $activeSession['payment_type'] = (string) $quickCmd['payment_type'];
+            $draftSessions->put($this->senderPhone, $activeSession);
+            $this->renderSessionDraft($activeSession, $reportManager, $whatsappResponse, $userResolver);
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * معالجة النيات الذكية (صوت / صورة / نص) الواردة أثناء وجود جلسة مسودة مفتوحة.
+     *
+     * @param  array<string, mixed>  $parsedIntent
+     * @param  array<string, mixed>  $activeSession
+     */
+    protected function handleActiveSessionIntent(
+        string $intentName,
+        array $parsedIntent,
+        array $activeSession,
+        PendingActionStoreService $pendingActions,
+        WhatsAppDraftSessionService $draftSessions,
+        ReportManagerService $reportManager,
+        WhatsAppResponseService $whatsappResponse,
+        WhatsAppUserResolverService $userResolver
+    ): bool {
+        if ($intentName === 'draft_session_cancel') {
+            $pendingActions->forget($this->senderPhone);
+            $draftSessions->forget($this->senderPhone);
+            $whatsappResponse->sendTextMessage(
+                $this->senderPhone,
+                '❎ تم إلغاء جلسة المسودة المفتوحة بنجاح.',
+                $this->replyTo,
+                $this->messageId
+            );
+            return true;
+        }
+
+        if ($intentName === 'draft_session_confirm') {
+            $peeked = $pendingActions->get($this->senderPhone);
+            if ($peeked !== null && ($peeked['stage'] ?? '') === 'confirm_draft') {
+                $pending = $pendingActions->pull($this->senderPhone);
+                $draftSessions->forget($this->senderPhone);
+                if ($pending !== null) {
+                    $this->executePendingAction($pending, $reportManager, $whatsappResponse, $userResolver);
+                    return true;
+                }
+            }
+
+            $this->renderSessionDraft($activeSession, $reportManager, $whatsappResponse, $userResolver);
+            return true;
+        }
+
+        if ($intentName === 'draft_session_remove') {
+            return $this->handleQuickSessionCommand(
+                ['action' => 'remove', 'selector' => (string) ($parsedIntent['target_item'] ?? '')],
+                $activeSession,
+                $pendingActions->get($this->senderPhone),
+                $pendingActions,
+                $draftSessions,
+                $reportManager,
+                $whatsappResponse,
+                $userResolver
+            );
+        }
+
+        if ($intentName === 'draft_session_update') {
+            return $this->handleQuickSessionCommand(
+                [
+                    'action'   => 'update_qty',
+                    'selector' => (string) ($parsedIntent['target_item'] ?? ''),
+                    'qty'      => (float) ($parsedIntent['target_qty'] ?? 0),
+                ],
+                $activeSession,
+                $pendingActions->get($this->senderPhone),
+                $pendingActions,
+                $draftSessions,
+                $reportManager,
+                $whatsappResponse,
+                $userResolver
+            );
+        }
+
+        if (!in_array($intentName, ['create_sale_draft', 'create_purchase_draft', 'create_draft_ambiguous'], true)) {
+            return false;
+        }
+
+        $incomingType = match ($intentName) {
+            'create_sale_draft'     => 'sale',
+            'create_purchase_draft' => 'purchase',
+            default                 => null,
+        };
+
+        $incomingParty = trim((string) (
+            $parsedIntent['customer_name']
+            ?? $parsedIntent['supplier_name']
+            ?? $parsedIntent['party_name']
+            ?? ''
+        ));
+
+        // حماية: منع خلط فاتورة طرف مختلف فوق الجلسة المفتوحة
+        $existingParty = trim((string) ($activeSession['party_name'] ?? ''));
+        if ($existingParty !== '' && $incomingParty !== '' && !$this->partiesRoughlyMatch($existingParty, $incomingParty)) {
+            $openCount = count($activeSession['items'] ?? []);
+            $whatsappResponse->sendTextMessage(
+                $this->senderPhone,
+                "⚠️ لديك مسودة مفتوحة حالياً لـ *{$existingParty}* ({$openCount} صنف).\nأرسل *تأكيد* لحفظها أولاً أو *إلغاء* لبدء فاتورة جديدة لـ *{$incomingParty}*.",
+                $this->replyTo,
+                $this->messageId
+            );
+            return true;
+        }
+
+        $incomingItems = is_array($parsedIntent['items'] ?? null) ? $parsedIntent['items'] : [];
+        $mergedItems   = !empty($incomingItems)
+            ? $draftSessions->mergeItems($activeSession['items'] ?? [], $incomingItems)
+            : ($activeSession['items'] ?? []);
+
+        $mergedSession = [
+            'invoice_type'  => $activeSession['invoice_type'] ?: $incomingType,
+            'party_id'      => $activeSession['party_id'] ?? null,
+            'party_name'    => $existingParty !== '' ? $existingParty : ($incomingParty !== '' ? $incomingParty : null),
+            'payment_type'  => $parsedIntent['payment_type'] ?? ($activeSession['payment_type'] ?? null),
+            'currency_code' => $parsedIntent['currency_code'] ?? ($activeSession['currency_code'] ?? null),
+            'input_source'  => (string) ($parsedIntent['_input_source'] ?? $activeSession['input_source'] ?? 'text'),
+            'transcript'    => trim((string) ($parsedIntent['transcript'] ?? '')) !== ''
+                ? trim((string) $parsedIntent['transcript'])
+                : ($activeSession['transcript'] ?? null),
+            'items'         => $mergedItems,
+        ];
+
+        $draftSessions->put($this->senderPhone, $mergedSession);
+        $addedNote = !empty($incomingItems)
+            ? '➕ تم دمج ' . count($incomingItems) . ' صنف/أصناف على نفس المسودة (الإجمالي: ' . count($mergedItems) . ')'
+            : null;
+
+        $this->renderSessionDraft($mergedSession, $reportManager, $whatsappResponse, $userResolver, false, $addedNote);
+        return true;
+    }
+
+    /**
+     * إعادة بناء وعرض معاينة الجلسة المفتوحة من خلال المعالج المناسب لصلاحيات المستخدم.
+     *
+     * @param  array<string, mixed>  $session
+     */
+    protected function renderSessionDraft(
+        array $session,
+        ReportManagerService $reportManager,
+        WhatsAppResponseService $whatsappResponse,
+        WhatsAppUserResolverService $userResolver,
+        bool $forceFullSummary = false,
+        ?string $prefixNote = null
+    ): void {
+        $type       = $session['invoice_type'] ?? null;
+        $intentName = match ($type) {
+            'sale'     => 'create_sale_draft',
+            'purchase' => 'create_purchase_draft',
+            default    => 'create_draft_ambiguous',
+        };
+
+        $auth = $userResolver->authorizeIntent($this->senderPhone, $intentName);
+        if (!$auth['allowed']) {
+            $whatsappResponse->sendTextMessage(
+                $this->senderPhone,
+                (string) $auth['reason'],
+                $this->replyTo,
+                $this->messageId
+            );
+            return;
+        }
+
+        $payload = [
+            'intent'                 => $intentName,
+            'sender_phone'           => $this->senderPhone,
+            'user'                   => $auth['user'],
+            'customer_name'          => $type === 'sale' ? ($session['party_name'] ?? null) : null,
+            'supplier_name'          => $type === 'purchase' ? ($session['party_name'] ?? null) : null,
+            'party_name'             => $session['party_name'] ?? null,
+            'payment_type'           => $session['payment_type'] ?? null,
+            'currency_code'          => $session['currency_code'] ?? null,
+            'items'                  => $session['items'] ?? [],
+            'transcript'             => $session['transcript'] ?? null,
+            '_input_source'          => $session['input_source'] ?? 'text',
+            '_requires_confirmation' => true,
+            '_force_full_summary'    => $forceFullSummary,
+        ];
+
+        $reply = $reportManager->generateReport($payload);
+        if ($prefixNote !== null && $prefixNote !== '') {
+            $reply = "{$prefixNote}\n" . $reply;
+        }
+
+        $whatsappResponse->sendTextMessage($this->senderPhone, $reply, $this->replyTo, $this->messageId);
+    }
+
+    protected function partiesRoughlyMatch(string $a, string $b): bool
+    {
+        $na = mb_strtolower(str_replace(['أ', 'إ', 'آ', 'ى', 'ة', ' '], ['ا', 'ا', 'ا', 'ي', 'ه', ''], trim($a)), 'UTF-8');
+        $nb = mb_strtolower(str_replace(['أ', 'إ', 'آ', 'ى', 'ة', ' '], ['ا', 'ا', 'ا', 'ي', 'ه', ''], trim($b)), 'UTF-8');
+
+        return $na === $nb || str_contains($na, $nb) || str_contains($nb, $na);
     }
 
     /**

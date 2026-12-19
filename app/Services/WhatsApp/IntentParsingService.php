@@ -65,11 +65,16 @@ class IntentParsingService
      * تحليل نية النص أو الوسائط الواردة من الواتساب وفق وضع الذكاء الاصطناعي المضبوط (deepseek | hybrid | gemini).
      *
      * @param  array{path?: string, mime_type: string, category: string, filename?: string, contents?: string}|null  $media
+     * @param  array<string, mixed>|null  $activeSession
      */
-    public function parseIntent(string $userMessage, string $phoneNumber, ?array $media = null): ?array
-    {
+    public function parseIntent(
+        string $userMessage,
+        string $phoneNumber,
+        ?array $media = null,
+        ?array $activeSession = null
+    ): ?array {
         if ($media !== null) {
-            return $this->parseMediaIntent($userMessage, $media);
+            return $this->parseMediaIntent($userMessage, $media, $activeSession);
         }
 
         $cleanedMessage = $this->sanitizeInput($userMessage);
@@ -111,15 +116,16 @@ class IntentParsingService
         }
 
         // 3. الاستعانة بمزود الذكاء الاصطناعي حسب الوضع المضبوط
-        return $this->executeAiInference($cleanedMessage, null, 900);
+        return $this->executeAiInference($cleanedMessage, null, 900, $activeSession);
     }
 
     /**
      * معالجة الوسائط (DOCX / XLSX / CSV محلياً لجميع الأوضاع، و الصوت / الصور / PDF عبر Gemini في وضعي hybrid و gemini).
      *
      * @param  array{path?: string, mime_type: string, category: string, filename?: string, contents?: string}  $media
+     * @param  array<string, mixed>|null  $activeSession
      */
-    protected function parseMediaIntent(string $caption, array $media): ?array
+    protected function parseMediaIntent(string $caption, array $media, ?array $activeSession = null): ?array
     {
         $mimeType = (string) ($media['mime_type'] ?? '');
         $filename = (string) ($media['filename'] ?? '');
@@ -147,7 +153,8 @@ class IntentParsingService
             $parsed = $this->executeAiInference(
                 $this->sanitizeInput($combinedText, DocumentTextExtractorService::MAX_CHARS + 600),
                 null,
-                2500
+                2500,
+                $activeSession
             );
 
             if ($parsed !== null) {
@@ -185,7 +192,7 @@ class IntentParsingService
                 default => 'اقرأ ملف PDF المرفق واستخرج النية وكل الأصناف والكميات والعميل إن وجدت.',
             };
 
-        $parsed = $this->executeAiInference($mediaPrompt, $media, 2500);
+        $parsed = $this->executeAiInference($mediaPrompt, $media, 2500, $activeSession);
         if ($parsed !== null) {
             $parsed['_input_source']          = $category;
             $parsed['_requires_confirmation'] = true;
@@ -238,12 +245,20 @@ class IntentParsingService
      * توجيه التحليل لمزود الذكاء الاصطناعي حسب الوضع (deepseek | hybrid | gemini) مع Auto-Fallback اختياري في الوضع الهجين.
      *
      * @param  array{path?: string, mime_type: string, category: string, filename?: string, contents?: string}|null  $media
+     * @param  array<string, mixed>|null  $activeSession
      */
-    protected function executeAiInference(string $message, ?array $media = null, int $maxTokens = 900): ?array
-    {
+    protected function executeAiInference(
+        string $message,
+        ?array $media = null,
+        int $maxTokens = 900,
+        ?array $activeSession = null
+    ): ?array {
         $today       = now()->format('Y-m-d');
         $dayName     = now()->locale('ar')->isoFormat('dddd');
-        $userPayload = "[تاريخ اليوم: {$today} ({$dayName})]\nاستعلام: {$message}";
+        $contextLine = $activeSession !== null
+            ? "\n" . app(WhatsAppDraftSessionService::class)->buildContextLine($activeSession)
+            : '';
+        $userPayload = "[تاريخ اليوم: {$today} ({$dayName})]{$contextLine}\nاستعلام: {$message}";
         $system      = $this->getStaticSystemPrompt();
 
         if ($media !== null) {
@@ -286,7 +301,7 @@ class IntentParsingService
         return <<<PROMPT
 Parse ERP queries (text, audio transcript, image, PDF, or document table) into JSON only:
 {
-  "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|rep_item_inquiry|low_stock|latest_invoice|create_sale_draft|create_purchase_draft|create_draft_ambiguous|help_menu|unknown",
+  "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|rep_item_inquiry|low_stock|latest_invoice|create_sale_draft|create_purchase_draft|create_draft_ambiguous|draft_session_confirm|draft_session_cancel|draft_session_remove|draft_session_update|help_menu|unknown",
   "branch": "omd|madani|port1|port2|all",
   "period": "today|yesterday|this_week|last_week|this_month|last_month|null",
   "date": "YYYY-MM-DD|null",
@@ -298,6 +313,8 @@ Parse ERP queries (text, audio transcript, image, PDF, or document table) into J
   "currency_code": "USD|EUR|SAR|AED|EGP|SDG|null",
   "payment_type": "cash|card|credit|null",
   "transcript": "short Arabic summary of spoken audio or null",
+  "target_item": "item name/number to remove or update when editing an open session, or null",
+  "target_qty": null,
   "items": [{"name": "clean item name", "alt_name": "transliterated name in opposite script (Arabic<->English) or null", "qty": 1, "unit": "unit name|null", "unit_cost": null, "batch_number": null, "expiry_date": "YYYY-MM-DD|null"}]
 }
 
@@ -320,8 +337,14 @@ Rules:
 9. When user asks for selling price, availability, or expiry of an item (e.g. "سعر وتوفر ...", "سعر ...", "صلاحية ..."), return intent="rep_item_inquiry" and set item_name.
 10. If input is audio, put a faithful Arabic transcript in "transcript".
 11. For medicine, cosmetic, or electronics items, set "alt_name" to the common spelling in the opposite language (Arabic <-> English) when helpful (e.g. "أوجمنتين 1 جم" -> alt_name "Augmentin 1g", "Nivea 400ml" -> alt_name "نيفيا 400 مل").
-12. If user asks for instructions, commands or help, return intent=help_menu.
-13. Return JSON only. No explanations.
+12. When [OPEN_DRAFT_SESSION] is present in user input:
+    - If user says to confirm/save/finish the open draft (e.g. "خلاص اعتمدها", "احفظ المسودة", "تم"), return intent="draft_session_confirm".
+    - If user says to cancel/discard it (e.g. "الغي الفاتورة"), return intent="draft_session_cancel".
+    - If user says to remove an item (e.g. "احذف البنادول"), return intent="draft_session_remove" and set target_item.
+    - If user says to change qty of an item (e.g. "عدل كمية الأوجمنتين لـ 12"), return intent="draft_session_update", set target_item and target_qty.
+    - If user adds items or specifies missing supplier/customer/payment (e.g. "زود 4 أموكسيل", "دي من شركة النيل آجل"), return the matching draft intent (keeping type from session if not changed).
+13. If user asks for instructions, commands or help, return intent=help_menu.
+14. Return JSON only. No explanations.
 PROMPT;
     }
 

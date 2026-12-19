@@ -14,6 +14,7 @@ use App\Services\PurchaseService;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\PendingActionStoreService;
 use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
+use App\Services\WhatsApp\WhatsAppDraftSessionService;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -24,16 +25,19 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
     protected PendingActionStoreService $pendingActions;
     protected WhatsAppUserResolverService $userResolver;
     protected WhatsAppCatalogMatcherService $matcher;
+    protected WhatsAppDraftSessionService $draftSessions;
 
     public function __construct(
         protected PurchaseService $purchaseService,
         ?PendingActionStoreService $pendingActions = null,
         ?WhatsAppUserResolverService $userResolver = null,
-        ?WhatsAppCatalogMatcherService $matcher = null
+        ?WhatsAppCatalogMatcherService $matcher = null,
+        ?WhatsAppDraftSessionService $draftSessions = null
     ) {
         $this->pendingActions = $pendingActions ?? app(PendingActionStoreService::class);
         $this->userResolver   = $userResolver ?? app(WhatsAppUserResolverService::class);
         $this->matcher        = $matcher ?? app(WhatsAppCatalogMatcherService::class);
+        $this->draftSessions  = $draftSessions ?? app(WhatsAppDraftSessionService::class);
     }
 
     public function getIntentName(): string
@@ -56,6 +60,10 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
 
         // تنفيذ مباشر لمسودة سبق تأكيدها عبر رد (تأكيد)
         if (!empty($parsedIntent['confirmed_draft']) && is_array($parsedIntent['confirmed_draft'])) {
+            $phone = trim((string) ($parsedIntent['sender_phone'] ?? ''));
+            if ($phone !== '') {
+                $this->draftSessions->forget($phone);
+            }
             return $this->persistConfirmedDraft($user, $parsedIntent['confirmed_draft']);
         }
 
@@ -79,6 +87,16 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
                     'input_source'  => $inputSource,
                     'transcript'    => $transcript !== '' ? $transcript : null,
                 ],
+            ]);
+            $this->draftSessions->put($senderPhone, [
+                'invoice_type'  => 'purchase',
+                'party_id'      => null,
+                'party_name'    => null,
+                'payment_type'  => $parsedIntent['payment_type'] ?? null,
+                'currency_code' => $currencyCode !== '' ? $currencyCode : null,
+                'input_source'  => $inputSource,
+                'transcript'    => $transcript !== '' ? $transcript : null,
+                'items'         => $rawItems,
             ]);
 
             $transcriptLine = $transcript !== '' ? "\n🗣️ *ما تم سماعه*: _{$transcript}_" : '';
@@ -113,6 +131,16 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
                         'input_source'  => $inputSource,
                         'transcript'    => $transcript !== '' ? $transcript : null,
                     ],
+                ]);
+                $this->draftSessions->put($senderPhone, [
+                    'invoice_type'  => 'purchase',
+                    'party_id'      => null,
+                    'party_name'    => null,
+                    'payment_type'  => $parsedIntent['payment_type'] ?? null,
+                    'currency_code' => $currencyCode !== '' ? $currencyCode : null,
+                    'input_source'  => $inputSource,
+                    'transcript'    => $transcript !== '' ? $transcript : null,
+                    'items'         => $rawItems,
                 ]);
 
                 return "❌ لم أجد مورداً مسجلاً بالاسم: \"{$supplierSearch}\".\n"
@@ -317,6 +345,16 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
                     'currency_code'    => $currencyCode !== '' ? $currencyCode : null,
                 ],
             ]);
+            $this->draftSessions->put($senderPhone, [
+                'invoice_type'  => 'purchase',
+                'party_id'      => $supplier->id,
+                'party_name'    => $supplier->name,
+                'payment_type'  => $paymentType,
+                'currency_code' => $currencyCode !== '' ? $currencyCode : null,
+                'input_source'  => $inputSource,
+                'transcript'    => $transcript !== '' ? $transcript : null,
+                'items'         => $rawItems,
+            ]);
 
             return $this->formatPreviewMessage(
                 $supplier,
@@ -329,7 +367,8 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
                 $inputSource,
                 $transcript,
                 $supplierMatch['alternatives'],
-                $canSwitchToSale
+                $canSwitchToSale,
+                !empty($parsedIntent['_force_full_summary'])
             );
         }
 
@@ -408,7 +447,8 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
         string $inputSource,
         string $transcript,
         array $supplierAlternatives,
-        bool $canSwitchToSale
+        bool $canSwitchToSale,
+        bool $forceFullSummary = false
     ): string {
         $paymentLabels = ['cash' => 'نقدي', 'card' => 'بنك / شبكة', 'credit' => 'آجل'];
 
@@ -431,9 +471,17 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
         }
         $out .= '💳 *طريقة الدفع*: ' . ($paymentLabels[$paymentType] ?? $paymentType) . "\n";
         $out .= "-----------------------------------\n";
-        $out .= "📦 *الأصناف والتكاليف التقديرية:*\n";
+        $totalItemLines = count($itemSummaries);
+        $isCompact      = !$forceFullSummary && $totalItemLines > 12;
+        $displayLines   = $isCompact ? array_slice($itemSummaries, -5, 5, true) : $itemSummaries;
 
-        foreach ($itemSummaries as $idx => $line) {
+        $out .= "📦 *الأصناف والتكاليف التقديرية ({$totalItemLines}):*\n";
+        if ($isCompact) {
+            $hiddenCount = $totalItemLines - count($displayLines);
+            $out .= "_(...تم إخفاء {$hiddenCount} أصناف سابقة — أرسل *ملخص* لعرض القائمة كاملة)_\n";
+        }
+
+        foreach ($displayLines as $idx => $line) {
             $num        = $idx + 1;
             $qtyStr     = $this->formatNumber((float) $line['qty']);
             $costStr    = $this->formatNumber((float) $line['unit_cost']);
@@ -472,11 +520,12 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
         }
 
         $out .= "\nℹ️ _تُحفظ كمسودة فقط بدون خصم أو إضافة مخزون وبدون تعديل أسعار البيع._";
+        $out .= "\n➕ لإضافة أصناف: أرسل صوت/صورة/نص — أو `احذف رقم`";
         $out .= "\n✅ لحفظ المسودة أرسل: *تأكيد*";
         if ($canSwitchToSale) {
             $out .= "\n🔄 لتحويلها لمبيعات أرسل: *مبيعات* (أو `مبيعات اسم العميل`)";
         }
-        $out .= "\n❎ للتراجع أرسل: *إلغاء* _(صالح لمدة 5 دقائق)_";
+        $out .= "\n❎ للتراجع أرسل: *إلغاء* _(تبقى الجلسة مفتوحة لمدة 15 دقيقة)_";
 
         return trim($out);
     }

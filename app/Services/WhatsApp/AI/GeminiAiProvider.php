@@ -248,6 +248,10 @@ class GeminiAiProvider implements WhatsAppAiProviderInterface
                         'create_sale_draft',
                         'create_purchase_draft',
                         'create_draft_ambiguous',
+                        'draft_session_confirm',
+                        'draft_session_cancel',
+                        'draft_session_remove',
+                        'draft_session_update',
                         'help_menu',
                         'unknown',
                     ],
@@ -286,6 +290,12 @@ class GeminiAiProvider implements WhatsAppAiProviderInterface
                 ],
                 'transcript' => [
                     'type' => ['string', 'null'],
+                ],
+                'target_item' => [
+                    'type' => ['string', 'null'],
+                ],
+                'target_qty' => [
+                    'type' => ['number', 'null'],
                 ],
                 'items' => [
                     'type'  => 'array',

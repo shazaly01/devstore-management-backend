@@ -57,10 +57,10 @@ class PurchaseResource extends JsonResource
             'exchange_rate'     => $this->exchange_rate !== null ? (float) $this->exchange_rate : null,
 
             'user_id'           => $this->user_id,
-            'user_name'         => $this->user->name ?? null,
+            'user_name'         => $this->user?->full_name ?? $this->user?->username,
 
             'confirmed_by'      => $this->confirmed_by,
-            'confirmed_by_name' => $this->confirmer?->name,
+            'confirmed_by_name' => $this->confirmer?->full_name ?? $this->confirmer?->username,
             'confirmed_at'      => $this->confirmed_at ? $this->confirmed_at->format('Y-m-d H:i:s') : null,
 
             // البيانات المالية والزمنية

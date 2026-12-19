@@ -697,6 +697,7 @@ XML;
         $this->assertStringNotContainsString('مشتريات', $sentMessages[0]);
 
         app(PendingActionStoreService::class)->forget('249912345678');
+        app(\App\Services\WhatsApp\WhatsAppDraftSessionService::class)->forget('249912345678');
 
         // 2. Dual-permission user: asked once, replies "مشتريات شركة النيل آجل" -> switches to purchase preview (0 AI tokens)!
         $this->user->givePermissionTo(['purchase.draft']);
@@ -782,5 +783,119 @@ XML;
 
         $res5 = $matcher->findItem('غسول سيرافي 236 مل', 'CeraVe Cleanser 236ml');
         $this->assertSame($newItem->id, $res5['match']?->id);
+    }
+
+    public function test_open_draft_session_merges_multiple_voice_notes_preserves_mid_session_query_and_protects_conflict(): void
+    {
+        $apAccount = Account::firstOrCreate(
+            ['code' => Account::CODE_SUPPLIERS],
+            ['name' => 'الموردون', 'type' => 'supplier', 'nature' => 'credit', 'opening_balance' => 0, 'current_balance' => 0]
+        );
+        $supplier = Supplier::create([
+            'name'            => 'شركة النيل للأدوية',
+            'phone'           => '249922000444',
+            'account_id'      => $apAccount->id,
+            'opening_balance' => 0,
+            'current_balance' => 0,
+        ]);
+
+        $unit = Unit::query()->create(['name' => 'شريط جلسة']);
+        $cat  = Category::query()->create(['name' => 'أدوية جلسة']);
+        $item2 = Item::create([
+            'name'         => 'بنادول إكسترا',
+            'item_type'    => 'product',
+            'category_id'  => $cat->id,
+            'base_unit_id' => $unit->id,
+            'is_active'    => true,
+        ]);
+        ItemUnit::create([
+            'item_id'           => $item2->id,
+            'unit_id'           => $unit->id,
+            'conversion_factor' => 1,
+            'cost'              => 500,
+            'price'             => 750,
+        ]);
+
+        $this->user->givePermissionTo(['purchase.draft']);
+
+        $sentMessages = [];
+        $mockWa = $this->mock(WhatsAppResponseService::class);
+        $mockWa->shouldReceive('sendTextMessage')->andReturnUsing(function ($phone, $text) use (&$sentMessages) {
+            $sentMessages[] = $text;
+            return true;
+        });
+
+        $mockParser = $this->mock(IntentParsingService::class);
+        // Voice 1: purchase items without supplier
+        $mockParser->shouldReceive('parseIntent')->once()->andReturn([
+            'intent'                 => 'create_purchase_draft',
+            'supplier_name'          => null,
+            'items'                  => [['name' => 'أوجمنتين 1000', 'qty' => 5, 'unit' => 'علبة', 'unit_cost' => 1000]],
+            '_input_source'          => 'audio',
+            '_requires_confirmation' => true,
+        ]);
+        // Voice 2: adds supplier + second item (merged into open session!)
+        $mockParser->shouldReceive('parseIntent')->once()->andReturn([
+            'intent'                 => 'create_purchase_draft',
+            'supplier_name'          => 'شركة النيل',
+            'payment_type'           => 'credit',
+            'items'                  => [['name' => 'بنادول إكسترا', 'qty' => 3, 'unit' => 'شريط جلسة', 'unit_cost' => 500]],
+            '_input_source'          => 'audio',
+            '_requires_confirmation' => true,
+        ]);
+        // Mid-session read query (0-token quick pattern or AI)
+        $mockParser->shouldReceive('parseIntent')->once()->andReturn([
+            'intent'    => 'rep_item_inquiry',
+            'item_name' => 'بنادول إكسترا',
+        ]);
+        // Conflicting supplier attempt
+        $mockParser->shouldReceive('parseIntent')->once()->andReturn([
+            'intent'                 => 'create_purchase_draft',
+            'supplier_name'          => 'مورد آخر مختلف',
+            'items'                  => [['name' => 'أوجمنتين 1000', 'qty' => 1, 'unit' => 'علبة']],
+            '_requires_confirmation' => true,
+        ]);
+
+        // 1. First message opens session
+        app()->call([new ProcessWhatsAppMessageJob('249912345678', 'أضف 5 أوجمنتين مشتريات', 's1', '249912345678'), 'handle']);
+        $this->assertStringContainsString('من أي مورد', $sentMessages[0]);
+
+        // 2. Second message merges item + attaches supplier
+        app()->call([new ProcessWhatsAppMessageJob('249912345678', 'دي من شركة النيل وزود 3 بنادول', 's2', '249912345678'), 'handle']);
+        $this->assertStringContainsString('تم دمج 1 صنف', $sentMessages[1]);
+        $this->assertStringContainsString('أوجمنتين 1000', $sentMessages[1]);
+        $this->assertStringContainsString('بنادول إكسترا', $sentMessages[1]);
+
+        // 3. Mid-session inquiry answers WITHOUT losing the open session
+        app()->call([new ProcessWhatsAppMessageJob('249912345678', 'سعر وتوفر بنادول إكسترا', 's3', '249912345678'), 'handle']);
+        $this->assertStringContainsString('ما زالت لديك مسودة مفتوحة', $sentMessages[2]);
+
+        // 4. Conflicting supplier warns instead of mixing items
+        app()->call([new ProcessWhatsAppMessageJob('249912345678', 'فاتورة من مورد آخر مختلف', 's4', '249912345678'), 'handle']);
+        $this->assertStringContainsString('لديك مسودة مفتوحة حالياً لـ', $sentMessages[3]);
+
+        // 5. Remove item #2 by 0-token command
+        app()->call([new ProcessWhatsAppMessageJob('249912345678', 'احذف 2', 's5', '249912345678'), 'handle']);
+        $this->assertStringContainsString('تم حذف', $sentMessages[4]);
+        $this->assertStringContainsString('بنادول إكسترا', $sentMessages[4]);
+
+        // 6. Final confirm saves ONE clean draft purchase
+        app()->call([new ProcessWhatsAppMessageJob('249912345678', 'تم', 's6', '249912345678'), 'handle']);
+        $purchase = Purchase::with('items')->where('supplier_id', $supplier->id)->first();
+        $this->assertNotNull($purchase);
+        $this->assertSame(Purchase::STATUS_DRAFT, $purchase->status);
+        $this->assertCount(1, $purchase->items);
+        $this->assertNull(app(\App\Services\WhatsApp\WhatsAppDraftSessionService::class)->get('249912345678'));
+    }
+
+    public function test_process_whatsapp_job_uses_without_overlapping_with_safe_retry_config(): void
+    {
+        $job = new ProcessWhatsAppMessageJob('249912345678', 'test', 'lock_id', '249912345678');
+
+        $this->assertSame(0, $job->tries);
+        $this->assertSame(1, $job->maxExceptions);
+        $middleware = $job->middleware();
+        $this->assertCount(1, $middleware);
+        $this->assertInstanceOf(\Illuminate\Queue\Middleware\WithoutOverlapping::class, $middleware[0]);
     }
 }

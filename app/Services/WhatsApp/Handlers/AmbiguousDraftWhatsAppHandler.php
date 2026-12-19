@@ -7,6 +7,7 @@ use App\Models\Supplier;
 use App\Models\User;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\PendingActionStoreService;
+use App\Services\WhatsApp\WhatsAppDraftSessionService;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
 
 class AmbiguousDraftWhatsAppHandler implements QueryHandlerInterface
@@ -15,8 +16,11 @@ class AmbiguousDraftWhatsAppHandler implements QueryHandlerInterface
         protected SaleDraftWhatsAppHandler $saleHandler,
         protected PurchaseDraftWhatsAppHandler $purchaseHandler,
         protected WhatsAppUserResolverService $userResolver,
-        protected PendingActionStoreService $pendingActions
-    ) {}
+        protected PendingActionStoreService $pendingActions,
+        protected ?WhatsAppDraftSessionService $draftSessions = null
+    ) {
+        $this->draftSessions = $draftSessions ?? app(WhatsAppDraftSessionService::class);
+    }
 
     public function getIntentName(): string
     {
@@ -101,6 +105,16 @@ class AmbiguousDraftWhatsAppHandler implements QueryHandlerInterface
                     'input_source'  => (string) ($parsedIntent['_input_source'] ?? 'document'),
                     'transcript'    => $parsedIntent['transcript'] ?? null,
                 ],
+            ]);
+            $this->draftSessions->put($senderPhone, [
+                'invoice_type'  => null,
+                'party_id'      => null,
+                'party_name'    => $partySearch !== '' ? $partySearch : null,
+                'payment_type'  => $parsedIntent['payment_type'] ?? null,
+                'currency_code' => $parsedIntent['currency_code'] ?? null,
+                'input_source'  => (string) ($parsedIntent['_input_source'] ?? 'document'),
+                'transcript'    => $parsedIntent['transcript'] ?? null,
+                'items'         => $rawItems,
             ]);
         }
 
