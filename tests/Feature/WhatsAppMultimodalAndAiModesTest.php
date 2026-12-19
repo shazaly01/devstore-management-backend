@@ -989,4 +989,78 @@ XML;
         $this->assertTrue((bool) $activeItem->is_active);
         $this->assertSame($hairCat->id, $activeItem->category_id);
     }
+
+    public function test_catalog_matcher_matches_arabic_spelled_english_acronyms_bidirectionally(): void
+    {
+        $unit = Unit::query()->create(['name' => 'حبة اختصار']);
+        $cat  = Category::query()->create(['name' => 'كاميرات وإلكترونيات اختبار']);
+
+        $bncItem = Item::create([
+            'name'         => 'بى ان سى كاميرات',
+            'item_type'    => 'product',
+            'category_id'  => $cat->id,
+            'base_unit_id' => $unit->id,
+            'is_active'    => true,
+        ]);
+
+        $dvrItem = Item::create([
+            'name'         => 'جهاز دي في ار 8 قناة',
+            'item_type'    => 'product',
+            'category_id'  => $cat->id,
+            'base_unit_id' => $unit->id,
+            'is_active'    => true,
+        ]);
+
+        $hdmiEng = Item::create([
+            'name'         => 'HDMI Cable 5m',
+            'item_type'    => 'product',
+            'category_id'  => $cat->id,
+            'base_unit_id' => $unit->id,
+            'is_active'    => true,
+        ]);
+
+        $normalItem = Item::create([
+            'name'         => 'غسول حساسه مس ناعمة',
+            'item_type'    => 'product',
+            'category_id'  => $cat->id,
+            'base_unit_id' => $unit->id,
+            'is_active'    => true,
+        ]);
+
+        $matcher = app(\App\Services\WhatsApp\WhatsAppCatalogMatcherService::class);
+
+        // 1. "BNC كاميرات" matches "بى ان سى كاميرات" with high confidence (fuzzy = false)
+        $resBnc = $matcher->findItem('BNC كاميرات');
+        $this->assertSame($bncItem->id, $resBnc['match']?->id);
+        $this->assertFalse($resBnc['fuzzy']);
+
+        // 2. Voice p/b confusion: "pnc كاميرات" still matches "بى ان سى كاميرات"
+        $resPnc = $matcher->findItem('pnc كاميرات');
+        $this->assertSame($bncItem->id, $resPnc['match']?->id);
+        $this->assertFalse($resPnc['fuzzy']);
+
+        // 3. Acronym alone: "bnc" matches "بى ان سى كاميرات"
+        $resAlone = $matcher->findItem('bnc');
+        $this->assertSame($bncItem->id, $resAlone['match']?->id);
+
+        // 4. Arabic spelled variant with ي instead of ى
+        $resAr = $matcher->findItem('بي ان سي كاميرات');
+        $this->assertSame($bncItem->id, $resAr['match']?->id);
+
+        // 5. "DVR 8 قناة" matches "جهاز دي في ار 8 قناة" (with v <-> f normalization)
+        $resDvr = $matcher->findItem('جهاز DVR 8 قناة');
+        $this->assertSame($dvrItem->id, $resDvr['match']?->id);
+
+        // 6. Reverse direction: Arabic spelled "اتش دي ام اي 5" matches English "HDMI Cable 5m"
+        $resHdmi = $matcher->findItem('اتش دي ام اي كابل 5');
+        $this->assertSame($hdmiEng->id, $resHdmi['match']?->id);
+
+        // 7. No false positive on normal Arabic cosmetic names
+        $resWrong = $matcher->findItem('bnc غسول');
+        $this->assertNotSame($normalItem->id, $resWrong['match']?->id);
+
+        // 8. Wrong noun with same acronym does not falsely match BNC cameras via single-acronym boost
+        $resWrongNoun = $matcher->findItem('bnc سماعات');
+        $this->assertNull($resWrongNoun['match']);
+    }
 }

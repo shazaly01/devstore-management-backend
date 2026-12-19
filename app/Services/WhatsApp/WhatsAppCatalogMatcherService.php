@@ -10,8 +10,43 @@ use Illuminate\Support\Facades\Cache;
 
 class WhatsAppCatalogMatcherService
 {
-    public const ITEM_INDEX_CACHE_KEY = 'wa_catalog_item_index_v1';
+    public const ITEM_INDEX_CACHE_KEY = 'wa_catalog_item_index_v2';
     public const ITEM_INDEX_TTL_SECS  = 600; // 10 دقائق
+
+    /**
+     * أسماء الحروف الإنجليزية المكتوبة بالعربي (بعد التطبيع) لتحويل الاختصارات مثل:
+     * "بي ان سي" -> bnc ، "اتش دي ام اي" -> hdmi ، "دي في ار" -> dvr ، "ال اي دي" -> led.
+     *
+     * @var array<string, array<int, string>>
+     */
+    protected const ARABIC_LETTER_MAP = [
+        'ايه'   => ['a'],
+        'اي'    => ['i', 'e', 'a'],
+        'بي'    => ['b'],
+        'سي'    => ['c'],
+        'دي'    => ['d'],
+        'اف'    => ['f'],
+        'جي'    => ['g'],
+        'جيه'   => ['g'],
+        'اتش'   => ['h'],
+        'كي'    => ['k'],
+        'كيه'   => ['k'],
+        'ال'    => ['l'],
+        'ام'    => ['m'],
+        'ان'    => ['n'],
+        'او'    => ['o'],
+        'كيو'   => ['q'],
+        'ار'    => ['r'],
+        'اس'    => ['s'],
+        'تي'    => ['t'],
+        'يو'    => ['u'],
+        'في'    => ['f'],
+        'دبليو' => ['w'],
+        'اكس'   => ['x'],
+        'واي'   => ['y'],
+        'زد'    => ['z'],
+        'زي'    => ['z'],
+    ];
 
     /**
      * مسح فهرس الأصناف المؤقت فوراً عند إنشاء/تعديل/حذف أي صنف.
@@ -165,7 +200,7 @@ class WhatsAppCatalogMatcherService
     /**
      * جلب أو بناء الفهرس المصغر لكل الأصناف النشطة (بدون حد 500 صنف).
      *
-     * @return array<int, array{id: int, name: string, norm: string, phonetic: string, tokens: array<int, string>, numbers: array<int, string>}>
+     * @return array<int, array{id: int, name: string, norm: string, phonetic: string, tokens: array<int, string>, collapsed_norm: string, collapsed_tokens: array<int, string>, acronym_variants: array<int, string>, numbers: array<int, string>}>
      */
     public function getItemIndex(): array
     {
@@ -179,15 +214,20 @@ class WhatsAppCatalogMatcherService
                     continue;
                 }
 
-                $tokens = $this->tokenize($norm);
+                $orderedTokens = $this->tokenizeOrdered($norm);
+                $tokens        = array_values(array_unique($orderedTokens));
+                $acronymData   = $this->buildAcronymData($orderedTokens);
 
                 $index[] = [
-                    'id'       => (int) $row->id,
-                    'name'     => (string) $row->name,
-                    'norm'     => $norm,
-                    'phonetic' => $this->toPhonetic($norm),
-                    'tokens'   => $tokens,
-                    'numbers'  => $this->extractNumbers($tokens),
+                    'id'               => (int) $row->id,
+                    'name'             => (string) $row->name,
+                    'norm'             => $norm,
+                    'phonetic'         => $this->toPhonetic($norm),
+                    'tokens'           => $tokens,
+                    'collapsed_norm'   => $acronymData['collapsed_norm'],
+                    'collapsed_tokens' => $acronymData['collapsed_tokens'],
+                    'acronym_variants' => $acronymData['variants'],
+                    'numbers'          => $this->extractNumbers($tokens),
                 ];
             }
 
@@ -196,7 +236,7 @@ class WhatsAppCatalogMatcherService
     }
 
     /**
-     * @param  array<int, array{id: int, name: string, norm: string, phonetic: string, tokens: array<int, string>, numbers: array<int, string>}>  $index
+     * @param  array<int, array{id: int, name: string, norm: string, phonetic: string, tokens: array<int, string>, collapsed_norm: string, collapsed_tokens: array<int, string>, acronym_variants: array<int, string>, numbers: array<int, string>}>  $index
      * @return array<int, array{id: int, name: string, score: float, exact: bool}>
      */
     protected function scoreIndex(array $index, string $query): array
@@ -206,10 +246,12 @@ class WhatsAppCatalogMatcherService
             return [];
         }
 
-        $queryPhonetic = $this->toPhonetic($queryNorm);
-        $queryTokens   = $this->tokenize($queryNorm);
-        $queryNumbers  = $this->extractNumbers($queryTokens);
-        $results       = [];
+        $queryPhonetic      = $this->toPhonetic($queryNorm);
+        $queryOrderedTokens = $this->tokenizeOrdered($queryNorm);
+        $queryTokens        = array_values(array_unique($queryOrderedTokens));
+        $queryAcronyms      = $this->buildAcronymData($queryOrderedTokens);
+        $queryNumbers       = $this->extractNumbers($queryTokens);
+        $results            = [];
 
         foreach ($index as $entry) {
             // تطابق تام بعد التطبيع (يعالج الأرقام الهندية واختصارات الوحدات والـ التعريف)
@@ -227,6 +269,7 @@ class WhatsAppCatalogMatcherService
                 $queryNorm,
                 $queryPhonetic,
                 $queryTokens,
+                $queryAcronyms,
                 $queryNumbers,
                 $entry
             );
@@ -254,68 +297,69 @@ class WhatsAppCatalogMatcherService
 
     /**
      * @param  array<int, string>  $queryTokens
+     * @param  array{collapsed_norm: string, collapsed_tokens: array<int, string>, variants: array<int, string>}  $queryAcronyms
      * @param  array<int, string>  $queryNumbers
-     * @param  array{id: int, name: string, norm: string, phonetic: string, tokens: array<int, string>, numbers: array<int, string>}  $entry
+     * @param  array{id: int, name: string, norm: string, phonetic: string, tokens: array<int, string>, collapsed_norm: string, collapsed_tokens: array<int, string>, acronym_variants: array<int, string>, numbers: array<int, string>}  $entry
      */
     protected function computeSimilarityScore(
         string $queryNorm,
         string $queryPhonetic,
         array $queryTokens,
+        array $queryAcronyms,
         array $queryNumbers,
         array $entry
     ): float {
         // 1. تسجيل تطابق الكلمات المستقل عن الترتيب (Token Matching)
-        $matchedWeight = 0.0;
-        $qCount        = count($queryTokens);
-        $cCount        = count($entry['tokens']);
+        $tokenScore = $this->computeTokenScore($queryTokens, $entry['tokens']);
 
-        if ($qCount > 0 && $cCount > 0) {
-            foreach ($queryTokens as $qToken) {
-                $bestTokenScore = 0.0;
-                $qIsNumber      = is_numeric($qToken);
-                $qPhon          = $qIsNumber ? $qToken : $this->toPhonetic($qToken);
+        if (str_contains($entry['norm'], $queryNorm) || str_contains($queryNorm, $entry['norm'])) {
+            $precision  = count($entry['tokens']) > 0 ? min(1.0, count($queryTokens) / count($entry['tokens'])) : 0.0;
+            $tokenScore = max($tokenScore, 84.0 + ($precision * 10.0));
+        }
 
-                foreach ($entry['tokens'] as $cToken) {
-                    if ($qToken === $cToken) {
-                        $bestTokenScore = 1.0;
-                        break;
-                    }
+        // 1.5 مطابقة الاختصارات الصوتية ثنائية الاتجاه (مثل: "بي ان سي" <-> "BNC" / "PNC", "اتش دي ام اي" <-> "HDMI")
+        $acronymScore = 0.0;
+        if (!empty($entry['acronym_variants']) || !empty($queryAcronyms['variants'])) {
+            $entryPool = array_values(array_unique(array_merge(
+                $entry['collapsed_tokens'],
+                $entry['acronym_variants']
+            )));
+            $queryPool = array_values(array_unique(array_merge(
+                $queryAcronyms['collapsed_tokens'],
+                $queryAcronyms['variants']
+            )));
 
-                    if ($qIsNumber || is_numeric($cToken)) {
-                        continue;
-                    }
+            // تطابق كامل بعد طيّ الاختصارات (مثل: "bnc كاميرات" == "بى ان سى كاميرات")
+            $qCol = $queryAcronyms['collapsed_norm'];
+            $eCol = $entry['collapsed_norm'];
+            if ($qCol !== '' && $eCol !== '' && $this->normalizeLatinAcronymsInText($qCol) === $this->normalizeLatinAcronymsInText($eCol)) {
+                $acronymScore = 96.0;
+            } else {
+                $collapsedTokenScore = $this->computeCollapsedTokenScore(
+                    $queryAcronyms['collapsed_tokens'],
+                    $entry['collapsed_tokens'],
+                    $queryAcronyms['variants'],
+                    $entry['acronym_variants']
+                );
+                $acronymScore = $collapsedTokenScore;
 
-                    $cPhon = $this->toPhonetic($cToken);
-                    if ($qPhon === $cPhon && mb_strlen($qPhon) >= 3) {
-                        $bestTokenScore = max($bestTokenScore, 0.92);
-                        continue;
-                    }
-
-                    if (mb_strlen($qToken) >= 4 && mb_strlen($cToken) >= 4) {
-                        if (str_starts_with($cToken, $qToken) || str_starts_with($qToken, $cToken)) {
-                            $bestTokenScore = max($bestTokenScore, 0.78);
-                            continue;
-                        }
-                    }
-
-                    if (mb_strlen($qPhon) >= 4 && mb_strlen($cPhon) >= 4) {
-                        similar_text($qPhon, $cPhon, $pct);
-                        if ($pct >= 78.0) {
-                            $bestTokenScore = max($bestTokenScore, ($pct / 100.0) * 0.95);
+                // تطابق اختصار مباشر عندما يكتفي المستخدم بكتابة الاختصار فقط (مثل: "bnc" -> "بى ان سى كاميرات")
+                if (count($queryAcronyms['collapsed_tokens']) === 1) {
+                    $sharedVariants = array_intersect(
+                        array_map(fn (string $t): string => $this->normalizeLatinAcronym($t), $queryPool),
+                        array_map(fn (string $t): string => $this->normalizeLatinAcronym($t), $entryPool)
+                    );
+                    foreach ($sharedVariants as $shared) {
+                        if ($this->isLatinAcronym($shared)) {
+                            $ratio = count($entry['collapsed_tokens']) > 0
+                                ? min(1.0, 1.0 / count($entry['collapsed_tokens']))
+                                : 0.0;
+                            $acronymScore = max($acronymScore, 84.0 + ($ratio * 10.0));
+                            break;
                         }
                     }
                 }
-
-                $matchedWeight += $bestTokenScore;
             }
-        }
-
-        $recall     = $qCount > 0 ? ($matchedWeight / $qCount) : 0.0;
-        $precision  = $cCount > 0 ? min(1.0, $matchedWeight / $cCount) : 0.0;
-        $tokenScore = ($recall * 76.0) + ($precision * 20.0);
-
-        if (str_contains($entry['norm'], $queryNorm) || str_contains($queryNorm, $entry['norm'])) {
-            $tokenScore = max($tokenScore, 84.0 + ($precision * 10.0));
         }
 
         // 2. تشابه صوتي للجملة الكاملة (ممتاز للأخطاء الإملائية في كلمة واحدة مثل اوقمنتين ← أوجمنتين)
@@ -324,7 +368,7 @@ class WhatsAppCatalogMatcherService
             similar_text($queryPhonetic, $entry['phonetic'], $phoneticScore);
         }
 
-        $score = max($tokenScore, $phoneticScore);
+        $score = max($tokenScore, $acronymScore, $phoneticScore);
 
         // 3. حماية الأحجام والتركيزات (مثل 400ml مقابل 200ml و500mg مقابل 1000mg)
         if (!empty($queryNumbers) && !empty($entry['numbers'])) {
@@ -337,6 +381,115 @@ class WhatsAppCatalogMatcherService
         }
 
         return min(99.0, $score);
+    }
+
+    /**
+     * @param  array<int, string>  $queryTokens
+     * @param  array<int, string>  $entryTokens
+     */
+    protected function computeTokenScore(array $queryTokens, array $entryTokens): float
+    {
+        $matchedWeight = 0.0;
+        $qCount        = count($queryTokens);
+        $cCount        = count($entryTokens);
+
+        if ($qCount === 0 || $cCount === 0) {
+            return 0.0;
+        }
+
+        foreach ($queryTokens as $qToken) {
+            $bestTokenScore = 0.0;
+            $qIsNumber      = is_numeric($qToken);
+            $qPhon          = $qIsNumber ? $qToken : $this->toPhonetic($qToken);
+            $qAcronymNorm   = $this->isLatinAcronym($qToken) ? $this->normalizeLatinAcronym($qToken) : null;
+
+            foreach ($entryTokens as $cToken) {
+                if ($qToken === $cToken) {
+                    $bestTokenScore = 1.0;
+                    break;
+                }
+
+                if ($qAcronymNorm !== null && $this->isLatinAcronym($cToken) && $qAcronymNorm === $this->normalizeLatinAcronym($cToken)) {
+                    $bestTokenScore = 1.0;
+                    break;
+                }
+
+                if ($qIsNumber || is_numeric($cToken)) {
+                    continue;
+                }
+
+                $cPhon = $this->toPhonetic($cToken);
+                if ($qPhon === $cPhon && mb_strlen($qPhon) >= 3) {
+                    $bestTokenScore = max($bestTokenScore, 0.92);
+                    continue;
+                }
+
+                if (mb_strlen($qToken) >= 4 && mb_strlen($cToken) >= 4) {
+                    if (str_starts_with($cToken, $qToken) || str_starts_with($qToken, $cToken)) {
+                        $bestTokenScore = max($bestTokenScore, 0.78);
+                        continue;
+                    }
+                }
+
+                if (mb_strlen($qPhon) >= 4 && mb_strlen($cPhon) >= 4) {
+                    similar_text($qPhon, $cPhon, $pct);
+                    if ($pct >= 78.0) {
+                        $bestTokenScore = max($bestTokenScore, ($pct / 100.0) * 0.95);
+                    }
+                }
+            }
+
+            $matchedWeight += $bestTokenScore;
+        }
+
+        $recall    = $matchedWeight / $qCount;
+        $precision = min(1.0, $matchedWeight / $cCount);
+
+        return ($recall * 76.0) + ($precision * 20.0);
+    }
+
+    /**
+     * @param  array<int, string>  $queryCollapsed
+     * @param  array<int, string>  $entryCollapsed
+     * @param  array<int, string>  $queryVariants
+     * @param  array<int, string>  $entryVariants
+     */
+    protected function computeCollapsedTokenScore(
+        array $queryCollapsed,
+        array $entryCollapsed,
+        array $queryVariants,
+        array $entryVariants
+    ): float {
+        $qCount = count($queryCollapsed);
+        $cCount = count($entryCollapsed);
+        if ($qCount === 0 || $cCount === 0) {
+            return 0.0;
+        }
+
+        $expandedEntry = array_values(array_unique(array_merge($entryCollapsed, $entryVariants)));
+
+        $best = $this->computeTokenScore($queryCollapsed, $expandedEntry);
+        if (!empty($queryVariants)) {
+            $normEntry = array_map(fn (string $t): string => $this->normalizeLatinAcronym($t), $expandedEntry);
+            $matched   = 0.0;
+            foreach ($queryCollapsed as $qToken) {
+                $qNorm = $this->normalizeLatinAcronym($qToken);
+                if (in_array($qNorm, $normEntry, true)) {
+                    $matched += 1.0;
+                }
+            }
+            foreach ($queryVariants as $v) {
+                if (in_array($this->normalizeLatinAcronym($v), $normEntry, true)) {
+                    $matched = min((float) $qCount, $matched + 1.0);
+                    break;
+                }
+            }
+            $recall    = $matched / $qCount;
+            $precision = min(1.0, $matched / $cCount);
+            $best      = max($best, ($recall * 76.0) + ($precision * 20.0));
+        }
+
+        return $best;
     }
 
     /**
@@ -409,13 +562,98 @@ class WhatsAppCatalogMatcherService
     /**
      * @return array<int, string>
      */
-    protected function tokenize(string $normalized): array
+    protected function tokenizeOrdered(string $normalized): array
     {
         if ($normalized === '') {
             return [];
         }
 
-        return array_values(array_unique(array_filter(explode(' ', $normalized), fn (string $t): bool => $t !== '')));
+        return array_values(array_filter(explode(' ', $normalized), fn (string $t): bool => $t !== ''));
+    }
+
+    /**
+     * استخراج الاختصارات اللاتينية من تسلسل كلمتين أو أكثر لأسماء الحروف الإنجليزية بالعربية.
+     *
+     * @param  array<int, string>  $orderedTokens
+     * @return array{collapsed_norm: string, collapsed_tokens: array<int, string>, variants: array<int, string>}
+     */
+    protected function buildAcronymData(array $orderedTokens): array
+    {
+        $collapsed = [];
+        $variants  = [];
+        $count     = count($orderedTokens);
+        $i         = 0;
+
+        while ($i < $count) {
+            if (!isset(self::ARABIC_LETTER_MAP[$orderedTokens[$i]])) {
+                $collapsed[] = $orderedTokens[$i];
+                $i++;
+                continue;
+            }
+
+            $run = [];
+            while ($i < $count && isset(self::ARABIC_LETTER_MAP[$orderedTokens[$i]])) {
+                $run[] = $orderedTokens[$i];
+                $i++;
+            }
+
+            // تجنّب تحويل حرف واحد معزول (مثل: "في" أو "ال" أو "ان") إلى حرف لاتيني
+            if (count($run) < 2) {
+                $collapsed[] = $run[0];
+                continue;
+            }
+
+            $combos = [''];
+            foreach ($run as $letterToken) {
+                $options    = self::ARABIC_LETTER_MAP[$letterToken];
+                $nextCombos = [];
+                foreach ($combos as $prefix) {
+                    foreach ($options as $ch) {
+                        $nextCombos[] = $prefix . $ch;
+                        if (count($nextCombos) >= 6) {
+                            break 2;
+                        }
+                    }
+                }
+                $combos = $nextCombos;
+            }
+
+            $collapsed[] = $combos[0];
+            foreach ($combos as $combo) {
+                $variants[] = $combo;
+            }
+        }
+
+        $collapsed = array_values($collapsed);
+        $variants  = array_values(array_unique($variants));
+
+        return [
+            'collapsed_norm'   => implode(' ', $collapsed),
+            'collapsed_tokens' => array_values(array_unique($collapsed)),
+            'variants'         => $variants,
+        ];
+    }
+
+    protected function isLatinAcronym(string $token): bool
+    {
+        return (bool) preg_match('/^[a-z]{2,6}$/', $token);
+    }
+
+    protected function normalizeLatinAcronym(string $token): string
+    {
+        return $this->isLatinAcronym($token)
+            ? strtr($token, ['p' => 'b', 'v' => 'f', 'j' => 'g'])
+            : $token;
+    }
+
+    protected function normalizeLatinAcronymsInText(string $text): string
+    {
+        $parts = array_map(
+            fn (string $t): string => $this->normalizeLatinAcronym($t),
+            $this->tokenizeOrdered($text)
+        );
+
+        return implode(' ', $parts);
     }
 
     /**
