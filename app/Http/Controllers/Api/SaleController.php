@@ -35,8 +35,12 @@ class SaleController extends Controller
     public function index(Request $request): AnonymousResourceCollection
     {
         $filters = $request->all();
-        if ($request->user()?->cost_center_id) {
-            $filters['cost_center_id'] = (int) $request->user()->cost_center_id;
+        $user = $request->user();
+        if ($user?->scopedCostCenterId()) {
+            $filters['cost_center_id'] = $user->scopedCostCenterId();
+        }
+        if ($user?->scopedStoreId()) {
+            $filters['store_id'] = $user->scopedStoreId();
         }
 
         // تمرير جميع معاملات التصفية المرسلة من الواجهة الأمامية مباشرة إلى محرك الخدمة
@@ -291,13 +295,19 @@ class SaleController extends Controller
     }
 
     /**
-     * منع موظف الفرع المربوط بمركز تكلفة من الوصول لفواتير فرع آخر
+     * منع موظف الفرع المربوط بمركز تكلفة أو مخزن من الوصول لفواتير فرع/مخزن آخر
      */
     private function assertUserCanAccessSale(Request $request, Sale $sale): void
     {
-        $userCostCenterId = $request->user()?->cost_center_id;
-        if ($userCostCenterId && (int) $sale->cost_center_id !== (int) $userCostCenterId) {
+        $user = $request->user();
+        $userCostCenterId = $user?->scopedCostCenterId();
+        if ($userCostCenterId && (int) $sale->cost_center_id !== $userCostCenterId) {
             abort(403, 'عفواً، لا يمكنك الوصول إلى فواتير تابعة لمركز تكلفة آخر.');
+        }
+
+        $userStoreId = $user?->scopedStoreId();
+        if ($userStoreId && (int) $sale->store_id !== $userStoreId) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى فواتير تابعة لمخزن آخر.');
         }
     }
 }

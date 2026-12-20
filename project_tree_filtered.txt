@@ -2,11 +2,13 @@
 ├── [DIR] Console
 │   ├── [DIR] Commands
 │   │   ├── AutoBackupCommand.php
+│   │   ├── CheckWhatsAppGatewayHealthCommand.php
 │   │   ├── ExportCriticalDataCommand.php
 │   │   ├── GenerateLicenseCommand.php
 │   │   ├── GenerateLicenseKeysCommand.php
 │   │   ├── GetHardwareIdCommand.php
 │   │   ├── SyncToDistributionCommand.php
+│   │   ├── WhatsAppGatewayManageCommand.php
 ├── [DIR] Http
 │   ├── [DIR] Controllers
 │   │   ├── [DIR] Api
@@ -52,10 +54,12 @@
 │   │   │   ├── UnitController.php
 │   │   │   ├── UserController.php
 │   │   │   ├── VoucherController.php
+│   │   │   ├── WhatsAppGatewayController.php
 │   │   │   ├── WhatsAppWebhookController.php
 │   │   ├── Controller.php
 │   ├── [DIR] Middleware
 │   │   ├── CheckLicenseStatus.php
+│   │   ├── EnsureWhatsAppGatewayEnabled.php
 │   │   ├── ValidateWhatsAppSender.php
 │   ├── [DIR] Requests
 │   │   ├── [DIR] Account
@@ -152,6 +156,8 @@
 │   │   ├── [DIR] Voucher
 │   │   │   ├── StoreVoucherRequest.php
 │   │   │   ├── UpdateVoucherRequest.php
+│   │   ├── [DIR] WhatsAppGateway
+│   │   │   ├── SendGatewayMessageRequest.php
 │   ├── [DIR] Resources
 │   │   ├── [DIR] Api
 │   │   │   ├── AccountResource.php
@@ -196,7 +202,9 @@
 │   │   │   ├── VoucherResource.php
 ├── [DIR] Jobs
 │   ├── ExportCriticalDataJob.php
+│   ├── ForwardWhatsAppMessageToTenantJob.php
 │   ├── ProcessWhatsAppMessageJob.php
+│   ├── SendGatewayWhatsAppMessageJob.php
 │   ├── SendSmsJob.php
 ├── [DIR] Models
 │   ├── Account.php
@@ -236,6 +244,7 @@
 │   ├── SaleItem.php
 │   ├── SaleItemBatch.php
 │   ├── SalesRepresentative.php
+│   ├── Sequence.php
 │   ├── Setting.php
 │   ├── StockAdjustment.php
 │   ├── StockAdjustmentItem.php
@@ -246,6 +255,9 @@
 │   ├── Unit.php
 │   ├── User.php
 │   ├── Voucher.php
+│   ├── WhatsAppGatewayPhone.php
+│   ├── WhatsAppGatewaySession.php
+│   ├── WhatsAppGatewayTenant.php
 ├── [DIR] Policies
 │   ├── AccountPolicy.php
 │   ├── BankPolicy.php
@@ -306,32 +318,63 @@
 │   │   ├── RoundingService.php
 │   ├── PurchaseService.php
 │   ├── SaleService.php
+│   ├── SalesRepresentativeStatementService.php
+│   ├── SequenceService.php
 │   ├── SmsService.php
 │   ├── StockAdjustmentService.php
 │   ├── StockMovementService.php
 │   ├── SubLedgerOpeningBalanceService.php
 │   ├── VoucherService.php
 │   ├── [DIR] WhatsApp
+│   │   ├── [DIR] AI
+│   │   │   ├── [DIR] Contracts
+│   │   │   │   ├── WhatsAppAiProviderInterface.php
+│   │   │   ├── DeepSeekAiProvider.php
+│   │   │   ├── GeminiAiProvider.php
 │   │   ├── [DIR] Contracts
 │   │   │   ├── QueryHandlerInterface.php
+│   │   ├── DocumentTextExtractorService.php
 │   │   ├── [DIR] Handlers
+│   │   │   ├── AmbiguousDraftWhatsAppHandler.php
+│   │   │   ├── CreateItemDraftWhatsAppHandler.php
 │   │   │   ├── ExpensesQueryHandler.php
 │   │   │   ├── HelpQueryHandler.php
+│   │   │   ├── ItemBatchReportQueryHandler.php
+│   │   │   ├── ItemPriceInquiryHandler.php
 │   │   │   ├── ItemStockQueryHandler.php
 │   │   │   ├── LatestInvoiceQueryHandler.php
 │   │   │   ├── LiquidityQueryHandler.php
 │   │   │   ├── LowStockQueryHandler.php
 │   │   │   ├── MaterialConsumptionQueryHandler.php
 │   │   │   ├── PartyBalanceQueryHandler.php
+│   │   │   ├── PurchaseDraftWhatsAppHandler.php
+│   │   │   ├── RepCustomersQueryHandler.php
+│   │   │   ├── RepStatementQueryHandler.php
+│   │   │   ├── SaleDraftWhatsAppHandler.php
 │   │   │   ├── SalesQueryHandler.php
 │   │   │   ├── TopCreditorsQueryHandler.php
 │   │   │   ├── TopDebtorsQueryHandler.php
 │   │   ├── IntentParsingService.php
+│   │   ├── PendingActionStoreService.php
 │   │   ├── QueryHandlerRegistry.php
 │   │   ├── ReportManagerService.php
 │   │   ├── [DIR] Traits
 │   │   │   ├── HandlesBranchConnections.php
+│   │   ├── WhatsAppCatalogMatcherService.php
+│   │   ├── WhatsAppDraftSessionService.php
 │   │   ├── WhatsAppResponseService.php
+│   │   ├── WhatsAppUserResolverService.php
+│   ├── [DIR] WhatsAppGateway
+│   │   ├── [DIR] Contracts
+│   │   │   ├── WhatsAppDriverInterface.php
+│   │   ├── [DIR] DTOs
+│   │   │   ├── IncomingWhatsAppMessage.php
+│   │   ├── [DIR] Drivers
+│   │   │   ├── BaileysEvolutionDriver.php
+│   │   │   ├── WppConnectDriver.php
+│   │   ├── GatewayMediaStoreService.php
+│   │   ├── GatewayRoutingService.php
+│   │   ├── WhatsAppDriverFactory.php
 ├── [DIR] core_src
 │   ├── PandaSecurityEngine.php
 
@@ -465,14 +508,27 @@
 │   ├── 2026_12_14_104108_add_sales_representative_to_operational_tables.php
 │   ├── 2026_12_14_104222_add_sales_representatives_feature_setup.php
 │   ├── 2026_12_14_112405_add_cost_center_id_to_users_table.php
+│   ├── 2026_12_14_164002_create_sequences_table.php
+│   ├── 2026_12_14_171549_add_adjustment_and_closing_to_journal_entries_type_enum.php
+│   ├── 2026_12_14_171552_add_closing_journal_entry_id_to_fiscal_years_table.php
+│   ├── 2026_12_16_053417_add_is_system_to_accounts_table.php
+│   ├── 2026_12_18_182206_create_whatsapp_gateway_sessions_table.php
+│   ├── 2026_12_18_182215_create_whatsapp_gateway_tenants_table.php
+│   ├── 2026_12_18_182306_create_whatsapp_gateway_phones_table.php
+│   ├── 2026_12_18_221149_add_phone_and_sales_representative_to_users_table.php
+│   ├── 2026_12_18_222609_add_workflow_fields_to_sales_table.php
+│   ├── 2026_12_18_222730_add_sale_workflow_permissions.php
+│   ├── 2026_12_19_164410_add_sales_commission_and_collector_columns_to_representatives_and_sales_tables.php
 ├── [DIR] seeders
 │   ├── CurrencySeeder.php
 │   ├── DatabaseSeeder.php
 │   ├── DemoDataSeeder.php
 │   ├── FinancialStructureSeeder.php
 │   ├── PermissionSeeder.php
+│   ├── PharmaDemoScenarioSeeder.php
 │   ├── PriceListSeeder.php
 │   ├── SaleUuidSeeder.php
+│   ├── SequenceSeeder.php
 │   ├── SettingSeeder.php
 │   ├── UserSeeder.php
 

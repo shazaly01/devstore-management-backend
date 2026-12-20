@@ -59,6 +59,24 @@ class IntentParsingService
 
         // 7. مستحقات وديون الموردين
         '/^(مستحقات الموردين|ديون الموردين|ارصدة الموردين|أرصدة الموردين|حسابات الموردين|كبار الموردين)$/u' => ['intent' => 'top_creditors', 'branch' => 'all'],
+
+        // 8. التشغيلات (الباتشات) وتنبيهات الصلاحية
+        '/^(تقرير الصلاحيات|الصلاحيات|تنبيهات الصلاحية|رادار الصلاحيات|تقرير الباتشات|تقرير التشغيلات)$/u' => ['intent' => 'batch_report', 'batch_filter' => 'all', 'branch' => 'all'],
+        '/^(الباتشات المنتهية|التشغيلات المنتهية|منتهي الصلاحية|الاصناف المنتهية الصلاحية|الأصناف المنتهية الصلاحية|المنتهي الصلاحية)$/u' => ['intent' => 'batch_report', 'batch_filter' => 'expired', 'branch' => 'all'],
+        '/^(القريبة من الانتهاء|الأصناف القريبة من الانتهاء|الاصناف القريبة من الانتهاء|الباتشات القريبة من الانتهاء|قريب الانتهاء|صلاحيات قريبة)$/u' => ['intent' => 'batch_report', 'batch_filter' => 'expiring_soon', 'branch' => 'all'],
+
+        // 9. تقارير واستعلامات المناديب (الخدمة الذاتية وتقارير الإدارة)
+        '/^(صيدلياتي|عملائي|مديونيات صيدلياتي|ديون صيدلياتي|مديونيات عملائي|ديون عملائي|حسابات صيدلياتي|صيدلياتى|عملائى)$/u' => ['intent' => 'rep_customers', 'branch' => 'all'],
+        '/^(صيدليات المناديب|مديونيات المناديب)$/u' => ['intent' => 'rep_customers', 'branch' => 'all'],
+        '/^(نسبتي|نسبتى|عمولاتي|عمولاتى|مستحقاتي|مستحقاتى|نسبتي ومستحقاتي|نسبتى ومستحقاتى|عمولاتي ومستحقاتي|عمولاتي هذا الشهر|مستحقاتي هذا الشهر)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'this_month', 'branch' => 'all'],
+        '/^(عمولاتي الشهر الماضي|مستحقاتي الشهر الماضي|عمولاتي الشهر الفات|مستحقاتي الشهر الفات)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'last_month', 'branch' => 'all'],
+        '/^(عمولاتي هذا الاسبوع|عمولاتي هذا الأسبوع|مستحقاتي هذا الاسبوع|مستحقاتي هذا الأسبوع)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'this_week', 'branch' => 'all'],
+        '/^(عمولاتي اليوم|مستحقاتي اليوم|مبيعاتي اليوم)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'today', 'branch' => 'all'],
+        '/^(كشف حسابي|كشف حسابى|حركاتي|حركاتى|كشف حسابي هذا الشهر|كشف حسابى هذا الشهر)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'statement', 'period' => 'this_month', 'branch' => 'all'],
+        '/^(كشف حسابي الشهر الماضي|كشف حسابى الشهر الماضي|كشف حسابي الشهر الفات)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'statement', 'period' => 'last_month', 'branch' => 'all'],
+        '/^(كشف حسابي الشامل|كشف حسابى الشامل|كل حركاتي)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'statement', 'period' => 'all', 'branch' => 'all'],
+        '/^(تقرير المناديب|أداء المناديب|اداء المناديب|مستحقات المناديب|عمولات المناديب|تقرير المناديب هذا الشهر)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'this_month', 'branch' => 'all'],
+        '/^(تقرير المناديب الشهر الماضي|أداء المناديب الشهر الماضي|اداء المناديب الشهر الماضي)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'last_month', 'branch' => 'all'],
     ];
 
     /**
@@ -99,6 +117,69 @@ class IntentParsingService
                 'item_name'  => trim($matches[1]),
                 'party_name' => null,
                 'party_type' => 'all',
+            ];
+        }
+
+        // 1.6 المسار السريع لتقارير الباتشات والصلاحيات (0 توكن)
+        if (preg_match('/^(?:باتشات|تشغيلات|تقرير\s+باتشات|تقرير\s+تشغيلات)\s+(.+)$/u', $cleanedMessage, $matches)) {
+            return [
+                'intent'       => 'batch_report',
+                'branch'       => 'all',
+                'item_name'    => trim($matches[1]),
+                'batch_number' => null,
+                'batch_filter' => 'all',
+                'warning_days' => null,
+            ];
+        }
+
+        if (preg_match('/^(?:باتش|تشغيلة|تشغيله|رقم\s+باتش|رقم\s+تشغيلة)\s+(.+)$/u', $cleanedMessage, $matches)) {
+            return [
+                'intent'       => 'batch_report',
+                'branch'       => 'all',
+                'item_name'    => null,
+                'batch_number' => trim($matches[1]),
+                'batch_filter' => 'all',
+                'warning_days' => null,
+            ];
+        }
+
+        if (preg_match('/^(?:تقرير\s+)?(?:الصلاحيات|صلاحيات|الباتشات\s+القريبة)\s+خلال\s+(\d{1,3})\s*(?:يوم|أيام|ايام)?$/u', $cleanedMessage, $matches)) {
+            return [
+                'intent'       => 'batch_report',
+                'branch'       => 'all',
+                'item_name'    => null,
+                'batch_number' => null,
+                'batch_filter' => 'expiring_soon',
+                'warning_days' => (int) $matches[1],
+            ];
+        }
+
+        // 1.7 المسار السريع لاستعلامات الإدارة عن مندوب محدد (0 توكن)
+        if (preg_match('/^(?:صيدليات|مديونيات|عملاء)\s+المندوب\s+(.+)$/u', $cleanedMessage, $matches)) {
+            return [
+                'intent'   => 'rep_customers',
+                'branch'   => 'all',
+                'rep_name' => trim($matches[1]),
+            ];
+        }
+
+        if (preg_match('/^كشف\s+حساب\s+المندوب\s+(.+)$/u', $cleanedMessage, $matches)) {
+            return [
+                'intent'      => 'rep_statement',
+                'branch'      => 'all',
+                'rep_name'    => trim($matches[1]),
+                'rep_section' => 'statement',
+                'period'      => 'this_month',
+            ];
+        }
+
+        if (preg_match('/^(?:مستحقات|عمولات|نسبة|نسب)\s+المندوب\s+(.+)$/u', $cleanedMessage, $matches)) {
+            return [
+                'intent'      => 'rep_statement',
+                'branch'      => 'all',
+                'rep_name'    => trim($matches[1]),
+                'rep_section' => 'commissions',
+                'period'      => 'this_month',
             ];
         }
 
@@ -301,11 +382,16 @@ class IntentParsingService
         return <<<PROMPT
 Parse ERP queries (text, audio transcript, image, PDF, or document table) into JSON only:
 {
-  "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|rep_item_inquiry|low_stock|latest_invoice|create_sale_draft|create_purchase_draft|create_draft_ambiguous|create_item_draft|draft_session_confirm|draft_session_cancel|draft_session_remove|draft_session_update|help_menu|unknown",
+  "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|rep_item_inquiry|batch_report|low_stock|latest_invoice|rep_customers|rep_statement|create_sale_draft|create_purchase_draft|create_draft_ambiguous|create_item_draft|draft_session_confirm|draft_session_cancel|draft_session_remove|draft_session_update|help_menu|unknown",
   "branch": "omd|madani|port1|port2|all",
-  "period": "today|yesterday|this_week|last_week|this_month|last_month|null",
+  "period": "today|yesterday|this_week|last_week|this_month|last_month|all|null",
   "date": "YYYY-MM-DD|null",
   "item_name": "clean string|null",
+  "batch_number": "clean batch/lot code|null",
+  "batch_filter": "all|expired|expiring_soon|available|null",
+  "warning_days": null,
+  "rep_name": "clean sales representative name or code|null",
+  "rep_section": "commissions|statement|null",
   "party_name": "clean string|null",
   "party_type": "customer|supplier|all",
   "customer_name": "clean string|null",
@@ -351,8 +437,11 @@ Rules:
     - If user says to remove an item (e.g. "احذف البنادول"), return intent="draft_session_remove" and set target_item.
     - If user says to change qty of an item (e.g. "عدل كمية الأوجمنتين لـ 12"), return intent="draft_session_update", set target_item and target_qty.
     - If user adds items or specifies missing supplier/customer/payment (e.g. "زود 4 أموكسيل", "دي من شركة النيل آجل"), return the matching draft intent (keeping type from session if not changed).
-13. If user asks for instructions, commands or help, return intent=help_menu.
-14. Return JSON only. No explanations.
+14. Batch / expiry queries (e.g. "تقرير الصلاحيات", "الباتشات المنتهية", "القريبة من الانتهاء", "صلاحيات خلال 60 يوم", "باتشات بنادول", "باتش LOT-123"): return intent="batch_report", set item_name (if asking batches of a specific item), batch_number (if asking by lot/batch code), batch_filter ("expired"|"expiring_soon"|"available"|"all"), and warning_days (integer if user mentions days).
+15. Sales rep customers / pharmacies & debts queries (e.g. "صيدلياتي", "عملائي", "مديونيات صيدلياتي", "ديون عملائي", "صيدليات المندوب أحمد"): return intent="rep_customers", set rep_name if a specific rep is named, and party_name if asking about a specific pharmacy under the rep.
+16. Sales rep commissions, rates, dues, or account statement queries (e.g. "نسبتي", "عمولاتي", "مستحقاتي", "كشف حسابي", "كم لي عند الشركة", "مستحقات المندوب أحمد", "تقرير المناديب"): return intent="rep_statement", set rep_section="statement" for detailed statement/movements ("كشف حساب", "حركات") or "commissions" for rates/dues/performance, set rep_name if a specific rep is named, and period (default this_month, or "all" if user asks for full/all-time statement).
+17. If user asks for instructions, commands or help, return intent="help_menu".
+18. Return JSON only. No explanations.
 PROMPT;
     }
 

@@ -4,7 +4,9 @@ namespace App\Services\WhatsApp\Handlers;
 
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\Traits\HandlesBranchConnections;
+use App\Services\WhatsApp\WhatsAppUserResolverService;
 use App\Models\Sale;
+use App\Models\User;
 use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
 use Throwable;
@@ -12,6 +14,13 @@ use Throwable;
 class LatestInvoiceQueryHandler implements QueryHandlerInterface
 {
     use HandlesBranchConnections;
+
+    protected WhatsAppUserResolverService $userResolver;
+
+    public function __construct(?WhatsAppUserResolverService $userResolver = null)
+    {
+        $this->userResolver = $userResolver ?? app(WhatsAppUserResolverService::class);
+    }
 
     /**
      * تسميات طرق الدفع التجارية
@@ -36,31 +45,41 @@ class LatestInvoiceQueryHandler implements QueryHandlerInterface
 
     public function handle(array $parsedIntent): string
     {
-        $search = trim($parsedIntent['party_name'] ?? $parsedIntent['customer'] ?? $parsedIntent['search'] ?? '');
+        $search = trim($parsedIntent['party_name'] ?? $parsedIntent['customer_name'] ?? $parsedIntent['customer'] ?? $parsedIntent['search'] ?? '');
         $targetBranch = $parsedIntent['branch'] ?? 'all';
 
         if (empty($search)) {
             return "⚠️ يرجى تحديد اسم العميل أو هاتفه للاستعلام عن آخر فاتورة (مثال: آخر فاتورة لعميل طارق).";
         }
 
+        /** @var User|null $user */
+        $user = $parsedIntent['user'] ?? null;
+        $restrictedRepId = $this->userResolver->isRestrictedToOwnRepresentative($user)
+            ? (int) $user->sales_representative_id
+            : null;
+
         $availableBranchConnections = $this->getAvailableBranchConnections();
 
         if (empty($availableBranchConnections)) {
-            return $this->handleSingleConnection($search);
+            return $this->handleSingleConnection($search, $restrictedRepId);
         }
 
-        return $this->handleMultiBranchConnections($search, $targetBranch, $availableBranchConnections);
+        return $this->handleMultiBranchConnections($search, $targetBranch, $availableBranchConnections, $restrictedRepId);
     }
 
     /**
      * معالجة الاستعلام لنمط قاعدة البيانات الواحدة
      */
-    protected function handleSingleConnection(string $search): string
+    protected function handleSingleConnection(string $search, ?int $restrictedRepId = null): string
     {
         try {
-            $invoice = $this->findLatestInvoice(null, $search);
+            $invoice = $this->findLatestInvoice(null, $search, $restrictedRepId);
 
             if (!$invoice) {
+                if ($restrictedRepId !== null) {
+                    return "❌ *لم نجد أي فواتير مبيعات مسجلة لصيدلية/عميل مسند لك يطابق*: \"{$search}\".";
+                }
+
                 return "❌ *لم نجد أي فواتير مبيعات مسجلة للعميل*: \"{$search}\".";
             }
 
@@ -76,15 +95,19 @@ class LatestInvoiceQueryHandler implements QueryHandlerInterface
     /**
      * معالجة الاستعلام لنمط الفروع المتعددة
      */
-    protected function handleMultiBranchConnections(string $search, string $targetBranch, array $availableBranchConnections): string
-    {
+    protected function handleMultiBranchConnections(
+        string $search,
+        string $targetBranch,
+        array $availableBranchConnections,
+        ?int $restrictedRepId = null
+    ): string {
         $connectionsToQuery = $this->resolveConnectionsToQuery($targetBranch, $availableBranchConnections);
         $latestInvoice = null;
         $foundBranchLabel = 'المركز الرئيسي';
 
         foreach ($connectionsToQuery as $branchKey => $connectionName) {
             try {
-                $invoice = $this->findLatestInvoice($connectionName, $search);
+                $invoice = $this->findLatestInvoice($connectionName, $search, $restrictedRepId);
 
                 if ($invoice) {
                     if (!$latestInvoice or Carbon::parse($invoice->created_at)->gt(Carbon::parse($latestInvoice->created_at))) {
@@ -111,9 +134,10 @@ class LatestInvoiceQueryHandler implements QueryHandlerInterface
     /**
      * البحث عن أحدث فاتورة مبيعات غير محذوفة للعميل
      */
-    protected function findLatestInvoice(?string $connection, string $search): ?Sale
+    protected function findLatestInvoice(?string $connection, string $search, ?int $restrictedRepId = null): ?Sale
     {
         $query = !empty($connection) ? Sale::on($connection) : Sale::query();
+        $normalized = str_replace(['أ', 'إ', 'آ', 'ى', 'ة'], ['ا', 'ا', 'ا', 'ي', 'ه'], mb_strtolower(trim($search), 'UTF-8'));
 
         return $query->with([
                 'customer',
@@ -122,11 +146,21 @@ class LatestInvoiceQueryHandler implements QueryHandlerInterface
             ])
             ->whereNull('deleted_at')
             ->where('status', Sale::STATUS_CONFIRMED)
-            ->where(function ($q) use ($search) {
+            ->when($restrictedRepId !== null, function ($q) use ($restrictedRepId): void {
+                $q->where(function ($scope) use ($restrictedRepId): void {
+                    $scope->where('sales_representative_id', $restrictedRepId)
+                        ->orWhereHas('customer', fn ($c) => $c->where('sales_representative_id', $restrictedRepId));
+                });
+            })
+            ->where(function ($q) use ($search, $normalized) {
                 $q->where('customer_name_text', 'like', "%{$search}%")
-                  ->orWhereHas('customer', function ($cQ) use ($search) {
+                  ->orWhereHas('customer', function ($cQ) use ($search, $normalized) {
                       $cQ->where('name', 'like', "%{$search}%")
-                         ->orWhere('phone', 'like', "%{$search}%");
+                         ->orWhere('phone', 'like', "%{$search}%")
+                         ->orWhereRaw(
+                             "LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(name, 'أ', 'ا'), 'إ', 'ا'), 'آ', 'ا'), 'ى', 'ي'), 'ة', 'ه')) LIKE ?",
+                             ["%{$normalized}%"]
+                         );
                   });
             })
             ->orderBy('created_at', 'desc')

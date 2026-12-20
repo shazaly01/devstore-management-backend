@@ -44,6 +44,8 @@ class ItemPriceInquiryHandler implements QueryHandlerInterface
         $currency = config('app.currency', 'SDG');
         $normalizedSearch = $this->normalizeArabic($search);
         $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
+        $blockExpired = (bool) Setting::get('inventory_block_expired_sale', true);
+        $warningDays = (int) Setting::get('inventory_expiry_warning_days', 90);
         $today = Carbon::today()->toDateString();
 
         try {
@@ -104,19 +106,42 @@ class ItemPriceInquiryHandler implements QueryHandlerInterface
                     $output .= "  ├ السعر: غير مسعّر حالياً\n";
                 }
 
-                // 2. التوفر المخزني (في مخزن المستخدم إن كان مربوطاً بمخزن، وإلا الإجمالي)
-                $stocks = $user?->store_id
-                    ? $item->stocks->where('store_id', (int) $user->store_id)
-                    : $item->stocks;
+                // 2. التوفر المخزني والتشغيلات (عند تفعيل نظام الباتشات يُحسب المتاح الصالح للبيع بدقة مع تفاصيل الباتشات)
+                if ($batchesEnabled && $item->usesBatchTracking()) {
+                    $batchData = $this->resolveSellableBatches($item, $user?->store_id, $blockExpired, $warningDays, $today);
+                    $availableBaseQty = $batchData['sellable_qty'];
+                    $availabilityIcon = $availableBaseQty > 0 ? '✅' : '⚠️';
 
-                $availableBaseQty = round((float) $stocks->sum('current_quantity'), 2);
-                $availabilityIcon = $availableBaseQty > 0 ? '✅' : '⚠️';
-                $output .= "  ├ التوفر: {$availabilityIcon} *" . $this->formatQuantity($availableBaseQty) . " {$baseUnitName}*\n";
+                    $output .= "  ├ التوفر (صالح للبيع): {$availabilityIcon} *" . $this->formatQuantity($availableBaseQty) . " {$baseUnitName}*\n";
 
-                // 3. أقرب تاريخ صلاحية صالح (عند تفعيل التشغيلات أو وجود تاريخ صلاحية على الصنف)
-                $expiryInfo = $this->resolveNearestExpiry($item, $batchesEnabled, $user?->store_id, $today);
-                if ($expiryInfo !== null) {
-                    $output .= "  └ أقرب صلاحية: 📅 {$expiryInfo}\n";
+                    if (!empty($batchData['batches'])) {
+                        $output .= "  └ التشغيلات المتاحة (FEFO):\n";
+                        foreach ($batchData['batches'] as $batch) {
+                            $badge = $batch['status'] === 'expiring_soon'
+                                ? " ⏳ ({$batch['days_left']} يوم)"
+                                : ' ✅';
+                            $output .= "     • `{$batch['batch_number']}`: " . $this->formatQuantity($batch['qty']) . " {$baseUnitName} · 📅 {$batch['expiry_date']}{$badge}\n";
+                        }
+                        if ($batchData['extra_count'] > 0) {
+                            $output .= "     • _(+{$batchData['extra_count']} تشغيلات أخرى — أرسل: باتشات {$item->name})_\n";
+                        }
+                    } else {
+                        $output .= "  └ التشغيلات: _لا توجد تشغيلات صالحة للبيع حالياً_\n";
+                    }
+                } else {
+                    $stocks = $user?->store_id
+                        ? $item->stocks->where('store_id', (int) $user->store_id)
+                        : $item->stocks;
+
+                    $availableBaseQty = round((float) $stocks->sum('current_quantity'), 2);
+                    $availabilityIcon = $availableBaseQty > 0 ? '✅' : '⚠️';
+                    $output .= "  ├ التوفر: {$availabilityIcon} *" . $this->formatQuantity($availableBaseQty) . " {$baseUnitName}*\n";
+
+                    // 3. تاريخ صلاحية الصنف عند عدم تفعيل نظام التشغيلات
+                    $expiryInfo = $this->resolveNearestExpiry($item, false, $user?->store_id, $today);
+                    if ($expiryInfo !== null) {
+                        $output .= "  └ أقرب صلاحية: 📅 {$expiryInfo}\n";
+                    }
                 }
             }
 
@@ -163,6 +188,57 @@ class ItemPriceInquiryHandler implements QueryHandlerInterface
         }
 
         return $lines;
+    }
+
+    /**
+     * جلب التشغيلات الصالحة للبيع لصنف معين مرتبة حسب FEFO (بدون أي إشارة للتكلفة)
+     *
+     * @return array{sellable_qty: float, batches: array<int, array<string, mixed>>, extra_count: int}
+     */
+    protected function resolveSellableBatches(
+        Item $item,
+        ?int $storeId,
+        bool $blockExpired,
+        int $warningDays,
+        string $today
+    ): array {
+        $batchQuery = ItemBatch::query()
+            ->where('item_id', $item->id)
+            ->where('is_active', true)
+            ->where('current_quantity', '>', 0.0001)
+            ->fefoOrder();
+
+        if ($storeId) {
+            $batchQuery->where('store_id', $storeId);
+        }
+
+        if ($blockExpired) {
+            $batchQuery->whereDate('expiry_date', '>=', $today);
+        }
+
+        $allBatches = $batchQuery->get();
+        $sellableQty = round((float) $allBatches->sum('current_quantity'), 2);
+
+        $visible = $allBatches->take(4);
+        $extraCount = max(0, $allBatches->count() - $visible->count());
+
+        $formatted = [];
+        foreach ($visible as $batch) {
+            /** @var ItemBatch $batch */
+            $formatted[] = [
+                'batch_number' => (string) $batch->batch_number,
+                'qty'          => round((float) $batch->current_quantity, 2),
+                'expiry_date'  => $batch->expiry_date ? $batch->expiry_date->format('Y/m/d') : '-',
+                'days_left'    => $batch->daysUntilExpiry($today),
+                'status'       => $batch->getExpiryStatus($warningDays, $today),
+            ];
+        }
+
+        return [
+            'sellable_qty' => $sellableQty,
+            'batches'      => $formatted,
+            'extra_count'  => $extraCount,
+        ];
     }
 
     protected function resolveNearestExpiry(Item $item, bool $batchesEnabled, ?int $storeId, string $today): ?string

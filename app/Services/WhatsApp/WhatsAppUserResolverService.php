@@ -2,6 +2,7 @@
 
 namespace App\Services\WhatsApp;
 
+use App\Models\Setting;
 use App\Models\User;
 use Illuminate\Support\Facades\Gate;
 
@@ -23,12 +24,27 @@ class WhatsAppUserResolverService
         'item_stock'             => ['item.view', 'report.inventory'],
         'low_stock'              => ['item.view', 'report.inventory'],
         'rep_item_inquiry'       => ['item.view', 'sale.draft', 'sale.create'],
+        'batch_report'           => ['batch.view', 'item.view', 'report.inventory', 'sale.draft', 'sale.create'],
         'party_balance'          => ['customer.view', 'supplier.view', 'report.sub_ledger'],
         'latest_invoice'         => ['sale.view', 'customer.view', 'report.financial'],
+        'rep_customers'          => ['sales_representative.view', 'report.financial', 'dashboard.manager'],
+        'rep_statement'          => ['sales_representative.view', 'report.financial', 'dashboard.manager'],
         'create_sale_draft'      => ['sale.draft', 'sale.create'],
         'create_purchase_draft'  => ['purchase.draft', 'purchase.confirm'],
         'create_draft_ambiguous' => ['sale.draft', 'sale.create', 'purchase.draft', 'purchase.confirm'],
         'create_item_draft'      => ['item.create'],
+    ];
+
+    /**
+     * نيات الخدمة الذاتية المتاحة تلقائياً للمندوب المربوط بحساب مستخدم (مع عزل صارم لبياناته وصيدلياته فقط).
+     *
+     * @var array<int, string>
+     */
+    public const REP_SELF_SERVICE_INTENTS = [
+        'rep_customers',
+        'rep_statement',
+        'party_balance',
+        'latest_invoice',
     ];
 
     /**
@@ -64,10 +80,88 @@ class WhatsAppUserResolverService
             ->exists();
     }
 
+    /**
+     * هل يملك المستخدم صلاحية إدارية شاملة للاطلاع على بيانات جميع المناديب (وليس ملفه فقط)؟
+     */
+    public function canManageAllRepresentatives(?User $user): bool
+    {
+        if ($user === null) {
+            return true;
+        }
+
+        $gate = Gate::forUser($user);
+
+        // المدير المالي أو مدير النظام (و Super Admin عبر Gate::before) يرى كافة المناديب حتى لو ارتبط بملف مندوب
+        if ($gate->allows('report.financial') || $gate->allows('dashboard.manager')) {
+            return true;
+        }
+
+        // الموظف الإداري غير المربوط بملف مندوب معين يكفيه صلاحية sales_representative.view
+        return empty($user->sales_representative_id) && $gate->allows('sales_representative.view');
+    }
+
+    /**
+     * هل المستخدم مقيد بالاطلاع على ملفه كمندوب وصيدلياته المسندة له فقط؟
+     */
+    public function isRestrictedToOwnRepresentative(?User $user): bool
+    {
+        if ($user === null || empty($user->sales_representative_id)) {
+            return false;
+        }
+
+        return !$this->canManageAllRepresentatives($user);
+    }
+
+    /**
+     * هل يحق للمستخدم رؤية التكلفة المالية وقيمة المخزون في تقارير الباتشات والصلاحيات؟
+     */
+    public function canViewFinancialCosts(?User $user): bool
+    {
+        if ($user === null) {
+            return true;
+        }
+
+        $gate = Gate::forUser($user);
+
+        return $gate->allows('report.inventory')
+            || $gate->allows('report.financial')
+            || $gate->allows('dashboard.manager');
+    }
+
+    /**
+     * هل يحق للمستخدم الاستعلام عن أرصدة الموردين عبر الواتساب؟
+     */
+    public function canViewSuppliers(?User $user): bool
+    {
+        if ($user === null) {
+            return true;
+        }
+
+        $gate = Gate::forUser($user);
+
+        if ($this->isRestrictedToOwnRepresentative($user)) {
+            return $gate->allows('supplier.view');
+        }
+
+        return $gate->allows('supplier.view')
+            || $gate->allows('report.sub_ledger')
+            || $gate->allows('report.financial')
+            || $gate->allows('dashboard.manager');
+    }
+
     public function canHandleIntent(?User $user, string $intent): bool
     {
         if ($user === null) {
             return !in_array($intent, self::WRITE_INTENTS, true);
+        }
+
+        // إتاحة الخدمة الذاتية للمندوب المربوط بملف مندوب (مع فرض العزل داخل المعالجات)
+        if (
+            !empty($user->sales_representative_id)
+            && in_array($intent, self::REP_SELF_SERVICE_INTENTS, true)
+            && (bool) Setting::get('sales_enable_representatives', false)
+        ) {
+            return true;
         }
 
         $requiredPermissions = self::INTENT_PERMISSIONS[$intent] ?? [];

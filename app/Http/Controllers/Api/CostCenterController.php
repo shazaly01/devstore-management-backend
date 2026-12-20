@@ -22,6 +22,21 @@ class CostCenterController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
+        $scopedCostCenterId = $request->user()?->scopedCostCenterId();
+
+        if ($scopedCostCenterId) {
+            $costCenters = CostCenter::query()
+                ->withCount('children')
+                ->with('parent')
+                ->where('id', $scopedCostCenterId)
+                ->get();
+
+            return response()->json([
+                'success' => true,
+                'data'    => CostCenterResource::collection($costCenters),
+            ]);
+        }
+
         $isFlat = $request->boolean('flat')
             || $request->boolean('leaf_only')
             || $request->filled('search');
@@ -71,8 +86,10 @@ class CostCenterController extends Controller
     /**
      * عرض تفاصيل مركز تكلفة محدد مع فروعه
      */
-    public function show(CostCenter $costCenter): JsonResponse
+    public function show(Request $request, CostCenter $costCenter): JsonResponse
     {
+        $this->assertUserCanAccessCostCenter($request, $costCenter);
+
         return response()->json([
             'success' => true,
             'data'    => new CostCenterResource(
@@ -86,6 +103,8 @@ class CostCenterController extends Controller
      */
     public function update(UpdateCostCenterRequest $request, CostCenter $costCenter): JsonResponse
     {
+        $this->assertUserCanAccessCostCenter($request, $costCenter);
+
         $costCenter->update($request->validated());
 
         return response()->json([
@@ -100,8 +119,10 @@ class CostCenterController extends Controller
     /**
      * حذف مركز تكلفة ناعماً مع منع الحذف عند وجود فروع أو حركات مرتبطة
      */
-    public function destroy(CostCenter $costCenter): JsonResponse
+    public function destroy(Request $request, CostCenter $costCenter): JsonResponse
     {
+        $this->assertUserCanAccessCostCenter($request, $costCenter);
+
         if ($costCenter->hasChildren()) {
             return response()->json([
                 'success' => false,
@@ -122,5 +143,16 @@ class CostCenterController extends Controller
             'success' => true,
             'message' => 'تم حذف مركز التكلفة بنجاح.',
         ]);
+    }
+
+    /**
+     * منع المستخدم المقيّد بمركز تكلفة من الوصول أو تعديل مركز تكلفة آخر
+     */
+    private function assertUserCanAccessCostCenter(Request $request, CostCenter $costCenter): void
+    {
+        $scopedCostCenterId = $request->user()?->scopedCostCenterId();
+        if ($scopedCostCenterId && (int) $costCenter->id !== $scopedCostCenterId) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى مركز تكلفة آخر.');
+        }
     }
 }

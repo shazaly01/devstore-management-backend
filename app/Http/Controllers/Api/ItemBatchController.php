@@ -40,8 +40,10 @@ class ItemBatchController extends Controller
         $query = ItemBatch::whereHas('item')
             ->with(['item.baseUnit', 'item.units.unit', 'store', 'supplier']);
 
-        if ($request->filled('store_id')) {
-            $query->where('store_id', (int) $request->input('store_id'));
+        $effectiveStoreId = $request->user()?->scopedStoreId()
+            ?? ($request->filled('store_id') ? (int) $request->input('store_id') : null);
+        if ($effectiveStoreId) {
+            $query->where('store_id', $effectiveStoreId);
         }
 
         if ($request->filled('item_id')) {
@@ -124,8 +126,10 @@ class ItemBatchController extends Controller
         $query = ItemBatch::with(['item.baseUnit', 'item.units.unit', 'store', 'supplier'])
             ->where('item_id', $item->id);
 
-        if ($request->filled('store_id')) {
-            $query->where('store_id', (int) $request->input('store_id'));
+        $effectiveStoreId = $request->user()?->scopedStoreId()
+            ?? ($request->filled('store_id') ? (int) $request->input('store_id') : null);
+        if ($effectiveStoreId) {
+            $query->where('store_id', $effectiveStoreId);
         }
 
         if (!$includeZero) {
@@ -159,10 +163,13 @@ class ItemBatchController extends Controller
         $warningLimit = Carbon::today()->addDays(max(0, $warningDays))->toDateString();
         $filter = $request->input('filter', 'all'); // all | expired | expiring_soon
 
+        $effectiveStoreId = $request->user()?->scopedStoreId()
+            ?? ($request->filled('store_id') ? (int) $request->input('store_id') : null);
+
         $baseQuery = ItemBatch::query()
             ->whereHas('item')
             ->where('current_quantity', '>', 0.0001)
-            ->when($request->filled('store_id'), fn ($q) => $q->where('store_id', (int) $request->input('store_id')));
+            ->when($effectiveStoreId, fn ($q) => $q->where('store_id', $effectiveStoreId));
 
         // احتساب ملخص الإحصائيات والتكاليف الإجمالية بدقة قبل تقسيم الصفحات
         $expiredStats = (clone $baseQuery)
@@ -233,9 +240,14 @@ class ItemBatchController extends Controller
     /**
      * تفعيل أو إيقاف تشغيلة محددة إدارياً مع مزامنة أقرب تاريخ صلاحية في بطاقة الصنف فوراً
      */
-    public function toggleActive(ItemBatch $itemBatch): JsonResponse
+    public function toggleActive(Request $request, ItemBatch $itemBatch): JsonResponse
     {
         $this->authorize('update', $itemBatch);
+
+        $scopedStoreId = $request->user()?->scopedStoreId();
+        if ($scopedStoreId && (int) $itemBatch->store_id !== $scopedStoreId) {
+            abort(403, 'عفواً، لا يمكنك تعديل تشغيلة تابعة لمخزن آخر.');
+        }
 
         $itemBatch->update([
             'is_active' => !$itemBatch->is_active,

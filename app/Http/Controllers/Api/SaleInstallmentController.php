@@ -28,8 +28,17 @@ class SaleInstallmentController extends Controller
     {
         Gate::authorize('viewAny', SaleInstallment::class);
 
+        $filters = $request->all();
+        $user = $request->user();
+        if ($user?->scopedCostCenterId()) {
+            $filters['cost_center_id'] = $user->scopedCostCenterId();
+        }
+        if ($user?->scopedStoreId()) {
+            $filters['store_id'] = $user->scopedStoreId();
+        }
+
         $perPage = (int) $request->input('per_page', 15);
-        $installments = $this->installmentService->getPaginatedInstallments($request->all(), $perPage);
+        $installments = $this->installmentService->getPaginatedInstallments($filters, $perPage);
 
         return SaleInstallmentResource::collection($installments);
     }
@@ -41,7 +50,12 @@ class SaleInstallmentController extends Controller
     {
         Gate::authorize('viewAny', SaleInstallment::class);
 
-        $summary = $this->installmentService->getDashboardSummary($request->query('date'));
+        $user = $request->user();
+        $summary = $this->installmentService->getDashboardSummary(
+            $request->query('date'),
+            $user?->scopedCostCenterId(),
+            $user?->scopedStoreId()
+        );
 
         return response()->json([
             'success' => true,
@@ -56,7 +70,16 @@ class SaleInstallmentController extends Controller
     {
         Gate::authorize('viewAny', SaleInstallment::class);
 
-        $report = $this->installmentService->getWeeklyDebtReport($request->all());
+        $filters = $request->all();
+        $user = $request->user();
+        if ($user?->scopedCostCenterId()) {
+            $filters['cost_center_id'] = $user->scopedCostCenterId();
+        }
+        if ($user?->scopedStoreId()) {
+            $filters['store_id'] = $user->scopedStoreId();
+        }
+
+        $report = $this->installmentService->getWeeklyDebtReport($filters);
 
         return response()->json([
             'success' => true,
@@ -67,12 +90,26 @@ class SaleInstallmentController extends Controller
     /**
      * جلب الأقساط المفتوحة المستحقة على عميل محدد مرتبة حسب الأقدمية (FIFO)
      */
-    public function byCustomer(int $customerId): AnonymousResourceCollection
+    public function byCustomer(Request $request, int $customerId): AnonymousResourceCollection
     {
         Gate::authorize('viewAny', SaleInstallment::class);
 
+        $user = $request->user();
+        $ccId = $user?->scopedCostCenterId();
+        $storeId = $user?->scopedStoreId();
+
         $installments = SaleInstallment::with(['sale', 'customer'])
             ->where('customer_id', $customerId)
+            ->when($ccId || $storeId, function ($q) use ($ccId, $storeId) {
+                $q->whereHas('sale', function ($sq) use ($ccId, $storeId) {
+                    if ($ccId) {
+                        $sq->where('cost_center_id', $ccId);
+                    }
+                    if ($storeId) {
+                        $sq->where('store_id', $storeId);
+                    }
+                });
+            })
             ->unpaid()
             ->orderBy('due_date')
             ->orderBy('sale_id')
@@ -85,11 +122,18 @@ class SaleInstallmentController extends Controller
     /**
      * عرض تفاصيل قسط محدد مع سجل سندات القبض المرتبطة بتسويته
      */
-    public function show(SaleInstallment $installment): JsonResponse
+    public function show(Request $request, SaleInstallment $installment): JsonResponse
     {
         Gate::authorize('view', $installment);
 
         $installment->load(['sale', 'customer', 'payments.voucher']);
+        $user = $request->user();
+        if ($user?->scopedCostCenterId() && (int) $installment->sale?->cost_center_id !== $user->scopedCostCenterId()) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى أقساط تابعة لمركز تكلفة آخر.');
+        }
+        if ($user?->scopedStoreId() && (int) $installment->sale?->store_id !== $user->scopedStoreId()) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى أقساط تابعة لمخزن آخر.');
+        }
 
         return response()->json([
             'success' => true,

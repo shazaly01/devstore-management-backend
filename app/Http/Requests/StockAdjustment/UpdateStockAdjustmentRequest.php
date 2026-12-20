@@ -19,6 +19,14 @@ class UpdateStockAdjustmentRequest extends FormRequest
         return $this->user()->can('update', $this->route('stock_adjustment'));
     }
 
+    protected function prepareForValidation(): void
+    {
+        $scopedStoreId = $this->user()?->scopedStoreId();
+        if ($scopedStoreId) {
+            $this->merge(['store_id' => $scopedStoreId]);
+        }
+    }
+
     /**
      * قواعد التحقق الصارمة لبيانات التسوية والكميات عند التعديل بناءً على معمارية المصفوفة
      */

@@ -12,13 +12,16 @@ class TreasuryResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        $scopedTreasuryId = $request->user()?->scopedTreasuryId();
+        $hideBalances = $scopedTreasuryId !== null && (int) $this->id !== $scopedTreasuryId;
+
         return [
             'id'         => $this->id,
             'name'       => $this->name,
             'is_active'  => (bool) $this->is_active,
 
-            'opening_balance' => $this->opening_balance,
-            'current_balance' => $this->current_balance,
+            'opening_balance' => $hideBalances ? null : $this->opening_balance,
+            'current_balance' => $hideBalances ? null : $this->current_balance,
             // جلب تفاصيل الحساب المالي المرتبط بالشجرة مباشرة
             'account_id' => $this->account_id,
             'account'    => new AccountResource($this->whenLoaded('account')),

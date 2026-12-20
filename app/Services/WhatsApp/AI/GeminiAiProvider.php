@@ -243,8 +243,11 @@ class GeminiAiProvider implements WhatsAppAiProviderInterface
                         'party_balance',
                         'item_stock',
                         'rep_item_inquiry',
+                        'batch_report',
                         'low_stock',
                         'latest_invoice',
+                        'rep_customers',
+                        'rep_statement',
                         'create_sale_draft',
                         'create_purchase_draft',
                         'create_draft_ambiguous',
@@ -268,6 +271,21 @@ class GeminiAiProvider implements WhatsAppAiProviderInterface
                     'type' => ['string', 'null'],
                 ],
                 'item_name' => [
+                    'type' => ['string', 'null'],
+                ],
+                'batch_number' => [
+                    'type' => ['string', 'null'],
+                ],
+                'batch_filter' => [
+                    'type' => ['string', 'null'],
+                ],
+                'warning_days' => [
+                    'type' => ['integer', 'null'],
+                ],
+                'rep_name' => [
+                    'type' => ['string', 'null'],
+                ],
+                'rep_section' => [
                     'type' => ['string', 'null'],
                 ],
                 'party_name' => [

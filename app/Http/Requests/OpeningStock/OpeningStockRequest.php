@@ -19,6 +19,14 @@ class OpeningStockRequest extends FormRequest
         return true;
     }
 
+    protected function prepareForValidation(): void
+    {
+        $scopedStoreId = $this->user()?->scopedStoreId();
+        if ($scopedStoreId) {
+            $this->merge(['store_id' => $scopedStoreId]);
+        }
+    }
+
     /**
      * القواعد الصارمة للتحقق من صحة مدخلات بضاعة أول المدة
      */

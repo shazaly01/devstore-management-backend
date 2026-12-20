@@ -28,8 +28,14 @@ class AuthController extends Controller
             return response()->json(['message' => 'بيانات الدخول غير صحيحة'], 401);
         }
 
-        // --- تحميل الصلاحيات ومركز التكلفة (نفس المنطق السابق) ---
-        $user->load(['roles', 'costCenter:id,code,name,is_active']);
+        // --- تحميل الصلاحيات وبيانات الربط التشغيلي (مركز التكلفة، المخزن، الخزينة، البنك) ---
+        $user->load([
+            'roles',
+            'costCenter:id,code,name,is_active',
+            'store:id,name,is_active',
+            'treasury:id,name,is_active',
+            'bank:id,name,is_active',
+        ]);
         if ($user->hasRole('Super Admin')) {
              $allPermissions = Permission::all();
              if ($user->roles->isNotEmpty()) {

@@ -38,9 +38,12 @@ class OpeningStockController extends Controller
             $relations[] = 'items.batch';
         }
 
+        $effectiveStoreId = $request->user()?->scopedStoreId()
+            ?? ($request->filled('store_id') ? $request->integer('store_id') : null);
+
         // شحن الأصناف ومصفوفة وحداتها الجديدة مسبقاً لحماية الخادم من استعلامات N+1
         $openingStocks = OpeningStock::with($relations)
-            ->when($request->filled('store_id'), fn ($q) => $q->where('store_id', $request->integer('store_id')))
+            ->when($effectiveStoreId, fn ($q) => $q->where('store_id', $effectiveStoreId))
             ->when($request->filled('search'), function ($q) use ($request) {
                 $search = trim((string) $request->input('search'));
                 $q->where(function ($sub) use ($search) {
@@ -94,9 +97,10 @@ class OpeningStockController extends Controller
     /**
      * عرض تفاصيل مستند بضاعة أول مدة مفرد مع سطور الأصناف وعلاقة العبور الجديدة
      */
-    public function show(OpeningStock $openingStock): JsonResponse
+    public function show(Request $request, OpeningStock $openingStock): JsonResponse
     {
         $this->authorize('view', $openingStock);
+        $this->assertUserCanAccessOpeningStock($request, $openingStock);
 
         $relations = ['items.item.units.unit', 'items.itemUnit.unit', 'store', 'user', 'journalEntry'];
         if (Setting::get('inventory_enable_batches', false)) {
@@ -116,6 +120,7 @@ class OpeningStockController extends Controller
     public function update(OpeningStockRequest $request, OpeningStock $openingStock): JsonResponse
     {
         $this->authorize('update', $openingStock);
+        $this->assertUserCanAccessOpeningStock($request, $openingStock);
 
         try {
             $updatedStock = $this->openingStockService->updateOpeningStock(
@@ -149,9 +154,10 @@ class OpeningStockController extends Controller
     /**
      * حذف مستند تسوية أول المدة ناعماً وإزاحة أثره بالكامل ميكانيكياً عبر الخدمة المختصة
      */
-    public function destroy(OpeningStock $openingStock): JsonResponse
+    public function destroy(Request $request, OpeningStock $openingStock): JsonResponse
     {
         $this->authorize('delete', $openingStock);
+        $this->assertUserCanAccessOpeningStock($request, $openingStock);
 
         try {
             $this->openingStockService->deleteOpeningStock($openingStock);
@@ -173,6 +179,17 @@ class OpeningStockController extends Controller
                 'success' => false,
                 'message' => $e->getMessage(),
             ], 422);
+        }
+    }
+
+    /**
+     * منع المستخدم المقيّد بمخزن من الوصول لمستندات بضاعة أول المدة التابعة لمخزن آخر
+     */
+    private function assertUserCanAccessOpeningStock(Request $request, OpeningStock $openingStock): void
+    {
+        $scopedStoreId = $request->user()?->scopedStoreId();
+        if ($scopedStoreId && (int) $openingStock->store_id !== $scopedStoreId) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى مستند بضاعة أول مدة تابع لمخزن آخر.');
         }
     }
 }

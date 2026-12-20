@@ -35,11 +35,15 @@ class TechnicianSaleController extends Controller
             abort(403, 'عذراً، أنت لا تملك الصلاحية الكافية لاستعراض شاشة الفني.');
         }
 
+        $user = $request->user();
+
         // جلب الفواتير النهائية التي تحتوي على أسطر بها مواد خام (Raw Materials) سواء كانت مترية أو عددية
         $sales = Sale::with(['store', 'customer', 'user', 'items.item', 'items.itemUnit.unit'])
             ->where('status', Sale::STATUS_CONFIRMED)
             ->whereNotNull('journal_entry_id')
             ->where('invoice_type', 'sale')
+            ->when($user?->scopedCostCenterId(), fn ($q, $ccId) => $q->where('cost_center_id', $ccId))
+            ->when($user?->scopedStoreId(), fn ($q, $storeId) => $q->where('store_id', $storeId))
             ->whereHas('items.item', function ($query) {
                 $query->where('is_dimensional', true); // الفرز بناءً على طبيعة الصنف المترية فقط
             })
@@ -52,10 +56,11 @@ class TechnicianSaleController extends Controller
     /**
      * عرض تفاصيل فاتورة معينة للفني لمراجعة ومقارنة الخامات وأبعادها المتيرية
      */
-    public function show(Sale $sale): JsonResponse
+    public function show(Request $request, Sale $sale): JsonResponse
     {
         // التحقق من صلاحية الوصول للفاتورة المحددة بناءً على الـ Policy
         $this->authorize('swapRawMaterials', $sale);
+        $this->assertUserCanAccessSale($request, $sale);
 
         $sale->load(['items.item', 'items.itemUnit.unit', 'store', 'customer', 'journalEntry']);
 
@@ -72,6 +77,7 @@ class TechnicianSaleController extends Controller
     {
         // 1. التحقق الصارم من الصلاحية البرمجية للمستند عبر الـ Policy
         $this->authorize('swapRawMaterials', $sale);
+        $this->assertUserCanAccessSale($request, $sale);
 
         try {
             // 2. تمرير المعاملات الثلاثة كاملة (الفاتورة، المصفوفة، والحالة التشغيلية الجديدة المعتمدة) لحل خطأ ArgumentCountError
@@ -92,6 +98,23 @@ class TechnicianSaleController extends Controller
                 'success' => false,
                 'message' => 'فشلت عملية تبديل خامات الفني: ' . $e->getMessage()
             ], 500);
+        }
+    }
+
+    /**
+     * منع الفني المربوط بمركز تكلفة أو مخزن من الوصول لفواتير فرع أو مخزن آخر
+     */
+    private function assertUserCanAccessSale(Request $request, Sale $sale): void
+    {
+        $user = $request->user();
+        $userCostCenterId = $user?->scopedCostCenterId();
+        if ($userCostCenterId && (int) $sale->cost_center_id !== $userCostCenterId) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى فواتير تابعة لمركز تكلفة آخر.');
+        }
+
+        $userStoreId = $user?->scopedStoreId();
+        if ($userStoreId && (int) $sale->store_id !== $userStoreId) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى فواتير تابعة لمخزن آخر.');
         }
     }
 }

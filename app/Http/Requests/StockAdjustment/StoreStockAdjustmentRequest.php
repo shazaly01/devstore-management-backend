@@ -19,6 +19,14 @@ class StoreStockAdjustmentRequest extends FormRequest
         return $this->user()->can('create', \App\Models\StockAdjustment::class);
     }
 
+    protected function prepareForValidation(): void
+    {
+        $scopedStoreId = $this->user()?->scopedStoreId();
+        if ($scopedStoreId) {
+            $this->merge(['store_id' => $scopedStoreId]);
+        }
+    }
+
     /**
      * قواعد التحقق الصارمة لبيانات التسوية والكميات بناءً على معمارية المصفوفة السعرية
      */

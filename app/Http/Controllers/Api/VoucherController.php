@@ -30,8 +30,15 @@ class VoucherController extends Controller
     public function index(Request $request): AnonymousResourceCollection
     {
         $filters = $request->all();
-        if ($request->user()?->cost_center_id) {
-            $filters['cost_center_id'] = (int) $request->user()->cost_center_id;
+        $user = $request->user();
+        if ($user?->scopedCostCenterId()) {
+            $filters['cost_center_id'] = $user->scopedCostCenterId();
+        }
+        if ($user?->scopedTreasuryId()) {
+            $filters['scoped_treasury_id'] = $user->scopedTreasuryId();
+        }
+        if ($user?->scopedBankId()) {
+            $filters['scoped_bank_id'] = $user->scopedBankId();
         }
 
         // استقبال كائن الطلب وتفويض الفلترة والبحث لطبقة الـ Service
@@ -156,13 +163,22 @@ class VoucherController extends Controller
     }
 
     /**
-     * منع موظف الفرع المربوط بمركز تكلفة من الوصول لسندات فرع آخر
+     * منع موظف الفرع المربوط بمركز تكلفة أو خزنة أو بنك من الوصول لسندات فرع/خزنة/بنك آخر
      */
     private function assertUserCanAccessVoucher(Request $request, Voucher $voucher): void
     {
-        $userCostCenterId = $request->user()?->cost_center_id;
-        if ($userCostCenterId && (int) $voucher->cost_center_id !== (int) $userCostCenterId) {
+        $user = $request->user();
+        $userCostCenterId = $user?->scopedCostCenterId();
+        if ($userCostCenterId && (int) $voucher->cost_center_id !== $userCostCenterId) {
             abort(403, 'عفواً، لا يمكنك الوصول إلى سندات تابعة لمركز تكلفة آخر.');
+        }
+
+        if ($voucher->payment_method === 'cash' && $user?->scopedTreasuryId() && (int) $voucher->treasury_id !== $user->scopedTreasuryId()) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى سندات نقدية تابعة لخزينة أخرى.');
+        }
+
+        if ($voucher->payment_method === 'bank' && $user?->scopedBankId() && (int) $voucher->bank_id !== $user->scopedBankId()) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى سندات بنكية تابعة لحساب بنكي آخر.');
         }
     }
 }

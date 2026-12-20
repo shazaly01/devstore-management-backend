@@ -14,6 +14,14 @@ class UpdateItemDisassemblyRequest extends FormRequest
         return true;
     }
 
+    protected function prepareForValidation(): void
+    {
+        $scopedStoreId = $this->user()?->scopedStoreId();
+        if ($scopedStoreId) {
+            $this->merge(['store_id' => $scopedStoreId]);
+        }
+    }
+
     /**
      * قواعد التحقق المطبقة على طلب تعديل إذن التفكيك.
      *

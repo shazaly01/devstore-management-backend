@@ -58,7 +58,7 @@ class FinancialReportController extends Controller
                 ->join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
                 ->whereNull('journal_entries.deleted_at')
                 ->whereIn('journal_entry_lines.account_id', $targetAccountIds)
-                ->when($costCenterIds, fn ($q) => $q->whereIn('journal_entry_lines.cost_center_id', $costCenterIds))
+                ->when($costCenterIds, fn ($q) => $this->applyCostCenterEntryScope($q, $costCenterIds))
                 ->whereDate('journal_entries.entry_date', '<', $openingCutoff->toDateString())
                 ->selectRaw('COALESCE(SUM(journal_entry_lines.debit), 0) as total_debit, COALESCE(SUM(journal_entry_lines.credit), 0) as total_credit')
                 ->first();
@@ -73,7 +73,7 @@ class FinancialReportController extends Controller
         // ب: جلب الحركات داخل النطاق الزمني مع تأمين الحذف الناعم على رأس القيد
         $linesQuery = JournalEntryLine::with(['journalEntry', 'costCenter', 'account'])
             ->whereIn('journal_entry_lines.account_id', $targetAccountIds)
-            ->when($costCenterIds, fn ($q) => $q->whereIn('journal_entry_lines.cost_center_id', $costCenterIds))
+            ->when($costCenterIds, fn ($q) => $this->applyCostCenterEntryScope($q, $costCenterIds))
             ->whereHas('journalEntry', function ($q) use ($fromDate, $toDate, $fiscalYearId) {
                 if ($fiscalYearId) $q->where('fiscal_year_id', $fiscalYearId);
                 if ($fromDate) $q->whereDate('entry_date', '>=', $fromDate->toDateString());
@@ -160,6 +160,13 @@ class FinancialReportController extends Controller
 
         $type = $this->normalizeSubLedgerType((string) $request->sub_ledger_type);
         $id = (int) $request->sub_ledger_id;
+
+        // قفل الوصول لكشوف حسابات الخزائن والبنوك والمخازن بالمعرّف المقيّد به المستخدم
+        $this->assertUserCanAccessSubLedgerEntity($request, $type, $id);
+
+        $isBranchPhysicalEntity = in_array($type, [Treasury::class, Bank::class, Store::class], true);
+        $effectiveCostCenterIds = $isBranchPhysicalEntity ? null : $costCenterIds;
+
         $fromDate = $request->from_date ? Carbon::parse($request->from_date)->startOfDay() : null;
         $toDate = $request->to_date ? Carbon::parse($request->to_date)->endOfDay() : null;
         $openingCutoff = $this->resolveOpeningCutoffDate($fromDate, $fiscalYear);
@@ -172,7 +179,7 @@ class FinancialReportController extends Controller
                 ->whereNull('journal_entries.deleted_at')
                 ->where('journal_entry_lines.sub_ledger_type', $type)
                 ->where('journal_entry_lines.sub_ledger_id', $id)
-                ->when($costCenterIds, fn ($q) => $q->whereIn('journal_entry_lines.cost_center_id', $costCenterIds))
+                ->when($effectiveCostCenterIds, fn ($q) => $this->applyCostCenterEntryScope($q, $effectiveCostCenterIds))
                 ->whereDate('journal_entries.entry_date', '<', $openingCutoff->toDateString())
                 ->selectRaw('COALESCE(SUM(journal_entry_lines.debit), 0) as total_debit, COALESCE(SUM(journal_entry_lines.credit), 0) as total_credit')
                 ->first();
@@ -194,7 +201,7 @@ class FinancialReportController extends Controller
         ])
         ->where('sub_ledger_type', $type)
         ->where('sub_ledger_id', $id)
-        ->when($costCenterIds, fn ($q) => $q->whereIn('journal_entry_lines.cost_center_id', $costCenterIds))
+        ->when($effectiveCostCenterIds, fn ($q) => $this->applyCostCenterEntryScope($q, $effectiveCostCenterIds))
         ->whereHas('journalEntry', function ($q) use ($fromDate, $toDate, $fiscalYearId) {
             if ($fiscalYearId) $q->where('fiscal_year_id', $fiscalYearId);
             if ($fromDate) $q->whereDate('entry_date', '>=', $fromDate->toDateString());
@@ -371,13 +378,18 @@ class FinancialReportController extends Controller
         $onlyNonZero = filter_var($request->input('only_non_zero', false), FILTER_VALIDATE_BOOLEAN);
         $search = $request->filled('search') ? mb_strtolower(trim((string) $request->input('search'))) : null;
 
+        $isBranchPhysicalEntity = in_array($type, [Treasury::class, Bank::class, Store::class], true);
+        $scopedEntityId = $this->resolveScopedSubLedgerEntityId($request, $type);
+        $effectiveCostCenterIds = $isBranchPhysicalEntity ? null : $costCenterIds;
+
         $openingById = [];
         $openingQuery = JournalEntryLine::query()
             ->join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
             ->whereNull('journal_entries.deleted_at')
             ->where('journal_entry_lines.sub_ledger_type', $type)
             ->whereNotNull('journal_entry_lines.sub_ledger_id')
-            ->when($costCenterIds, fn ($q) => $q->whereIn('journal_entry_lines.cost_center_id', $costCenterIds));
+            ->when($scopedEntityId, fn ($q) => $q->where('journal_entry_lines.sub_ledger_id', $scopedEntityId))
+            ->when($effectiveCostCenterIds, fn ($q) => $this->applyCostCenterEntryScope($q, $effectiveCostCenterIds));
 
         $this->applyOpeningEntryScope($openingQuery, $openingCutoff, $periodEnd, $fiscalYearId);
 
@@ -399,10 +411,11 @@ class FinancialReportController extends Controller
             ->where('journal_entries.type', '!=', JournalEntry::TYPE_OPENING_BALANCE)
             ->where('journal_entry_lines.sub_ledger_type', $type)
             ->whereNotNull('journal_entry_lines.sub_ledger_id')
+            ->when($scopedEntityId, fn ($q) => $q->where('journal_entry_lines.sub_ledger_id', $scopedEntityId))
             ->when($fiscalYearId, fn ($q) => $q->where('journal_entries.fiscal_year_id', $fiscalYearId))
             ->when($fromDate, fn ($q) => $q->whereDate('journal_entries.entry_date', '>=', $fromDate->toDateString()))
             ->when($toDate, fn ($q) => $q->whereDate('journal_entries.entry_date', '<=', $toDate->toDateString()))
-            ->when($costCenterIds, fn ($q) => $q->whereIn('journal_entry_lines.cost_center_id', $costCenterIds))
+            ->when($effectiveCostCenterIds, fn ($q) => $this->applyCostCenterEntryScope($q, $effectiveCostCenterIds))
             ->groupBy('journal_entry_lines.sub_ledger_id')
             ->selectRaw('journal_entry_lines.sub_ledger_id as entity_id, COALESCE(SUM(journal_entry_lines.debit), 0) as total_debit, COALESCE(SUM(journal_entry_lines.credit), 0) as total_credit')
             ->get();
@@ -418,6 +431,7 @@ class FinancialReportController extends Controller
         $movementIds = array_values(array_unique(array_merge(array_keys($openingById), array_keys($periodById))));
         $entities = $type::query()
             ->withTrashed()
+            ->when($scopedEntityId, fn ($q) => $q->where('id', $scopedEntityId))
             ->where(function ($q) use ($movementIds) {
                 $q->whereNull('deleted_at');
                 if (!empty($movementIds)) {
@@ -467,16 +481,16 @@ class FinancialReportController extends Controller
                 'period_debit'           => round($perDebit, 2),
                 'period_credit'          => round($perCredit, 2),
                 'closing_balance'        => round($closingBalance, 2),
-                'stored_current_balance' => round((float) ($entity->current_balance ?? 0), 2),
+                'stored_current_balance' => ($effectiveCostCenterIds !== null) ? null : round((float) ($entity->current_balance ?? 0), 2),
             ];
         }
 
-        // مطابقة إجمالي الدفتر المساعد مع رصيد الحساب الحاكم في الأستاذ العام
+        // مطابقة إجمالي الدفتر المساعد مع رصيد الحساب الحاكم في الأستاذ العام (عند عدم حصره بكيان واحد فقط)
         $allAccounts = Account::all()->keyBy('id');
         $controlAccount = $allAccounts->firstWhere('code', $controlCode);
         $controlBalance = null;
 
-        if ($controlAccount) {
+        if ($controlAccount && $scopedEntityId === null) {
             $controlIds = $this->collectDescendantAccountIds($controlAccount->id, $allAccounts);
             $controlCutoff = $toDate ?? ($fiscalYear?->end_date ? $fiscalYear->end_date->copy()->endOfDay() : null);
 
@@ -484,7 +498,7 @@ class FinancialReportController extends Controller
                 ->join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
                 ->whereNull('journal_entries.deleted_at')
                 ->whereIn('journal_entry_lines.account_id', $controlIds)
-                ->when($costCenterIds, fn ($q) => $q->whereIn('journal_entry_lines.cost_center_id', $costCenterIds))
+                ->when($effectiveCostCenterIds, fn ($q) => $this->applyCostCenterEntryScope($q, $effectiveCostCenterIds))
                 ->when($controlCutoff, fn ($q) => $q->whereDate('journal_entries.entry_date', '<=', $controlCutoff->toDateString()))
                 ->selectRaw('COALESCE(SUM(journal_entry_lines.debit), 0) as total_debit, COALESCE(SUM(journal_entry_lines.credit), 0) as total_credit')
                 ->first();
@@ -978,13 +992,84 @@ class FinancialReportController extends Controller
         $cashAccountIds = $cashAccounts->pluck('id')->all();
         $cashAccountIdLookup = array_flip($cashAccountIds);
 
+        $scopedTreasuryId = $request->user()?->scopedTreasuryId();
+        $scopedBankId = $request->user()?->scopedBankId();
+        $treasuryAccountIds = $cashAccounts
+            ->filter(fn (Account $a) => str_starts_with((string) $a->code, Account::CODE_TREASURY) || $a->type === 'cash')
+            ->pluck('id')
+            ->all();
+        $bankAccountIds = $cashAccounts
+            ->filter(fn (Account $a) => str_starts_with((string) $a->code, Account::CODE_BANKS) || $a->type === 'bank')
+            ->pluck('id')
+            ->all();
+        $treasuryAccountLookup = array_flip($treasuryAccountIds);
+        $bankAccountLookup = array_flip($bankAccountIds);
+        $hasCashEntityScope = $scopedTreasuryId !== null || $scopedBankId !== null;
+
+        $applyCashScopeToQuery = function ($query) use ($hasCashEntityScope, $scopedTreasuryId, $scopedBankId, $treasuryAccountIds, $bankAccountIds) {
+            if (!$hasCashEntityScope) {
+                return;
+            }
+            $query->where(function ($outer) use ($scopedTreasuryId, $scopedBankId, $treasuryAccountIds, $bankAccountIds) {
+                if (!empty($treasuryAccountIds)) {
+                    $outer->orWhere(function ($tq) use ($scopedTreasuryId, $treasuryAccountIds) {
+                        $tq->whereIn('journal_entry_lines.account_id', $treasuryAccountIds);
+                        if ($scopedTreasuryId !== null) {
+                            $tq->where('journal_entry_lines.sub_ledger_type', Treasury::class)
+                               ->where('journal_entry_lines.sub_ledger_id', $scopedTreasuryId);
+                        }
+                    });
+                }
+                if (!empty($bankAccountIds)) {
+                    $outer->orWhere(function ($bq) use ($scopedBankId, $bankAccountIds) {
+                        $bq->whereIn('journal_entry_lines.account_id', $bankAccountIds);
+                        if ($scopedBankId !== null) {
+                            $bq->where('journal_entry_lines.sub_ledger_type', Bank::class)
+                               ->where('journal_entry_lines.sub_ledger_id', $scopedBankId);
+                        }
+                    });
+                }
+            });
+        };
+
+        $lineMatchesCashScope = function (JournalEntryLine $line) use (
+            $cashAccountIdLookup,
+            $hasCashEntityScope,
+            $scopedTreasuryId,
+            $scopedBankId,
+            $treasuryAccountLookup,
+            $bankAccountLookup
+        ): bool {
+            if (!isset($cashAccountIdLookup[$line->account_id])) {
+                return false;
+            }
+            if (!$hasCashEntityScope) {
+                return true;
+            }
+            if (isset($treasuryAccountLookup[$line->account_id])) {
+                if ($scopedTreasuryId === null) {
+                    return true;
+                }
+                return $line->sub_ledger_type === Treasury::class && (int) $line->sub_ledger_id === $scopedTreasuryId;
+            }
+            if (isset($bankAccountLookup[$line->account_id])) {
+                if ($scopedBankId === null) {
+                    return true;
+                }
+                return $line->sub_ledger_type === Bank::class && (int) $line->sub_ledger_id === $scopedBankId;
+            }
+            return false;
+        };
+
         $openingCashBalance = 0.00;
         if ($openingCutoff !== null && !empty($cashAccountIds)) {
-            $openingTotals = JournalEntryLine::query()
+            $openingQuery = JournalEntryLine::query()
                 ->join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
                 ->whereNull('journal_entries.deleted_at')
                 ->whereIn('journal_entry_lines.account_id', $cashAccountIds)
-                ->whereDate('journal_entries.entry_date', '<', $openingCutoff->toDateString())
+                ->whereDate('journal_entries.entry_date', '<', $openingCutoff->toDateString());
+            $applyCashScopeToQuery($openingQuery);
+            $openingTotals = $openingQuery
                 ->selectRaw('COALESCE(SUM(journal_entry_lines.debit), 0) as total_debit, COALESCE(SUM(journal_entry_lines.credit), 0) as total_credit')
                 ->first();
 
@@ -1002,13 +1087,15 @@ class FinancialReportController extends Controller
         ];
 
         if (!empty($cashAccountIds)) {
-            $cashEntryIds = JournalEntryLine::query()
+            $cashEntriesQuery = JournalEntryLine::query()
                 ->join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
                 ->whereNull('journal_entries.deleted_at')
                 ->whereIn('journal_entry_lines.account_id', $cashAccountIds)
                 ->when($fiscalYearId, fn ($q) => $q->where('journal_entries.fiscal_year_id', $fiscalYearId))
                 ->when($fromDate, fn ($q) => $q->whereDate('journal_entries.entry_date', '>=', $fromDate->toDateString()))
-                ->when($toDate, fn ($q) => $q->whereDate('journal_entries.entry_date', '<=', $toDate->toDateString()))
+                ->when($toDate, fn ($q) => $q->whereDate('journal_entries.entry_date', '<=', $toDate->toDateString()));
+            $applyCashScopeToQuery($cashEntriesQuery);
+            $cashEntryIds = $cashEntriesQuery
                 ->distinct()
                 ->pluck('journal_entries.id');
 
@@ -1020,7 +1107,7 @@ class FinancialReportController extends Controller
                 foreach ($entries as $entry) {
                     $entryCashNet = 0.00;
                     foreach ($entry->lines as $line) {
-                        if (isset($cashAccountIdLookup[$line->account_id])) {
+                        if ($lineMatchesCashScope($line)) {
                             $entryCashNet += ((float) $line->debit - (float) $line->credit);
                         }
                     }
@@ -1572,12 +1659,19 @@ class FinancialReportController extends Controller
     }
 
     /**
-     * التحقق من معامل مركز التكلفة الاختياري وتجميع معرفاته الشجرية (المركز وفروعه) دون التأثير على العرض الافتراضي
+     * التحقق من معامل مركز التكلفة الاختياري وتجميع معرفاته الشجرية (المركز وفروعه)
+     * مع فرض مركز التكلفة المعيّن للمستخدم المقيّد لحماية العزل الأمني
      *
      * @return array<int, int>|null
      */
     private function resolveOptionalCostCenterIds(Request $request): ?array
     {
+        $scopedCostCenterId = $request->user()?->scopedCostCenterId();
+        if ($scopedCostCenterId !== null) {
+            $costCenter = CostCenter::find($scopedCostCenterId);
+            return $costCenter ? $costCenter->getSelfAndDescendantIds() : [$scopedCostCenterId];
+        }
+
         if (!$request->filled('cost_center_id')) {
             return null;
         }
@@ -1592,5 +1686,62 @@ class FinancialReportController extends Controller
         $costCenter = CostCenter::findOrFail($validated['cost_center_id']);
 
         return $costCenter->getSelfAndDescendantIds();
+    }
+
+    /**
+     * تقييد سطور دفتر اليومية بمركز التكلفة مباشرة أو عبر انتماء القيد نفسه لمركز التكلفة
+     * لضمان ظهور سطور العملاء والموردين والذمم التي قد تحمل cost_center_id = NULL على سطرها
+     *
+     * @param array<int, int> $costCenterIds
+     */
+    private function applyCostCenterEntryScope($query, array $costCenterIds): void
+    {
+        $query->where(function ($outer) use ($costCenterIds) {
+            $outer->whereIn('journal_entry_lines.cost_center_id', $costCenterIds)
+                ->orWhere(function ($nullLine) use ($costCenterIds) {
+                    $nullLine->whereNull('journal_entry_lines.cost_center_id')
+                        ->whereExists(function ($sub) use ($costCenterIds) {
+                            $sub->select(DB::raw(1))
+                                ->from('journal_entry_lines as cc_lines')
+                                ->whereColumn('cc_lines.journal_entry_id', 'journal_entry_lines.journal_entry_id')
+                                ->whereIn('cc_lines.cost_center_id', $costCenterIds);
+                        });
+                });
+        });
+    }
+
+    /**
+     * إرجاع معرف الكيان المساعد المقيّد به المستخدم إن كان من الكيانات الفيزيائية (خزينة / بنك / مخزن)
+     */
+    private function resolveScopedSubLedgerEntityId(Request $request, string $type): ?int
+    {
+        $user = $request->user();
+        if (!$user) {
+            return null;
+        }
+
+        return match ($type) {
+            Treasury::class => $user->scopedTreasuryId(),
+            Bank::class     => $user->scopedBankId(),
+            Store::class    => $user->scopedStoreId(),
+            default         => null,
+        };
+    }
+
+    /**
+     * منع المستخدم المقيّد بخزينة أو بنك أو مخزن من فتح كشف حساب كيان آخر
+     */
+    private function assertUserCanAccessSubLedgerEntity(Request $request, string $type, int $id): void
+    {
+        $scopedEntityId = $this->resolveScopedSubLedgerEntityId($request, $type);
+        if ($scopedEntityId !== null && $id !== $scopedEntityId) {
+            $label = match ($type) {
+                Treasury::class => 'خزينة أخرى',
+                Bank::class     => 'حساب بنكي آخر',
+                Store::class    => 'مخزن آخر',
+                default         => 'كيان آخر',
+            };
+            abort(403, "عفواً، لا يمكنك استعراض كشف حساب تابع لـ {$label}.");
+        }
     }
 }

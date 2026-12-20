@@ -30,6 +30,14 @@ class AccountResource extends JsonResource
         $isSystem = $this->isProtectedSystemAccount();
         $isControl = $this->isControlAccount();
 
+        $user = $request->user();
+        $hideGlobalBalances = $user && (
+            $user->scopedCostCenterId() !== null
+            || $user->scopedStoreId() !== null
+            || $user->scopedTreasuryId() !== null
+            || $user->scopedBankId() !== null
+        );
+
         return [
             'id'                   => $this->id,
             'name'                 => $this->name,
@@ -39,8 +47,8 @@ class AccountResource extends JsonResource
             'is_system'            => $isSystem,
             'is_control'           => $isControl,
             'requires_cost_center' => (bool) $this->requires_cost_center,
-            'opening_balance'      => (float) $this->opening_balance,
-            'current_balance'      => (float) $this->current_balance,
+            'opening_balance'      => $hideGlobalBalances ? null : (float) $this->opening_balance,
+            'current_balance'      => $hideGlobalBalances ? null : (float) $this->current_balance,
             'parent_id'            => $this->parent_id,
             'has_children'         => $hasChildren,
             'journal_lines_count'  => $journalLinesCount,

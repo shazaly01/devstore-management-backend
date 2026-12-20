@@ -12,6 +12,9 @@ class BankResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        $scopedBankId = $request->user()?->scopedBankId();
+        $hideBalances = $scopedBankId !== null && (int) $this->id !== $scopedBankId;
+
         return [
             'id'              => $this->id,
             'name'            => $this->name,
@@ -19,9 +22,9 @@ class BankResource extends JsonResource
             'iban'            => $this->iban,
             'is_active'       => (bool) $this->is_active,
 
-            // [التعديل]: قراءة الرصيد الفعلي الخاص بهذا البنك فقط بناءً على حركاته المالية
-            'opening_balance' => $this->opening_balance,
-            'current_balance' => $this->current_balance,
+            // [التعديل]: قراءة الرصيد الفعلي الخاص بهذا البنك فقط بناءً على حركاته المالية وإخفاؤه لغير البنك المقيّد
+            'opening_balance' => $hideBalances ? null : $this->opening_balance,
+            'current_balance' => $hideBalances ? null : $this->current_balance,
 
             'account_id'      => $this->account_id,
             'account'         => new AccountResource($this->whenLoaded('account')),

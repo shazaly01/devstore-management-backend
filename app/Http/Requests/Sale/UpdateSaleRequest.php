@@ -175,6 +175,7 @@ class UpdateSaleRequest extends FormRequest
     public function withValidator($validator): void
     {
         $validator->after(function ($validator) {
+            $user = $this->user();
             if ($this->filled('cost_center_id')) {
                 $costCenter = CostCenter::find($this->input('cost_center_id'));
                 if ($costCenter && !$costCenter->is_active) {
@@ -182,6 +183,8 @@ class UpdateSaleRequest extends FormRequest
                 } elseif ($costCenter && $costCenter->hasChildren()) {
                     $validator->errors()->add('cost_center_id', 'لا يمكن الربط المباشر بمركز تكلفة رئيسي له فروع. يرجى اختيار مركز فرعي نهائي.');
                 }
+            } elseif ($user && $user->scopedCostCenterId()) {
+                $validator->errors()->add('cost_center_id', 'مركز التكلفة المعيّن لحسابك غير مفعل أو غير صالح للربط المباشر.');
             } elseif (CostCenter::hasActiveLeafCenters()) {
                 $validator->errors()->add('cost_center_id', 'يجب تحديد مركز التكلفة.');
             }
@@ -226,6 +229,17 @@ class UpdateSaleRequest extends FormRequest
                 $parentSale = Sale::with('items')->find($parentId);
 
                 if ($parentSale) {
+                    if ($user) {
+                        $scopedCcId = $user->scopedCostCenterId();
+                        if ($scopedCcId && (int) $parentSale->cost_center_id !== $scopedCcId) {
+                            $validator->errors()->add('parent_id', 'لا يمكنك عمل مرتجع لفاتورة مبيعات تابعة لمركز تكلفة آخر.');
+                        }
+                        $scopedStoreId = $user->scopedStoreId();
+                        if ($scopedStoreId && (int) $parentSale->store_id !== $scopedStoreId) {
+                            $validator->errors()->add('parent_id', 'لا يمكنك عمل مرتجع لفاتورة مبيعات تابعة لمخزن آخر.');
+                        }
+                    }
+
                     // جلب المرتجعات السابقة المؤكدة مع استبعاد المرتجع الحالي من الحساب
                     $previousReturns = Sale::where('parent_id', $parentId)
                         ->where('invoice_type', 'return')

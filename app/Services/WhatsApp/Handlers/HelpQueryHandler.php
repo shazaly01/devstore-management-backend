@@ -2,6 +2,7 @@
 
 namespace App\Services\WhatsApp\Handlers;
 
+use App\Models\Setting;
 use App\Models\User;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
@@ -36,6 +37,10 @@ class HelpQueryHandler implements QueryHandlerInterface
         $output .= "{$greeting}\n\n";
 
         $sectionNumber = 1;
+        $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
+        $repsEnabled = (bool) Setting::get('sales_enable_representatives', false);
+        $isRestrictedRep = $this->userResolver->isRestrictedToOwnRepresentative($user);
+        $canManageReps = $this->userResolver->canManageAllRepresentatives($user);
 
         $canSaleDraft     = $this->userResolver->canHandleIntent($user, 'create_sale_draft');
         $canPurchaseDraft = $this->userResolver->canHandleIntent($user, 'create_purchase_draft');
@@ -61,6 +66,23 @@ class HelpQueryHandler implements QueryHandlerInterface
                 $output .= "• 📑 كما يمكنك إرسال ملف *Word (.docx)* أو *Excel (.xlsx)* لإنشاء المسودة تلقائياً.\n\n";
             }
             $sectionNumber++;
+        }
+
+        if ($repsEnabled && ($isRestrictedRep || $this->userResolver->canHandleIntent($user, 'rep_customers') || $this->userResolver->canHandleIntent($user, 'rep_statement'))) {
+            if ($isRestrictedRep || ($user !== null && !empty($user->sales_representative_id))) {
+                $output .= "💼 *{$sectionNumber}. خدمات المندوب (صيدلياتي وعمولاتي):*\n";
+                $output .= "• `صيدلياتي` أو `مديونيات صيدلياتي`\n";
+                $output .= "• `رصيد [اسم الصيدلية]` أو `آخر فاتورة لعميل [اسم الصيدلية]`\n";
+                $output .= "• `نسبتي` أو `مستحقاتي` أو `عمولاتي الشهر الماضي`\n";
+                $output .= "• `كشف حسابي` أو `كشف حسابي الشامل`\n\n";
+                $sectionNumber++;
+            } elseif ($canManageReps) {
+                $output .= "💼 *{$sectionNumber}. تقارير مناديب المبيعات:*\n";
+                $output .= "• `تقرير المناديب` أو `صيدليات المناديب`\n";
+                $output .= "• `صيدليات المندوب [الاسم]` أو `مستحقات المندوب [الاسم]`\n";
+                $output .= "• `كشف حساب المندوب [الاسم]`\n\n";
+                $sectionNumber++;
+            }
         }
 
         if ($this->userResolver->canHandleIntent($user, 'liquidity_summary')) {
@@ -93,9 +115,16 @@ class HelpQueryHandler implements QueryHandlerInterface
         if (
             $this->userResolver->canHandleIntent($user, 'rep_item_inquiry')
             || $this->userResolver->canHandleIntent($user, 'item_stock')
+            || ($batchesEnabled && $this->userResolver->canHandleIntent($user, 'batch_report'))
         ) {
             $output .= "📦 *{$sectionNumber}. المخزون والأسعار والنواقص:*\n";
             $output .= "• `سعر وتوفر [اسم الصنف]` أو `رصيد [اسم الصنف]`\n";
+            if ($batchesEnabled && $this->userResolver->canHandleIntent($user, 'batch_report')) {
+                $output .= "• `باتشات [اسم الصنف]` أو `باتش [رقم التشغيلة]`\n";
+                if (!$isRestrictedRep) {
+                    $output .= "• `تقرير الصلاحيات` أو `الباتشات المنتهية` أو `القريبة من الانتهاء`\n";
+                }
+            }
             if ($this->userResolver->canHandleIntent($user, 'low_stock')) {
                 $output .= "• `النواقص` (الأصناف القريبة من النفاد)\n";
             }
@@ -104,9 +133,12 @@ class HelpQueryHandler implements QueryHandlerInterface
         }
 
         if (
-            $this->userResolver->canHandleIntent($user, 'top_debtors')
-            || $this->userResolver->canHandleIntent($user, 'party_balance')
-            || $this->userResolver->canHandleIntent($user, 'latest_invoice')
+            !$isRestrictedRep
+            && (
+                $this->userResolver->canHandleIntent($user, 'top_debtors')
+                || $this->userResolver->canHandleIntent($user, 'party_balance')
+                || $this->userResolver->canHandleIntent($user, 'latest_invoice')
+            )
         ) {
             $output .= "👥 *{$sectionNumber}. الحسابات والديون:*\n";
             if ($this->userResolver->canHandleIntent($user, 'top_debtors')) {

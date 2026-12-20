@@ -36,20 +36,35 @@ class UpdatePurchaseRequest extends FormRequest
     protected function prepareForValidation(): void
     {
         $user = $this->user();
-        if ($user && !empty($user->cost_center_id)) {
-            $this->merge([
-                'cost_center_id' => $user->resolveDefaultCostCenterId(),
-            ]);
+        if (!$user) {
             return;
         }
 
-        if ($this->input('invoice_type') === 'return' && !$this->filled('cost_center_id') && $this->filled('parent_id')) {
+        $overrides = [];
+
+        if ($user->scopedCostCenterId()) {
+            $overrides['cost_center_id'] = $user->resolveDefaultCostCenterId();
+        } elseif ($this->input('invoice_type') === 'return' && !$this->filled('cost_center_id') && $this->filled('parent_id')) {
             $parentPurchase = Purchase::find($this->input('parent_id'));
             if ($parentPurchase && $parentPurchase->cost_center_id) {
-                $this->merge([
-                    'cost_center_id' => $parentPurchase->cost_center_id,
-                ]);
+                $overrides['cost_center_id'] = $parentPurchase->cost_center_id;
             }
+        }
+
+        if ($user->scopedStoreId()) {
+            $overrides['store_id'] = $user->scopedStoreId();
+        }
+
+        if ($user->scopedTreasuryId() && ($this->input('payment_type') === 'cash' || $this->filled('treasury_id'))) {
+            $overrides['treasury_id'] = $user->scopedTreasuryId();
+        }
+
+        if ($user->scopedBankId() && ($this->input('payment_type') === 'card' || $this->filled('bank_id'))) {
+            $overrides['bank_id'] = $user->scopedBankId();
+        }
+
+        if (!empty($overrides)) {
+            $this->merge($overrides);
         }
     }
 
@@ -141,6 +156,7 @@ class UpdatePurchaseRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator) {
+            $user = $this->user();
             if ($this->filled('cost_center_id')) {
                 $costCenter = CostCenter::find($this->input('cost_center_id'));
                 if ($costCenter && !$costCenter->is_active) {
@@ -148,8 +164,24 @@ class UpdatePurchaseRequest extends FormRequest
                 } elseif ($costCenter && $costCenter->hasChildren()) {
                     $validator->errors()->add('cost_center_id', 'لا يمكن الربط المباشر بمركز تكلفة رئيسي له فروع. يرجى اختيار مركز فرعي نهائي.');
                 }
+            } elseif ($user && $user->scopedCostCenterId()) {
+                $validator->errors()->add('cost_center_id', 'مركز التكلفة المعيّن لحسابك غير مفعل أو غير صالح للربط المباشر.');
             } elseif (CostCenter::hasActiveLeafCenters()) {
                 $validator->errors()->add('cost_center_id', 'يجب تحديد مركز التكلفة.');
+            }
+
+            if ($this->input('invoice_type') === 'return' && $this->filled('parent_id') && $user) {
+                $parentPurchase = Purchase::find($this->input('parent_id'));
+                if ($parentPurchase) {
+                    $scopedCcId = $user->scopedCostCenterId();
+                    if ($scopedCcId && (int) $parentPurchase->cost_center_id !== $scopedCcId) {
+                        $validator->errors()->add('parent_id', 'لا يمكنك عمل مرتجع لفاتورة مشتريات تابعة لمركز تكلفة آخر.');
+                    }
+                    $scopedStoreId = $user->scopedStoreId();
+                    if ($scopedStoreId && (int) $parentPurchase->store_id !== $scopedStoreId) {
+                        $validator->errors()->add('parent_id', 'لا يمكنك عمل مرتجع لفاتورة مشتريات تابعة لمخزن آخر.');
+                    }
+                }
             }
 
             $items = $this->input('items', []);

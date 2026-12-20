@@ -45,8 +45,10 @@ class ItemDisassemblyController extends Controller
             });
         }
 
-        if ($request->filled('store_id')) {
-            $query->where('store_id', (int) $request->store_id);
+        $effectiveStoreId = $request->user()?->scopedStoreId()
+            ?? ($request->filled('store_id') ? (int) $request->store_id : null);
+        if ($effectiveStoreId) {
+            $query->where('store_id', $effectiveStoreId);
         }
 
         if ($request->filled('source_item_id')) {
@@ -96,8 +98,10 @@ class ItemDisassemblyController extends Controller
     /**
      * عرض تفاصيل إذن تفكيك محدد مع أسطر مخرجاته وبيانات الصنف المصروف
      */
-    public function show(ItemDisassembly $itemDisassembly): JsonResponse
+    public function show(Request $request, ItemDisassembly $itemDisassembly): JsonResponse
     {
+        $this->assertUserCanAccessDisassembly($request, $itemDisassembly);
+
         $itemDisassembly->load([
             'store',
             'sourceItem',
@@ -118,6 +122,8 @@ class ItemDisassemblyController extends Controller
      */
     public function update(UpdateItemDisassemblyRequest $request, ItemDisassembly $itemDisassembly): JsonResponse
     {
+        $this->assertUserCanAccessDisassembly($request, $itemDisassembly);
+
         try {
             $updatedDisassembly = $this->disassemblyService->updateDisassembly(
                 $itemDisassembly,
@@ -142,8 +148,10 @@ class ItemDisassemblyController extends Controller
     /**
      * إلغاء وحذف إذن التفكيك وعكس كافة الحركات المخزنية المترتبة عليه
      */
-    public function destroy(ItemDisassembly $itemDisassembly): JsonResponse
+    public function destroy(Request $request, ItemDisassembly $itemDisassembly): JsonResponse
     {
+        $this->assertUserCanAccessDisassembly($request, $itemDisassembly);
+
         try {
             $this->disassemblyService->deleteDisassembly($itemDisassembly);
 
@@ -157,6 +165,17 @@ class ItemDisassemblyController extends Controller
                 'success' => false,
                 'message' => 'فشلت عملية حذف إذن التفكيك: ' . $e->getMessage()
             ], 500);
+        }
+    }
+
+    /**
+     * منع المستخدم المقيّد بمخزن من الوصول لأذونات تفكيك تابعة لمخزن آخر
+     */
+    private function assertUserCanAccessDisassembly(Request $request, ItemDisassembly $itemDisassembly): void
+    {
+        $scopedStoreId = $request->user()?->scopedStoreId();
+        if ($scopedStoreId && (int) $itemDisassembly->store_id !== $scopedStoreId) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى إذن تفكيك تابع لمخزن آخر.');
         }
     }
 }

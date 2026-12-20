@@ -10,6 +10,7 @@ use App\Models\Bank;
 use App\Models\Account;
 use App\Services\SubLedgerOpeningBalanceService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class BankController extends Controller
@@ -80,8 +81,10 @@ class BankController extends Controller
     /**
      * عرض تفاصيل بنك محدد
      */
-    public function show(Bank $bank): JsonResponse
+    public function show(Request $request, Bank $bank): JsonResponse
     {
+        $this->assertUserCanAccessBank($request, $bank);
+
         $bank->load('account')
              ->loadSum('journalLines', 'debit')
              ->loadSum('journalLines', 'credit');
@@ -97,6 +100,8 @@ class BankController extends Controller
      */
     public function update(UpdateBankRequest $request, Bank $bank): JsonResponse
     {
+        $this->assertUserCanAccessBank($request, $bank);
+
         $validatedData = $request->validated();
 
         return DB::transaction(function () use ($validatedData, $bank) {
@@ -127,8 +132,10 @@ class BankController extends Controller
     /**
      * حذف حساب بنكي (ناعم) مع تصفير وعكس الأثر المالي لقيده الافتتاحي من الدفاتر تماماً قبل الحذف
      */
-    public function destroy(Bank $bank): JsonResponse
+    public function destroy(Request $request, Bank $bank): JsonResponse
     {
+        $this->assertUserCanAccessBank($request, $bank);
+
         return DB::transaction(function () use ($bank) {
             // كسر وعكس الأثر المالي للقيد الصامت المرتبط بالبنك من الشجرة قبل حذف السجل لضمان سلامة الدفاتر
             $this->openingBalanceService->syncOpeningBalance($bank, 0.00);
@@ -140,5 +147,17 @@ class BankController extends Controller
                 'message' => 'تم حذف سجل البنك وعكس كافة أثاره المالية من النظام بنجاح.'
             ]);
         });
+    }
+
+    /**
+     * منع المستخدم المقيّد ببنك من فتح تفاصيل أو تعديل حساب بنكي آخر
+     * (تبقى البنوك الأخرى متاحة في index بدون أرصدة للسماح بسندات التحويل فقط)
+     */
+    private function assertUserCanAccessBank(Request $request, Bank $bank): void
+    {
+        $scopedBankId = $request->user()?->scopedBankId();
+        if ($scopedBankId && (int) $bank->id !== $scopedBankId) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى تفاصيل أو تعديل حساب بنكي آخر.');
+        }
     }
 }

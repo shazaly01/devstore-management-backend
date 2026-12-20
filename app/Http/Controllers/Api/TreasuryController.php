@@ -10,6 +10,7 @@ use App\Models\Treasury;
 use App\Models\Account;
 use App\Services\SubLedgerOpeningBalanceService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class TreasuryController extends Controller
@@ -79,8 +80,10 @@ class TreasuryController extends Controller
     /**
      * عرض تفاصيل خزينة محددة
      */
-    public function show(Treasury $treasury): JsonResponse
+    public function show(Request $request, Treasury $treasury): JsonResponse
     {
+        $this->assertUserCanAccessTreasury($request, $treasury);
+
         $treasury->load('account')
                  ->loadSum('journalLines', 'debit')
                  ->loadSum('journalLines', 'credit');
@@ -96,6 +99,8 @@ class TreasuryController extends Controller
      */
     public function update(UpdateTreasuryRequest $request, Treasury $treasury): JsonResponse
     {
+        $this->assertUserCanAccessTreasury($request, $treasury);
+
         $validatedData = $request->validated();
 
         return DB::transaction(function () use ($validatedData, $treasury) {
@@ -124,8 +129,10 @@ class TreasuryController extends Controller
     /**
      * حذف سجل الخزينة ناعماً مع تصفير وعكس أثر القيد الافتتاحي تماماً من الدفاتر
      */
-    public function destroy(Treasury $treasury): JsonResponse
+    public function destroy(Request $request, Treasury $treasury): JsonResponse
     {
+        $this->assertUserCanAccessTreasury($request, $treasury);
+
         return DB::transaction(function () use ($treasury) {
             // عكس الأثر المالي للقيد الصامت المرتبط بالخزينة من شجرة الحسابات قبل حذف السجل
             $this->openingBalanceService->syncOpeningBalance($treasury, 0.00);
@@ -137,5 +144,17 @@ class TreasuryController extends Controller
                 'message' => 'تم حذف سجل الخزينة وعكس أثره المالي من النظام تماماً.'
             ]);
         });
+    }
+
+    /**
+     * منع المستخدم المقيّد بخزينة من فتح تفاصيل أو تعديل خزينة أخرى
+     * (تبقى الخزائن الأخرى متاحة في index بدون أرصدة للسماح بسندات التحويل فقط)
+     */
+    private function assertUserCanAccessTreasury(Request $request, Treasury $treasury): void
+    {
+        $scopedTreasuryId = $request->user()?->scopedTreasuryId();
+        if ($scopedTreasuryId && (int) $treasury->id !== $scopedTreasuryId) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى تفاصيل أو تعديل خزينة أخرى.');
+        }
     }
 }

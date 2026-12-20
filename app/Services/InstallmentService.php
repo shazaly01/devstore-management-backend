@@ -226,8 +226,10 @@ class InstallmentService
             $targetInstallments = collect([$lockedInstallment]);
 
             if ($distributeExcess && ($amountToCollect - (float) $lockedInstallment->remaining_amount) > 0.009) {
+                $scopeCostCenterId = $lockedInstallment->sale?->cost_center_id ? (int) $lockedInstallment->sale->cost_center_id : null;
                 $nextInstallments = SaleInstallment::where('customer_id', $lockedInstallment->customer_id)
                     ->where('id', '!=', $lockedInstallment->id)
+                    ->when($scopeCostCenterId, fn ($q) => $q->whereHas('sale', fn ($sq) => $sq->where('cost_center_id', $scopeCostCenterId)))
                     ->unpaid()
                     ->orderBy('due_date')
                     ->orderBy('sale_id')
@@ -302,6 +304,7 @@ class InstallmentService
             : Carbon::today()->toDateString();
 
         $openInstallments = SaleInstallment::where('customer_id', (int) $voucher->sub_ledger_id)
+            ->when($voucher->cost_center_id, fn ($q) => $q->whereHas('sale', fn ($sq) => $sq->where('cost_center_id', (int) $voucher->cost_center_id)))
             ->unpaid()
             ->orderBy('due_date')
             ->orderBy('sale_id')
@@ -455,6 +458,16 @@ class InstallmentService
             $query->where('sale_id', (int) $filters['sale_id']);
         }
 
+        if (!empty($filters['cost_center_id'])) {
+            $ccId = (int) $filters['cost_center_id'];
+            $query->whereHas('sale', fn ($sq) => $sq->where('cost_center_id', $ccId));
+        }
+
+        if (!empty($filters['store_id'])) {
+            $storeId = (int) $filters['store_id'];
+            $query->whereHas('sale', fn ($sq) => $sq->where('store_id', $storeId));
+        }
+
         if (!empty($filters['search'])) {
             $search = trim((string) $filters['search']);
             $query->where(function ($q) use ($search) {
@@ -538,16 +551,30 @@ class InstallmentService
     /**
      * جلب ملخص بطاقات المؤشرات السريعة لشاشة السدادات والمستحقات
      */
-    public function getDashboardSummary(?string $date = null): array
+    public function getDashboardSummary(?string $date = null, ?int $costCenterId = null, ?int $storeId = null): array
     {
         $today = $date ? Carbon::parse($date)->toDateString() : Carbon::today()->toDateString();
         $next7DaysEnd = Carbon::parse($today)->addDays(7)->toDateString();
 
-        $todayQuery = SaleInstallment::dueToday($today);
-        $overdueQuery = SaleInstallment::overdue($today);
-        $next7DaysQuery = SaleInstallment::upcoming($today, $next7DaysEnd);
-        $partialQuery = SaleInstallment::where('status', SaleInstallment::STATUS_PARTIAL);
-        $totalOpenQuery = SaleInstallment::unpaid();
+        $scopeSale = function ($query) use ($costCenterId, $storeId) {
+            if ($costCenterId || $storeId) {
+                $query->whereHas('sale', function ($sq) use ($costCenterId, $storeId) {
+                    if ($costCenterId) {
+                        $sq->where('cost_center_id', $costCenterId);
+                    }
+                    if ($storeId) {
+                        $sq->where('store_id', $storeId);
+                    }
+                });
+            }
+            return $query;
+        };
+
+        $todayQuery = $scopeSale(SaleInstallment::dueToday($today));
+        $overdueQuery = $scopeSale(SaleInstallment::overdue($today));
+        $next7DaysQuery = $scopeSale(SaleInstallment::upcoming($today, $next7DaysEnd));
+        $partialQuery = $scopeSale(SaleInstallment::where('status', SaleInstallment::STATUS_PARTIAL));
+        $totalOpenQuery = $scopeSale(SaleInstallment::unpaid());
 
         return [
             'date'               => $today,
@@ -582,6 +609,17 @@ class InstallmentService
             $query->where('customer_id', (int) $filters['customer_id']);
         }
 
+        $isScoped = !empty($filters['cost_center_id']) || !empty($filters['store_id']);
+        if (!empty($filters['cost_center_id'])) {
+            $ccId = (int) $filters['cost_center_id'];
+            $query->whereHas('sale', fn ($sq) => $sq->where('cost_center_id', $ccId));
+        }
+
+        if (!empty($filters['store_id'])) {
+            $storeId = (int) $filters['store_id'];
+            $query->whereHas('sale', fn ($sq) => $sq->where('store_id', $storeId));
+        }
+
         if (!empty($filters['search'])) {
             $search = trim((string) $filters['search']);
             $query->whereHas('customer', function ($q) use ($search) {
@@ -592,7 +630,7 @@ class InstallmentService
 
         $openInstallments = $query->get();
 
-        $groupedByCustomer = $openInstallments->groupBy('customer_id')->map(function (Collection $items) use ($todayStr, $weekEndStr) {
+        $groupedByCustomer = $openInstallments->groupBy('customer_id')->map(function (Collection $items) use ($todayStr, $weekEndStr, $isScoped) {
             /** @var SaleInstallment $first */
             $first = $items->first();
             $customer = $first->customer;
@@ -624,7 +662,7 @@ class InstallmentService
                 'customer_id'          => $first->customer_id,
                 'customer_name'        => $customer->name ?? "عميل #{$first->customer_id}",
                 'customer_phone'       => $customer->phone ?? null,
-                'current_balance'      => $customer ? round((float) $customer->current_balance, 2) : null,
+                'current_balance'      => ($customer && !$isScoped) ? round((float) $customer->current_balance, 2) : null,
                 'invoices_count'       => $items->pluck('sale_id')->unique()->count(),
                 'installments_count'   => $items->count(),
                 'overdue_amount'       => round($overdueAmount, 2),

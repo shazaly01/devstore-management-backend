@@ -10,6 +10,7 @@ use App\Models\Setting;
 use App\Models\StockAdjustment;
 use App\Services\StockAdjustmentService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Validation\ValidationException;
 use Exception;
@@ -29,15 +30,19 @@ class StockAdjustmentController extends Controller
     /**
      * عرض قائمة مستندات التسوية الجردية المسجلة بالمنظومة مع التصفح الموحد
      */
-    public function index(): AnonymousResourceCollection
+    public function index(Request $request): AnonymousResourceCollection
     {
         $relations = ['store', 'user', 'journalEntry', 'items.item', 'items.itemUnit.unit'];
         if (Setting::get('inventory_enable_batches', false)) {
             $relations[] = 'items.batch';
         }
 
+        $effectiveStoreId = $request->user()?->scopedStoreId()
+            ?? ($request->filled('store_id') ? (int) $request->input('store_id') : null);
+
         // شحن الأصناف ومصفوفة وحداتها الجديدة مسبقاً لحماية الخادم من استعلامات N+1 داخل الـ Resource
         $adjustments = StockAdjustment::with($relations)
+            ->when($effectiveStoreId, fn ($q) => $q->where('store_id', $effectiveStoreId))
             ->latest('adjustment_date')
             ->paginate(15);
 
@@ -81,8 +86,10 @@ class StockAdjustmentController extends Controller
     /**
      * عرض تفاصيل مستند تسوية جردية محدد مع أسطر الأصناف والفروقات وعلاقة العبور الجديدة
      */
-    public function show(StockAdjustment $stockAdjustment): JsonResponse
+    public function show(Request $request, StockAdjustment $stockAdjustment): JsonResponse
     {
+        $this->assertUserCanAccessAdjustment($request, $stockAdjustment);
+
         $relations = ['items.item', 'items.itemUnit.unit', 'store', 'user', 'journalEntry'];
         if (Setting::get('inventory_enable_batches', false)) {
             $relations[] = 'items.batch';
@@ -101,6 +108,8 @@ class StockAdjustmentController extends Controller
      */
     public function update(UpdateStockAdjustmentRequest $request, StockAdjustment $stockAdjustment): JsonResponse
     {
+        $this->assertUserCanAccessAdjustment($request, $stockAdjustment);
+
         try {
             $updatedAdjustment = $this->adjustmentService->updateAdjustment(
                 $stockAdjustment,
@@ -134,8 +143,10 @@ class StockAdjustmentController extends Controller
     /**
      * حذف مستند التسوية الجردية ناعماً وعكس كامل حركاته وأثره المالي من شجرة الحسابات فوراً
      */
-    public function destroy(StockAdjustment $stockAdjustment): JsonResponse
+    public function destroy(Request $request, StockAdjustment $stockAdjustment): JsonResponse
     {
+        $this->assertUserCanAccessAdjustment($request, $stockAdjustment);
+
         try {
             $this->adjustmentService->deleteAdjustment($stockAdjustment);
 
@@ -158,6 +169,17 @@ class StockAdjustmentController extends Controller
                 'success' => false,
                 'message' => 'فشلت عملية حذف مستند التسوية: ' . $e->getMessage()
             ], 500);
+        }
+    }
+
+    /**
+     * منع المستخدم المقيّد بمخزن من الوصول لتسويات جردية تابعة لمخزن آخر
+     */
+    private function assertUserCanAccessAdjustment(Request $request, StockAdjustment $stockAdjustment): void
+    {
+        $scopedStoreId = $request->user()?->scopedStoreId();
+        if ($scopedStoreId && (int) $stockAdjustment->store_id !== $scopedStoreId) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى تسوية جردية تابعة لمخزن آخر.');
         }
     }
 }

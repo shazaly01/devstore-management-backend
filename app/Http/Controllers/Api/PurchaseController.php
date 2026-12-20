@@ -74,12 +74,16 @@ class PurchaseController extends Controller
             $query->where('status', $request->input('status'));
         }
 
-        if ($request->filled('store_id')) {
+        $user = $request->user();
+
+        if ($user?->scopedStoreId()) {
+            $query->where('store_id', $user->scopedStoreId());
+        } elseif ($request->filled('store_id')) {
             $query->where('store_id', $request->input('store_id'));
         }
 
-        if ($request->user()?->cost_center_id) {
-            $query->where('cost_center_id', (int) $request->user()->cost_center_id);
+        if ($user?->scopedCostCenterId()) {
+            $query->where('cost_center_id', $user->scopedCostCenterId());
         } elseif ($request->filled('cost_center_id')) {
             $query->where('cost_center_id', $request->input('cost_center_id'));
         }
@@ -294,13 +298,19 @@ class PurchaseController extends Controller
     }
 
     /**
-     * منع موظف الفرع المربوط بمركز تكلفة من الوصول لفواتير مشتريات فرع آخر
+     * منع موظف الفرع المربوط بمركز تكلفة أو مخزن من الوصول لفواتير مشتريات فرع/مخزن آخر
      */
     private function assertUserCanAccessPurchase(Request $request, Purchase $purchase): void
     {
-        $userCostCenterId = $request->user()?->cost_center_id;
-        if ($userCostCenterId && (int) $purchase->cost_center_id !== (int) $userCostCenterId) {
+        $user = $request->user();
+        $userCostCenterId = $user?->scopedCostCenterId();
+        if ($userCostCenterId && (int) $purchase->cost_center_id !== $userCostCenterId) {
             abort(403, 'عفواً، لا يمكنك الوصول إلى فواتير تابعة لمركز تكلفة آخر.');
+        }
+
+        $userStoreId = $user?->scopedStoreId();
+        if ($userStoreId && (int) $purchase->store_id !== $userStoreId) {
+            abort(403, 'عفواً، لا يمكنك الوصول إلى فواتير تابعة لمخزن آخر.');
         }
     }
 }

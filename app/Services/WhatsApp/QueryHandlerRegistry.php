@@ -61,6 +61,11 @@ class QueryHandlerRegistry
 
         Log::warning("⚠️ [WA-Registry] لم يتم العثور على Handler للنية: {$intent}");
 
+        if (isset($this->handlers['help_menu'])) {
+            return "🤖 *عذراً، لم أستطع فهم نوع الاستعلام المطلوب بدقة.*\n\n"
+                . $this->handlers['help_menu']->handle($parsedIntent);
+        }
+
         return $this->getFallbackResponse();
     }
 

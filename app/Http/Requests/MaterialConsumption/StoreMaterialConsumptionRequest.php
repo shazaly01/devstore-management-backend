@@ -15,6 +15,14 @@ class StoreMaterialConsumptionRequest extends FormRequest
         return $this->user() && $this->user()->hasPermissionTo('sale.swap_raw_materials', 'api');
     }
 
+    protected function prepareForValidation(): void
+    {
+        $scopedStoreId = $this->user()?->scopedStoreId();
+        if ($scopedStoreId) {
+            $this->merge(['store_id' => $scopedStoreId]);
+        }
+    }
+
     /**
      * قواعد التحقق الصارمة لحركة الاستهلاك الفردية فائقة البساطة
      */

@@ -32,7 +32,9 @@ class MaterialConsumptionController extends Controller
             ], 403);
         }
 
+        $scopedStoreId = $request->user()?->scopedStoreId();
         $consumptions = MaterialConsumption::with(['item', 'itemUnit.unit', 'store', 'user'])
+            ->when($scopedStoreId, fn ($q) => $q->where('store_id', $scopedStoreId))
             ->orderBy('id', 'desc')
             ->paginate(15);
 
@@ -86,6 +88,11 @@ class MaterialConsumptionController extends Controller
                 'success' => false,
                 'message' => 'عذراً، لا تمتلك الصلاحية الكافية لحذف أو عكس مستندات الاستهلاك.'
             ], 403);
+        }
+
+        $scopedStoreId = $request->user()?->scopedStoreId();
+        if ($scopedStoreId && (int) $materialConsumption->store_id !== $scopedStoreId) {
+            abort(403, 'عفواً، لا يمكنك حذف مستند استهلاك تابع لمخزن آخر.');
         }
 
         try {

@@ -99,9 +99,16 @@ class SalesReportController extends Controller
             $query->where('items.item_type', $validated['item_type']);
         }
 
-        // 4. فلترة حسب المخزن
-        if (!empty($validated['store_id'])) {
-            $query->where('sales.store_id', (int) $validated['store_id']);
+        // 4. فلترة حسب المخزن ومركز التكلفة (إلزامية للمستخدم المقيّد)
+        $effectiveStoreId = $request->user()?->scopedStoreId()
+            ?? (!empty($validated['store_id']) ? (int) $validated['store_id'] : null);
+        $effectiveCostCenterId = $request->user()?->scopedCostCenterId();
+
+        if ($effectiveStoreId) {
+            $query->where('sales.store_id', $effectiveStoreId);
+        }
+        if ($effectiveCostCenterId) {
+            $query->where('sales.cost_center_id', $effectiveCostCenterId);
         }
 
         // 5. بحث نصي حر بالبراند أو جزء من اسم الصنف أو الباركود
@@ -246,14 +253,22 @@ class SalesReportController extends Controller
         $voucherStats = collect();
         $payoutStats = collect();
 
+        $effectiveStoreId = $request->user()?->scopedStoreId()
+            ?? (!empty($validated['store_id']) ? (int) $validated['store_id'] : null);
+        $effectiveCostCenterId = $request->user()?->scopedCostCenterId();
+        $isScoped = $effectiveStoreId !== null || $effectiveCostCenterId !== null;
+
         if (!empty($repIds)) {
             $salesQuery = DB::table('sales')
                 ->whereNull('deleted_at')
                 ->where('status', Sale::STATUS_CONFIRMED)
                 ->whereIn('sales_representative_id', $repIds);
 
-            if (!empty($validated['store_id'])) {
-                $salesQuery->where('store_id', (int) $validated['store_id']);
+            if ($effectiveStoreId) {
+                $salesQuery->where('store_id', $effectiveStoreId);
+            }
+            if ($effectiveCostCenterId) {
+                $salesQuery->where('cost_center_id', $effectiveCostCenterId);
             }
             if ($fromDate) {
                 $salesQuery->where('invoice_date', '>=', $fromDate);
@@ -281,8 +296,11 @@ class SalesReportController extends Controller
                 ->where('status', Sale::STATUS_CONFIRMED)
                 ->whereIn('collection_representative_id', $repIds);
 
-            if (!empty($validated['store_id'])) {
-                $invoiceCollectionsQuery->where('store_id', (int) $validated['store_id']);
+            if ($effectiveStoreId) {
+                $invoiceCollectionsQuery->where('store_id', $effectiveStoreId);
+            }
+            if ($effectiveCostCenterId) {
+                $invoiceCollectionsQuery->where('cost_center_id', $effectiveCostCenterId);
             }
             if ($fromDate) {
                 $invoiceCollectionsQuery->where('invoice_date', '>=', $fromDate);
@@ -309,6 +327,9 @@ class SalesReportController extends Controller
                 ->where('sub_ledger_type', Customer::class)
                 ->whereIn('sales_representative_id', $repIds);
 
+            if ($effectiveCostCenterId) {
+                $vouchersQuery->where('cost_center_id', $effectiveCostCenterId);
+            }
             if ($fromDate) {
                 $vouchersQuery->where('voucher_date', '>=', $fromDate);
             }
@@ -333,6 +354,9 @@ class SalesReportController extends Controller
                 ->where('sub_ledger_type', SalesRepresentative::class)
                 ->whereIn('sub_ledger_id', $repIds);
 
+            if ($effectiveCostCenterId) {
+                $payoutsQuery->where('cost_center_id', $effectiveCostCenterId);
+            }
             if ($fromDate) {
                 $payoutsQuery->where('voucher_date', '>=', $fromDate);
             }
@@ -351,7 +375,7 @@ class SalesReportController extends Controller
                 ->keyBy('sub_ledger_id');
         }
 
-        $reportData = $representatives->map(function (SalesRepresentative $rep) use ($salesStats, $invoiceCollectionStats, $voucherStats, $payoutStats) {
+        $reportData = $representatives->map(function (SalesRepresentative $rep) use ($salesStats, $invoiceCollectionStats, $voucherStats, $payoutStats, $isScoped) {
             $s = $salesStats->get($rep->id);
             $c = $invoiceCollectionStats->get($rep->id);
             $v = $voucherStats->get($rep->id);
@@ -407,8 +431,8 @@ class SalesReportController extends Controller
                 'paid_out_amount'              => $paidOutAmount,
                 'recovered_amount'             => $recoveredAmount,
                 'net_paid_out_amount'          => $netPaidOutAmount,
-                'opening_balance'              => round((float) $rep->opening_balance, 2),
-                'current_balance'              => round((float) $rep->current_balance, 2),
+                'opening_balance'              => $isScoped ? null : round((float) $rep->opening_balance, 2),
+                'current_balance'              => $isScoped ? null : round((float) $rep->current_balance, 2),
             ];
         })->sortByDesc('net_collections')->values();
 
@@ -427,8 +451,8 @@ class SalesReportController extends Controller
             'total_paid_out_amount'              => round((float) $reportData->sum('paid_out_amount'), 2),
             'total_recovered_amount'             => round((float) $reportData->sum('recovered_amount'), 2),
             'total_net_paid_out_amount'          => round((float) $reportData->sum('net_paid_out_amount'), 2),
-            'total_opening_balance'              => round((float) $reportData->sum('opening_balance'), 2),
-            'total_current_balance'              => round((float) $reportData->sum('current_balance'), 2),
+            'total_opening_balance'              => $isScoped ? null : round((float) $reportData->sum('opening_balance'), 2),
+            'total_current_balance'              => $isScoped ? null : round((float) $reportData->sum('current_balance'), 2),
         ];
 
         return response()->json([

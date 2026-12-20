@@ -26,16 +26,19 @@ class InventoryReportController extends Controller
         $warningDays = (int) Setting::get('inventory_expiry_warning_days', 90);
         $today = Carbon::today()->toDateString();
 
+        $effectiveStoreId = $request->user()?->scopedStoreId()
+            ?? ($request->filled('store_id') ? (int) $request->store_id : null);
+
         $relations = ['item.baseUnit', 'item.units.unit', 'store'];
 
         if ($batchesEnabled) {
-            $relations['item.batches'] = function ($q) use ($request) {
+            $relations['item.batches'] = function ($q) use ($effectiveStoreId) {
                 $q->where('current_quantity', '>', 0.0001)
                   ->orderBy('expiry_date', 'asc')
                   ->orderBy('id', 'asc');
 
-                if ($request->filled('store_id')) {
-                    $q->where('store_id', (int) $request->store_id);
+                if ($effectiveStoreId) {
+                    $q->where('store_id', $effectiveStoreId);
                 }
             };
         }
@@ -43,9 +46,9 @@ class InventoryReportController extends Controller
         $query = ItemStock::whereHas('item')
             ->with($relations);
 
-        // فلترة مخصصة حسب المستودع
-        if ($request->filled('store_id')) {
-            $query->where('store_id', $request->store_id);
+        // فلترة مخصصة أو إلزامية حسب المستودع
+        if ($effectiveStoreId) {
+            $query->where('store_id', $effectiveStoreId);
         }
 
         // فلترة مخصصة حسب تصنيف الأصناف
@@ -233,7 +236,8 @@ class InventoryReportController extends Controller
         ]);
 
         $itemId = (int) $request->item_id;
-        $storeId = $request->store_id ? (int) $request->store_id : null;
+        $storeId = $request->user()?->scopedStoreId()
+            ?? ($request->store_id ? (int) $request->store_id : null);
         $itemBatchId = $request->filled('item_batch_id') ? (int) $request->item_batch_id : null;
         $batchNumber = $request->filled('batch_number')
             ? ItemBatch::normalizeBatchNumber((string) $request->batch_number)
@@ -309,7 +313,9 @@ class InventoryReportController extends Controller
         $itemModel = Item::find($itemId);
         $filteredBatchInfo = null;
         if ($itemBatchId !== null) {
-            $batchRecord = ItemBatch::where('item_id', $itemId)->find($itemBatchId);
+            $batchRecord = ItemBatch::where('item_id', $itemId)
+                ->when($storeId, fn ($q) => $q->where('store_id', $storeId))
+                ->find($itemBatchId);
             if ($batchRecord) {
                 $filteredBatchInfo = [
                     'id'               => $batchRecord->id,
@@ -373,13 +379,15 @@ class InventoryReportController extends Controller
     public function stockValuation(Request $request): JsonResponse
     {
         $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
+        $effectiveStoreId = $request->user()?->scopedStoreId()
+            ?? ($request->filled('store_id') ? (int) $request->store_id : null);
         $relations = ['item.baseUnit', 'item.units', 'store'];
 
         if ($batchesEnabled) {
-            $relations['item.batches'] = function ($q) use ($request) {
+            $relations['item.batches'] = function ($q) use ($effectiveStoreId) {
                 $q->where('current_quantity', '>', 0.0001);
-                if ($request->filled('store_id')) {
-                    $q->where('store_id', $request->store_id);
+                if ($effectiveStoreId) {
+                    $q->where('store_id', $effectiveStoreId);
                 }
             };
         }
@@ -387,8 +395,8 @@ class InventoryReportController extends Controller
         $query = ItemStock::whereHas('item')
             ->with($relations);
 
-        if ($request->filled('store_id')) {
-            $query->where('store_id', $request->store_id);
+        if ($effectiveStoreId) {
+            $query->where('store_id', $effectiveStoreId);
         }
 
         $stocks = $query->get();
@@ -445,10 +453,12 @@ class InventoryReportController extends Controller
      */
     public function adjustmentsSummary(Request $request): JsonResponse
     {
+        $effectiveStoreId = $request->user()?->scopedStoreId()
+            ?? ($request->filled('store_id') ? (int) $request->store_id : null);
         $query = StockAdjustment::with(['store', 'user', 'items.item']);
 
-        if ($request->filled('store_id')) {
-            $query->where('store_id', $request->store_id);
+        if ($effectiveStoreId) {
+            $query->where('store_id', $effectiveStoreId);
         }
 
         if ($request->filled('from_date')) {

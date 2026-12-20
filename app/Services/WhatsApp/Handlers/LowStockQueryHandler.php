@@ -5,6 +5,8 @@ namespace App\Services\WhatsApp\Handlers;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\Traits\HandlesBranchConnections;
 use App\Models\Item;
+use App\Models\Setting;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -52,6 +54,7 @@ class LowStockQueryHandler implements QueryHandlerInterface
                 $lowStockItems[] = [
                     'name'          => $item->name,
                     'qty'           => (float) $item->total_qty,
+                    'physical_qty'  => isset($item->physical_qty) ? (float) $item->physical_qty : (float) $item->total_qty,
                     'reorder_level' => (float) $item->total_reorder_level,
                     'unit'          => $item->baseUnit->name ?? 'وحدة',
                     'branch'        => 'المركز الرئيسي',
@@ -108,6 +111,50 @@ class LowStockQueryHandler implements QueryHandlerInterface
      */
     protected function fetchLowStockQuery(?string $connection)
     {
+        $useSellableBatches = empty($connection)
+            && (bool) Setting::get('inventory_enable_batches', false)
+            && (bool) Setting::get('inventory_block_expired_sale', true);
+
+        if ($useSellableBatches) {
+            $today = Carbon::today()->toDateString();
+
+            $stocksSub = DB::table('item_stocks')
+                ->select('item_id')
+                ->selectRaw('COALESCE(SUM(current_quantity), 0) as stock_qty')
+                ->selectRaw('COALESCE(SUM(reorder_level), 0) as total_reorder_level')
+                ->groupBy('item_id');
+
+            $batchesSub = DB::table('item_batches')
+                ->whereNull('deleted_at')
+                ->where('is_active', true)
+                ->whereDate('expiry_date', '>=', $today)
+                ->select('item_id')
+                ->selectRaw('COALESCE(SUM(current_quantity), 0) as sellable_batch_qty')
+                ->groupBy('item_id');
+
+            return Item::query()
+                ->leftJoinSub($stocksSub, 'stocks_agg', 'items.id', '=', 'stocks_agg.item_id')
+                ->leftJoinSub($batchesSub, 'batches_agg', 'items.id', '=', 'batches_agg.item_id')
+                ->where('items.item_type', 'product')
+                ->where('items.is_active', true)
+                ->whereNull('items.deleted_at')
+                ->select(
+                    'items.id',
+                    'items.name',
+                    'items.base_unit_id',
+                    DB::raw('CASE WHEN items.track_batches = 1 AND items.is_composite = 0 THEN COALESCE(batches_agg.sellable_batch_qty, 0) ELSE COALESCE(stocks_agg.stock_qty, 0) END as total_qty'),
+                    DB::raw('COALESCE(stocks_agg.stock_qty, 0) as physical_qty'),
+                    DB::raw('COALESCE(stocks_agg.total_reorder_level, 0) as total_reorder_level')
+                )
+                ->whereRaw(
+                    '(CASE WHEN items.track_batches = 1 AND items.is_composite = 0 THEN COALESCE(batches_agg.sellable_batch_qty, 0) ELSE COALESCE(stocks_agg.stock_qty, 0) END) <= CASE WHEN COALESCE(stocks_agg.total_reorder_level, 0) > 0 THEN COALESCE(stocks_agg.total_reorder_level, 0) ELSE 5 END'
+                )
+                ->orderBy('total_qty', 'asc')
+                ->take(10)
+                ->with('baseUnit')
+                ->get();
+        }
+
         $query = !empty($connection) ? Item::on($connection) : Item::query();
 
         return $query->leftJoin('item_stocks', 'items.id', '=', 'item_stocks.item_id')
@@ -149,8 +196,15 @@ class LowStockQueryHandler implements QueryHandlerInterface
             $unit = $item['unit'];
             $branch = $item['branch'];
 
+            $physicalQty = isset($item['physical_qty']) ? (float) $item['physical_qty'] : (float) $item['qty'];
+            $unusableQty = round(max(0.0, $physicalQty - (float) $item['qty']), 2);
+
             $output .= "{$rank}️⃣ *{$name}*\n";
-            $output .= "   ├ المتبقي: *{$qty} {$unit}*\n";
+            if ($unusableQty > 0.0001) {
+                $output .= "   ├ الصالح للبيع: *{$qty} {$unit}* _(يوجد " . number_format($unusableQty, 2) . " منتهي/موقوف)_\n";
+            } else {
+                $output .= "   ├ المتبقي: *{$qty} {$unit}*\n";
+            }
             if ($item['reorder_level'] > 0) {
                 $output .= "   ├ حد الأمان: {$reorderLevel} {$unit}\n";
             }

@@ -11,6 +11,7 @@ use App\Models\CostCenter;
 use App\Models\FiscalYear;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class AccountController extends Controller
@@ -189,7 +190,11 @@ class AccountController extends Controller
         }
 
         $costCenterIds = null;
-        if ($request->filled('cost_center_id')) {
+        $scopedCostCenterId = $request->user()?->scopedCostCenterId();
+        if ($scopedCostCenterId !== null) {
+            $costCenter = CostCenter::find($scopedCostCenterId);
+            $costCenterIds = $costCenter ? $costCenter->getSelfAndDescendantIds() : [$scopedCostCenterId];
+        } elseif ($request->filled('cost_center_id')) {
             $validatedCostCenter = $request->validate([
                 'cost_center_id' => [
                     'integer',
@@ -200,13 +205,28 @@ class AccountController extends Controller
             $costCenterIds = $costCenter->getSelfAndDescendantIds();
         }
 
+        $applyCcScope = function ($q) use ($costCenterIds) {
+            $q->where(function ($outer) use ($costCenterIds) {
+                $outer->whereIn('journal_entry_lines.cost_center_id', $costCenterIds)
+                    ->orWhere(function ($nullLine) use ($costCenterIds) {
+                        $nullLine->whereNull('journal_entry_lines.cost_center_id')
+                            ->whereExists(function ($sub) use ($costCenterIds) {
+                                $sub->select(DB::raw(1))
+                                    ->from('journal_entry_lines as cc_lines')
+                                    ->whereColumn('cc_lines.journal_entry_id', 'journal_entry_lines.journal_entry_id')
+                                    ->whereIn('cc_lines.cost_center_id', $costCenterIds);
+                            });
+                    });
+            });
+        };
+
         // الفرز على مستوى قاعدة البيانات مع فرض شرط استبعاد القيود المحذوفة ناعماً لتأمين الـ Join اليدوي
         $lines = $account->journalLines()
             ->join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
             ->select('journal_entry_lines.*')
             ->whereNull('journal_entries.deleted_at') // تأمين نطاق الـ SoftDeletes ميكانيكياً
             ->when($fiscalYearId, fn ($q) => $q->where('journal_entries.fiscal_year_id', $fiscalYearId))
-            ->when($costCenterIds, fn ($q) => $q->whereIn('journal_entry_lines.cost_center_id', $costCenterIds))
+            ->when($costCenterIds, $applyCcScope)
             ->orderBy('journal_entries.entry_date', 'asc')
             ->orderBy('journal_entries.id', 'asc')
             ->with(['journalEntry', 'subLedger', 'costCenter'])
@@ -220,7 +240,7 @@ class AccountController extends Controller
                 ->join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
                 ->whereNull('journal_entries.deleted_at')
                 ->whereDate('journal_entries.entry_date', '<', $fiscalYear->start_date->toDateString())
-                ->when($costCenterIds, fn ($q) => $q->whereIn('journal_entry_lines.cost_center_id', $costCenterIds))
+                ->when($costCenterIds, $applyCcScope)
                 ->selectRaw('COALESCE(SUM(journal_entry_lines.debit), 0) as total_debit, COALESCE(SUM(journal_entry_lines.credit), 0) as total_credit')
                 ->first();
 
@@ -265,9 +285,9 @@ class AccountController extends Controller
                 'id'                     => $account->id,
                 'name'                   => $account->name,
                 'code'                   => $account->code,
-                'opening_balance'        => (float) $account->opening_balance,
+                'opening_balance'        => $costCenterIds ? null : (float) $account->opening_balance,
                 'period_opening_balance' => $periodOpeningBalance,
-                'current_balance'        => (float) $account->current_balance,
+                'current_balance'        => $costCenterIds ? null : (float) $account->current_balance,
             ],
             'statement' => $statementData
         ]);

@@ -128,6 +128,38 @@ class User extends Authenticatable
     }
 
     /**
+     * إرجاع معرف مركز التكلفة المقيّد به المستخدم إن وُجد (للعزل الأمني في القراءة والكتابة)
+     */
+    public function scopedCostCenterId(): ?int
+    {
+        return !empty($this->cost_center_id) ? (int) $this->cost_center_id : null;
+    }
+
+    /**
+     * إرجاع معرف المخزن المقيّد به المستخدم إن وُجد
+     */
+    public function scopedStoreId(): ?int
+    {
+        return !empty($this->store_id) ? (int) $this->store_id : null;
+    }
+
+    /**
+     * إرجاع معرف الخزينة المقيّد بها المستخدم إن وُجدت
+     */
+    public function scopedTreasuryId(): ?int
+    {
+        return !empty($this->treasury_id) ? (int) $this->treasury_id : null;
+    }
+
+    /**
+     * إرجاع معرف البنك المقيّد به المستخدم إن وُجد
+     */
+    public function scopedBankId(): ?int
+    {
+        return !empty($this->bank_id) ? (int) $this->bank_id : null;
+    }
+
+    /**
      * إرجاع معرف مركز التكلفة الافتراضي للمستخدم بشرط أن يكون قائماً ونشطاً وطرفياً
      */
     public function resolveDefaultCostCenterId(): ?int

@@ -51,6 +51,18 @@ class VoucherService
             ->when($filters['cost_center_id'] ?? null, function ($query, $costCenterId) {
                 return $query->where('cost_center_id', $costCenterId);
             })
+            ->when($filters['scoped_treasury_id'] ?? null, function ($query, $treasuryId) {
+                return $query->where(function ($q) use ($treasuryId) {
+                    $q->where('payment_method', '!=', 'cash')
+                      ->orWhere('treasury_id', (int) $treasuryId);
+                });
+            })
+            ->when($filters['scoped_bank_id'] ?? null, function ($query, $bankId) {
+                return $query->where(function ($q) use ($bankId) {
+                    $q->where('payment_method', '!=', 'bank')
+                      ->orWhere('bank_id', (int) $bankId);
+                });
+            })
             ->when($filters['sales_representative_id'] ?? null, function ($query, $salesRepId) {
                 return $query->where('sales_representative_id', $salesRepId);
             })

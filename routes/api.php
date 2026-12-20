@@ -307,7 +307,14 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // 11. بيانات المستخدم الحالي وتسجيل الخروج
     Route::get('/user', function (Request $request) {
-        $user = $request->user()->load('roles:id,name', 'roles.permissions:id,name', 'costCenter:id,code,name,is_active');
+        $user = $request->user()->load(
+            'roles:id,name',
+            'roles.permissions:id,name',
+            'costCenter:id,code,name,is_active',
+            'store:id,name,is_active',
+            'treasury:id,name,is_active',
+            'bank:id,name,is_active'
+        );
         return response()->json($user);
     });
     Route::post('/logout', [AuthController::class, 'logout']);

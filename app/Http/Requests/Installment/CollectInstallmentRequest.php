@@ -22,6 +22,31 @@ class CollectInstallmentRequest extends FormRequest
     }
 
     /**
+     * تثبيت الخزينة والبنك تلقائياً لموظف الفرع المقيّد بهما عند التحصيل
+     */
+    protected function prepareForValidation(): void
+    {
+        $user = $this->user();
+        if (!$user) {
+            return;
+        }
+
+        $overrides = [];
+
+        if ($user->scopedTreasuryId() && ($this->input('payment_method') === 'cash' || $this->filled('treasury_id'))) {
+            $overrides['treasury_id'] = $user->scopedTreasuryId();
+        }
+
+        if ($user->scopedBankId() && ($this->input('payment_method') === 'bank' || $this->filled('bank_id'))) {
+            $overrides['bank_id'] = $user->scopedBankId();
+        }
+
+        if (!empty($overrides)) {
+            $this->merge($overrides);
+        }
+    }
+
+    /**
      * قواعد التحقق الصارمة لعملية تحصيل القسط وتوليد سند القبض المرتبط به
      */
     public function rules(): array
@@ -73,6 +98,19 @@ class CollectInstallmentRequest extends FormRequest
                 return;
             }
 
+            $user = $this->user();
+            $sale = $installment->relationLoaded('sale') ? $installment->sale : $installment->sale()->first();
+            if ($user && $sale) {
+                if ($user->scopedCostCenterId() && (int) $sale->cost_center_id !== $user->scopedCostCenterId()) {
+                    $validator->errors()->add('installment', 'لا يمكنك تحصيل قسط تابع لمركز تكلفة آخر.');
+                    return;
+                }
+                if ($user->scopedStoreId() && (int) $sale->store_id !== $user->scopedStoreId()) {
+                    $validator->errors()->add('installment', 'لا يمكنك تحصيل قسط تابع لمخزن آخر.');
+                    return;
+                }
+            }
+
             $payableStatuses = [
                 SaleInstallment::STATUS_PENDING,
                 SaleInstallment::STATUS_PARTIAL,
@@ -105,7 +143,9 @@ class CollectInstallmentRequest extends FormRequest
                 return;
             }
 
+            $scopeCostCenterId = $sale?->cost_center_id ? (int) $sale->cost_center_id : null;
             $totalCustomerRemaining = round((float) SaleInstallment::where('customer_id', $installment->customer_id)
+                ->when($scopeCostCenterId, fn ($q) => $q->whereHas('sale', fn ($sq) => $sq->where('cost_center_id', $scopeCostCenterId)))
                 ->unpaid()
                 ->sum('remaining_amount'), 2);
 

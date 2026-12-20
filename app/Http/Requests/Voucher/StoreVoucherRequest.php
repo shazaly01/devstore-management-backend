@@ -86,12 +86,28 @@ class StoreVoucherRequest extends FormRequest
             ]);
         }
 
-        // تثبيت مركز التكلفة تلقائياً لموظف الفرع المربوط بمركز تكلفة محدد
+        // تثبيت مركز التكلفة والخزينة والبنك تلقائياً لموظف الفرع المقيّد بها
         $user = $this->user();
-        if ($user && !empty($user->cost_center_id)) {
-            $this->merge([
-                'cost_center_id' => $user->resolveDefaultCostCenterId(),
-            ]);
+        if (!$user) {
+            return;
+        }
+
+        $overrides = [];
+
+        if ($user->scopedCostCenterId()) {
+            $overrides['cost_center_id'] = $user->resolveDefaultCostCenterId();
+        }
+
+        if ($user->scopedTreasuryId() && ($this->input('payment_method') === 'cash' || $this->filled('treasury_id'))) {
+            $overrides['treasury_id'] = $user->scopedTreasuryId();
+        }
+
+        if ($user->scopedBankId() && ($this->input('payment_method') === 'bank' || $this->filled('bank_id'))) {
+            $overrides['bank_id'] = $user->scopedBankId();
+        }
+
+        if (!empty($overrides)) {
+            $this->merge($overrides);
         }
     }
 
@@ -153,15 +169,49 @@ class StoreVoucherRequest extends FormRequest
                 $accountId = $this->input('account_id');
                 $costCenterId = $this->input('cost_center_id');
 
+                $user = $this->user();
                 if (empty($costCenterId)) {
                     $account = $accountId ? Account::find($accountId) : null;
-                    if ($account && $account->requires_cost_center) {
+                    if ($user && $user->scopedCostCenterId()) {
+                        $validator->errors()->add(
+                            'cost_center_id',
+                            'مركز التكلفة المعيّن لحسابك غير مفعل أو غير صالح للربط المباشر.'
+                        );
+                    } elseif ($account && $account->requires_cost_center) {
                         $validator->errors()->add(
                             'cost_center_id',
                             "الحساب ({$account->name}) يتطلب تحديد مركز تكلفة."
                         );
                     } elseif (CostCenter::hasActiveLeafCenters()) {
                         $validator->errors()->add('cost_center_id', 'يجب تحديد مركز التكلفة.');
+                    }
+                }
+
+                // السماح بالتحويل (سند صرف) نحو خزينة رئيسية أو بنك آخر، مع منع القبض/السحب منهما
+                if ($user && $this->input('voucher_type') === 'receipt') {
+                    $subLedgerType = $this->input('sub_ledger_type');
+                    $subLedgerId = (int) $this->input('sub_ledger_id');
+
+                    if (
+                        $subLedgerType === \App\Models\Treasury::class
+                        && $user->scopedTreasuryId()
+                        && $subLedgerId !== $user->scopedTreasuryId()
+                    ) {
+                        $validator->errors()->add(
+                            'sub_ledger_id',
+                            'لا يمكنك إصدار سند قبض/سحب من خزينة أخرى. يُسمح لك بالتحويل (سند صرف) إليها فقط.'
+                        );
+                    }
+
+                    if (
+                        $subLedgerType === \App\Models\Bank::class
+                        && $user->scopedBankId()
+                        && $subLedgerId !== $user->scopedBankId()
+                    ) {
+                        $validator->errors()->add(
+                            'sub_ledger_id',
+                            'لا يمكنك إصدار سند قبض/سحب من حساب بنكي آخر. يُسمح لك بالتحويل (سند صرف) إليه فقط.'
+                        );
                     }
                 }
 
