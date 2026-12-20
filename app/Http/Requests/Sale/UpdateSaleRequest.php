@@ -128,9 +128,10 @@ class UpdateSaleRequest extends FormRequest
                 'exists:banks,id'
             ],
 
-            'customer_id'             => ['required', 'exists:customers,id'],
-            'sales_representative_id' => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
-            'invoice_date'            => ['required', 'date'],
+            'customer_id'                  => ['required', 'exists:customers,id'],
+            'sales_representative_id'      => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
+            'collection_representative_id' => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
+            'invoice_date'                 => ['required', 'date'],
 
             // تُبقى طريقة الدفع لأجل التوافق مع الفواتير والطلبات القديمة.
             'payment_type'       => ['required', Rule::in(['cash', 'card', 'credit'])],
@@ -192,6 +193,17 @@ class UpdateSaleRequest extends FormRequest
                     $rep = SalesRepresentative::find($incomingRepId);
                     if ($rep && !$rep->is_active) {
                         $validator->errors()->add('sales_representative_id', 'مندوب المبيعات المحدد غير مفعل حالياً.');
+                    }
+                }
+            }
+
+            if ($this->filled('collection_representative_id') && Setting::get('sales_enable_representatives', false)) {
+                $currentSaleForCollector = $this->route('sale');
+                $incomingCollectorId = (int) $this->input('collection_representative_id');
+                if (!$currentSaleForCollector || (int) $currentSaleForCollector->collection_representative_id !== $incomingCollectorId) {
+                    $collectorRep = SalesRepresentative::find($incomingCollectorId);
+                    if ($collectorRep && !$collectorRep->is_active) {
+                        $validator->errors()->add('collection_representative_id', 'مندوب التحصيل المحدد غير مفعل حالياً.');
                     }
                 }
             }
@@ -641,8 +653,9 @@ class UpdateSaleRequest extends FormRequest
             'bank_id'                 => 'الحساب البنكي المستلم',
             'cash_amount'             => 'المبلغ النقدي المدفوع',
             'bank_amount'             => 'المبلغ البنكي المدفوع',
-            'customer_id'             => 'حساب العميل',
-            'sales_representative_id' => 'مندوب المبيعات',
+            'customer_id'                  => 'حساب العميل',
+            'sales_representative_id'      => 'مندوب المبيعات',
+            'collection_representative_id' => 'مندوب التحصيل',
             'invoice_date'            => 'تاريخ الفاتورة',
             'payment_type'            => 'طريقة الدفع',
             'discount_amount'         => 'الخصم الممنوح',

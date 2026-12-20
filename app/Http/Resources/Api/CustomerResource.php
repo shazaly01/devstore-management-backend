@@ -33,9 +33,10 @@ class CustomerResource extends JsonResource
                     'id'              => $this->salesRepresentative->id,
                     'code'            => $this->salesRepresentative->code,
                     'name'            => $this->salesRepresentative->name,
-                    'territory'       => $this->salesRepresentative->territory,
-                    'commission_rate' => (float) $this->salesRepresentative->commission_rate,
-                    'is_active'       => (bool) $this->salesRepresentative->is_active,
+                    'territory'             => $this->salesRepresentative->territory,
+                    'commission_rate'       => (float) $this->salesRepresentative->commission_rate,
+                    'sales_commission_rate' => (float) ($this->salesRepresentative->sales_commission_rate ?? 0),
+                    'is_active'             => (bool) $this->salesRepresentative->is_active,
                 ];
             }),
 

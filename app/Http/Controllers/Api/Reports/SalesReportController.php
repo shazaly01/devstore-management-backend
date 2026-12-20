@@ -223,7 +223,7 @@ class SalesReportController extends Controller
         ]);
 
         $repsQuery = SalesRepresentative::query()
-            ->select(['id', 'account_id', 'code', 'name', 'phone', 'territory', 'commission_rate', 'opening_balance', 'current_balance', 'is_active'])
+            ->select(['id', 'account_id', 'code', 'name', 'phone', 'territory', 'commission_rate', 'sales_commission_rate', 'opening_balance', 'current_balance', 'is_active'])
             ->when(!empty($validated['sales_representative_id']), fn ($q) => $q->where('id', (int) $validated['sales_representative_id']))
             ->when(!empty($validated['territory']), function ($q) use ($validated) {
                 $territory = trim((string) $validated['territory']);
@@ -242,6 +242,7 @@ class SalesReportController extends Controller
         $toDate = !empty($validated['to_date']) ? Carbon::parse($validated['to_date'])->endOfDay() : null;
 
         $salesStats = collect();
+        $invoiceCollectionStats = collect();
         $voucherStats = collect();
         $payoutStats = collect();
 
@@ -268,14 +269,39 @@ class SalesReportController extends Controller
                     DB::raw("COUNT(CASE WHEN invoice_type = 'return' THEN 1 END) as returns_invoices_count"),
                     DB::raw("COALESCE(SUM(CASE WHEN invoice_type = 'sale' THEN grand_total ELSE 0 END), 0) as sales_total"),
                     DB::raw("COALESCE(SUM(CASE WHEN invoice_type = 'return' THEN grand_total ELSE 0 END), 0) as returns_total"),
-                    DB::raw("COALESCE(SUM(CASE WHEN invoice_type = 'sale' THEN CASE WHEN cash_amount IS NOT NULL OR bank_amount IS NOT NULL THEN COALESCE(cash_amount, 0) + COALESCE(bank_amount, 0) WHEN payment_type IN ('cash', 'card') THEN grand_total ELSE 0 END ELSE 0 END), 0) as invoice_collections_total"),
-                    DB::raw("COALESCE(SUM(CASE WHEN invoice_type = 'return' AND payment_type IN ('cash', 'card') THEN grand_total ELSE 0 END), 0) as cash_returns_total"),
-                    DB::raw("COALESCE(SUM(CASE WHEN invoice_type = 'sale' THEN COALESCE(commission_amount, 0) ELSE 0 END), 0) as sales_commission_total"),
-                    DB::raw("COALESCE(SUM(CASE WHEN invoice_type = 'return' THEN COALESCE(commission_amount, 0) ELSE 0 END), 0) as returns_commission_total"),
+                    DB::raw("COALESCE(SUM(CASE WHEN invoice_type = 'sale' THEN COALESCE(sales_commission_amount, 0) ELSE 0 END), 0) as sales_commission_total"),
+                    DB::raw("COALESCE(SUM(CASE WHEN invoice_type = 'return' THEN COALESCE(sales_commission_amount, 0) ELSE 0 END), 0) as returns_sales_commission_total"),
                 ])
                 ->groupBy('sales_representative_id')
                 ->get()
                 ->keyBy('sales_representative_id');
+
+            $invoiceCollectionsQuery = DB::table('sales')
+                ->whereNull('deleted_at')
+                ->where('status', Sale::STATUS_CONFIRMED)
+                ->whereIn('collection_representative_id', $repIds);
+
+            if (!empty($validated['store_id'])) {
+                $invoiceCollectionsQuery->where('store_id', (int) $validated['store_id']);
+            }
+            if ($fromDate) {
+                $invoiceCollectionsQuery->where('invoice_date', '>=', $fromDate);
+            }
+            if ($toDate) {
+                $invoiceCollectionsQuery->where('invoice_date', '<=', $toDate);
+            }
+
+            $invoiceCollectionStats = $invoiceCollectionsQuery
+                ->select([
+                    'collection_representative_id',
+                    DB::raw("COALESCE(SUM(CASE WHEN invoice_type = 'sale' THEN CASE WHEN cash_amount IS NOT NULL OR bank_amount IS NOT NULL THEN COALESCE(cash_amount, 0) + COALESCE(bank_amount, 0) WHEN payment_type IN ('cash', 'card') THEN grand_total ELSE 0 END ELSE 0 END), 0) as invoice_collections_total"),
+                    DB::raw("COALESCE(SUM(CASE WHEN invoice_type = 'return' AND payment_type IN ('cash', 'card') THEN grand_total ELSE 0 END), 0) as cash_returns_total"),
+                    DB::raw("COALESCE(SUM(CASE WHEN invoice_type = 'sale' THEN COALESCE(commission_amount, 0) ELSE 0 END), 0) as invoice_collection_commission_total"),
+                    DB::raw("COALESCE(SUM(CASE WHEN invoice_type = 'return' THEN COALESCE(commission_amount, 0) ELSE 0 END), 0) as returns_collection_commission_total"),
+                ])
+                ->groupBy('collection_representative_id')
+                ->get()
+                ->keyBy('collection_representative_id');
 
             $vouchersQuery = DB::table('vouchers')
                 ->whereNull('deleted_at')
@@ -325,8 +351,9 @@ class SalesReportController extends Controller
                 ->keyBy('sub_ledger_id');
         }
 
-        $reportData = $representatives->map(function (SalesRepresentative $rep) use ($salesStats, $voucherStats, $payoutStats) {
+        $reportData = $representatives->map(function (SalesRepresentative $rep) use ($salesStats, $invoiceCollectionStats, $voucherStats, $payoutStats) {
             $s = $salesStats->get($rep->id);
+            $c = $invoiceCollectionStats->get($rep->id);
             $v = $voucherStats->get($rep->id);
             $p = $payoutStats->get($rep->id);
 
@@ -334,63 +361,74 @@ class SalesReportController extends Controller
             $returnsTotal = round((float) ($s->returns_total ?? 0), 2);
             $netSales = round($salesTotal - $returnsTotal, 2);
 
-            $invoiceCollections = round((float) ($s->invoice_collections_total ?? 0), 2);
+            $invoiceCollections = round((float) ($c->invoice_collections_total ?? 0), 2);
             $vouchersCollections = round((float) ($v->vouchers_collections_total ?? 0), 2);
-            $cashReturnsTotal = round((float) ($s->cash_returns_total ?? 0), 2);
+            $cashReturnsTotal = round((float) ($c->cash_returns_total ?? 0), 2);
             $netCollections = round($invoiceCollections + $vouchersCollections - $cashReturnsTotal, 2);
 
             $salesCommission = round((float) ($s->sales_commission_total ?? 0), 2);
+            $returnsSalesCommission = round((float) ($s->returns_sales_commission_total ?? 0), 2);
+            $earnedSalesCommission = round($salesCommission - $returnsSalesCommission, 2);
+
+            $invoiceCollectionCommission = round((float) ($c->invoice_collection_commission_total ?? 0), 2);
             $vouchersCommission = round((float) ($v->vouchers_commission_total ?? 0), 2);
-            $returnsCommission = round((float) ($s->returns_commission_total ?? 0), 2);
-            $earnedCommission = round($salesCommission + $vouchersCommission - $returnsCommission, 2);
+            $returnsCollectionCommission = round((float) ($c->returns_collection_commission_total ?? 0), 2);
+            $earnedCollectionCommission = round($invoiceCollectionCommission + $vouchersCommission - $returnsCollectionCommission, 2);
+
+            $earnedCommission = round($earnedSalesCommission + $earnedCollectionCommission, 2);
 
             $paidOutAmount = round((float) ($p->paid_out_total ?? 0), 2);
             $recoveredAmount = round((float) ($p->recovered_total ?? 0), 2);
             $netPaidOutAmount = round($paidOutAmount - $recoveredAmount, 2);
 
             return [
-                'sales_representative_id' => $rep->id,
-                'account_id'              => $rep->account_id,
-                'code'                    => $rep->code,
-                'name'                    => $rep->name,
-                'phone'                   => $rep->phone,
-                'territory'               => $rep->territory,
-                'commission_rate'         => (float) $rep->commission_rate,
-                'is_active'               => (bool) $rep->is_active,
-                'sales_invoices_count'    => (int) ($s->sales_invoices_count ?? 0),
-                'returns_invoices_count'  => (int) ($s->returns_invoices_count ?? 0),
-                'receipt_vouchers_count'  => (int) ($v->receipt_vouchers_count ?? 0),
-                'sales_total'             => $salesTotal,
-                'returns_total'           => $returnsTotal,
-                'net_sales'               => $netSales,
-                'invoice_collections'     => $invoiceCollections,
-                'vouchers_collections'    => $vouchersCollections,
-                'cash_returns_total'      => $cashReturnsTotal,
-                'net_collections'         => $netCollections,
-                'earned_commission'       => $earnedCommission,
-                'paid_out_amount'         => $paidOutAmount,
-                'recovered_amount'        => $recoveredAmount,
-                'net_paid_out_amount'     => $netPaidOutAmount,
-                'opening_balance'         => round((float) $rep->opening_balance, 2),
-                'current_balance'         => round((float) $rep->current_balance, 2),
+                'sales_representative_id'      => $rep->id,
+                'account_id'                   => $rep->account_id,
+                'code'                         => $rep->code,
+                'name'                         => $rep->name,
+                'phone'                        => $rep->phone,
+                'territory'                    => $rep->territory,
+                'commission_rate'              => (float) $rep->commission_rate,
+                'sales_commission_rate'        => (float) ($rep->sales_commission_rate ?? 0),
+                'is_active'                    => (bool) $rep->is_active,
+                'sales_invoices_count'         => (int) ($s->sales_invoices_count ?? 0),
+                'returns_invoices_count'       => (int) ($s->returns_invoices_count ?? 0),
+                'receipt_vouchers_count'       => (int) ($v->receipt_vouchers_count ?? 0),
+                'sales_total'                  => $salesTotal,
+                'returns_total'                => $returnsTotal,
+                'net_sales'                    => $netSales,
+                'invoice_collections'          => $invoiceCollections,
+                'vouchers_collections'         => $vouchersCollections,
+                'cash_returns_total'           => $cashReturnsTotal,
+                'net_collections'              => $netCollections,
+                'earned_sales_commission'      => $earnedSalesCommission,
+                'earned_collection_commission' => $earnedCollectionCommission,
+                'earned_commission'            => $earnedCommission,
+                'paid_out_amount'              => $paidOutAmount,
+                'recovered_amount'             => $recoveredAmount,
+                'net_paid_out_amount'          => $netPaidOutAmount,
+                'opening_balance'              => round((float) $rep->opening_balance, 2),
+                'current_balance'              => round((float) $rep->current_balance, 2),
             ];
         })->sortByDesc('net_collections')->values();
 
         $summary = [
-            'total_representatives'  => $reportData->count(),
-            'total_sales_invoices'   => (int) $reportData->sum('sales_invoices_count'),
-            'total_returns_invoices' => (int) $reportData->sum('returns_invoices_count'),
-            'total_receipt_vouchers' => (int) $reportData->sum('receipt_vouchers_count'),
-            'total_sales_amount'     => round((float) $reportData->sum('sales_total'), 2),
-            'total_returns_amount'   => round((float) $reportData->sum('returns_total'), 2),
-            'total_net_sales'        => round((float) $reportData->sum('net_sales'), 2),
-            'total_net_collections'  => round((float) $reportData->sum('net_collections'), 2),
-            'total_earned_commission'=> round((float) $reportData->sum('earned_commission'), 2),
-            'total_paid_out_amount'  => round((float) $reportData->sum('paid_out_amount'), 2),
-            'total_recovered_amount' => round((float) $reportData->sum('recovered_amount'), 2),
-            'total_net_paid_out_amount' => round((float) $reportData->sum('net_paid_out_amount'), 2),
-            'total_opening_balance'  => round((float) $reportData->sum('opening_balance'), 2),
-            'total_current_balance'  => round((float) $reportData->sum('current_balance'), 2),
+            'total_representatives'              => $reportData->count(),
+            'total_sales_invoices'               => (int) $reportData->sum('sales_invoices_count'),
+            'total_returns_invoices'             => (int) $reportData->sum('returns_invoices_count'),
+            'total_receipt_vouchers'             => (int) $reportData->sum('receipt_vouchers_count'),
+            'total_sales_amount'                 => round((float) $reportData->sum('sales_total'), 2),
+            'total_returns_amount'               => round((float) $reportData->sum('returns_total'), 2),
+            'total_net_sales'                    => round((float) $reportData->sum('net_sales'), 2),
+            'total_net_collections'              => round((float) $reportData->sum('net_collections'), 2),
+            'total_earned_sales_commission'      => round((float) $reportData->sum('earned_sales_commission'), 2),
+            'total_earned_collection_commission' => round((float) $reportData->sum('earned_collection_commission'), 2),
+            'total_earned_commission'            => round((float) $reportData->sum('earned_commission'), 2),
+            'total_paid_out_amount'              => round((float) $reportData->sum('paid_out_amount'), 2),
+            'total_recovered_amount'             => round((float) $reportData->sum('recovered_amount'), 2),
+            'total_net_paid_out_amount'          => round((float) $reportData->sum('net_paid_out_amount'), 2),
+            'total_opening_balance'              => round((float) $reportData->sum('opening_balance'), 2),
+            'total_current_balance'              => round((float) $reportData->sum('current_balance'), 2),
         ];
 
         return response()->json([

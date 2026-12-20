@@ -83,7 +83,7 @@ class SaleController extends Controller
             );
 
             // تأمين تحميل العلاقات الأساسية التي يتوقعها الـ Resource للعرض النظيف
-            $sale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'confirmer', 'treasury', 'bank']);
+            $sale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'collectionRepresentative', 'user', 'confirmer', 'treasury', 'bank']);
 
             $message = $sale->isDraft()
                 ? 'تم حفظ مسودة فاتورة المبيعات بنجاح دون التأثير على المخازن أو الحسابات، بانتظار المراجعة والاعتماد.'
@@ -126,6 +126,7 @@ class SaleController extends Controller
             'costCenter',
             'customer',
             'salesRepresentative',
+            'collectionRepresentative',
             'parentInvoice',
             'journalEntry',
             'user',
@@ -162,7 +163,7 @@ class SaleController extends Controller
             $updatedSale = $this->saleService->updateSale($sale, $request->validated(), $request->user()->id);
 
             // إعادة ترطيب العلاقات الأساسية بعد التعديل لمنع الكراش في الـ Resource
-            $updatedSale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'confirmer', 'treasury', 'bank']);
+            $updatedSale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'collectionRepresentative', 'user', 'confirmer', 'treasury', 'bank']);
 
             $message = $updatedSale->isDraft()
                 ? 'تم تحديث مسودة فاتورة المبيعات بنجاح.'
@@ -237,7 +238,7 @@ class SaleController extends Controller
         try {
             $confirmedSale = $this->saleService->confirmSale($sale, $request->user()->id);
 
-            $confirmedSale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'confirmer', 'treasury', 'bank', 'items.item', 'items.itemUnit.unit']);
+            $confirmedSale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'collectionRepresentative', 'user', 'confirmer', 'treasury', 'bank', 'items.item', 'items.itemUnit.unit']);
 
             return response()->json([
                 'success' => true,
@@ -279,7 +280,7 @@ class SaleController extends Controller
         );
 
         // 3. شحن الفاتورة بالعلاقات الجردية والتحليلية المعتمدة قبل الترحيل للواجهة الأمامية
-        $updatedSale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'items.item', 'items.itemUnit.unit', 'treasury', 'bank']);
+        $updatedSale->load(['store', 'costCenter', 'customer', 'salesRepresentative', 'collectionRepresentative', 'user', 'items.item', 'items.itemUnit.unit', 'treasury', 'bank']);
 
         // 4. إعادة الاستجابة الموحدة بنظام الحسابات المساعدة المتسق
         return response()->json([

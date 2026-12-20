@@ -97,9 +97,10 @@ class SalesRepresentativeController extends Controller
                 'name'            => trim((string) $validatedData['name']),
                 'phone'           => $validatedData['phone'] ?? null,
                 'email'           => $validatedData['email'] ?? null,
-                'territory'       => $validatedData['territory'] ?? null,
-                'commission_rate' => $validatedData['commission_rate'] ?? 0.00,
-                'account_id'      => $parentAccount->id,
+                'territory'             => $validatedData['territory'] ?? null,
+                'commission_rate'       => $validatedData['commission_rate'] ?? 0.00,
+                'sales_commission_rate' => $validatedData['sales_commission_rate'] ?? 0.00,
+                'account_id'            => $parentAccount->id,
                 'opening_balance' => 0.00,
                 'current_balance' => 0.00,
                 'is_active'       => array_key_exists('is_active', $validatedData) ? (bool) $validatedData['is_active'] : true,
@@ -191,11 +192,15 @@ class SalesRepresentativeController extends Controller
             })
             ->values();
 
-        // 2. مصادر العمولات: فواتير البيع والمرتجعات المؤكدة فقط
+        // 2. مصادر العمولات: فواتير البيع والمرتجعات المؤكدة (كمندوب بيع أو كمندوب تحصيل فوري)
+        $repId = (int) $salesRepresentative->id;
         $salesQuery = Sale::query()
             ->confirmed()
             ->with(['customer:id,name'])
-            ->where('sales_representative_id', $salesRepresentative->id)
+            ->where(function ($q) use ($repId) {
+                $q->where('sales_representative_id', $repId)
+                    ->orWhere('collection_representative_id', $repId);
+            })
             ->select([
                 'id',
                 'invoice_number',
@@ -205,6 +210,10 @@ class SalesRepresentativeController extends Controller
                 'grand_total',
                 'cash_amount',
                 'bank_amount',
+                'sales_representative_id',
+                'sales_commission_rate',
+                'sales_commission_amount',
+                'collection_representative_id',
                 'commission_rate',
                 'commission_amount',
                 'customer_id',
@@ -251,6 +260,8 @@ class SalesRepresentativeController extends Controller
         $totalSalesAmount = 0.0;
         $totalReturnsAmount = 0.0;
         $totalCollectedAmount = 0.0;
+        $earnedSalesCommission = 0.0;
+        $earnedCollectionCommission = 0.0;
         $earnedCommission = 0.0;
 
         $commissionItems = collect();
@@ -258,60 +269,107 @@ class SalesRepresentativeController extends Controller
         foreach ($sales as $sale) {
             $isReturn = $sale->invoice_type === 'return';
             $grandTotal = round((float) $sale->grand_total, 2);
+            $isSalesRep = (int) $sale->sales_representative_id === $repId;
+            $isCollectorRep = (int) $sale->collection_representative_id === $repId;
 
             if ($isReturn) {
-                $totalReturnsAmount += $grandTotal;
-                $collected = in_array($sale->payment_type, ['cash', 'card'], true) ? -$grandTotal : 0.0;
-                $signedCommission = -round((float) ($sale->commission_amount ?? 0), 2);
+                if ($isSalesRep) {
+                    $totalReturnsAmount += $grandTotal;
+                }
+                $collected = ($isCollectorRep && in_array($sale->payment_type, ['cash', 'card'], true)) ? -$grandTotal : 0.0;
+                $signedSalesComm = $isSalesRep ? -round((float) ($sale->sales_commission_amount ?? 0), 2) : 0.0;
+                $signedCollectionComm = $isCollectorRep ? -round((float) ($sale->commission_amount ?? 0), 2) : 0.0;
             } else {
-                $totalSalesAmount += $grandTotal;
-                if ($sale->cash_amount !== null || $sale->bank_amount !== null) {
-                    $collected = round((float) ($sale->cash_amount ?? 0) + (float) ($sale->bank_amount ?? 0), 2);
-                } elseif (in_array($sale->payment_type, ['cash', 'card'], true)) {
-                    $collected = $grandTotal;
+                if ($isSalesRep) {
+                    $totalSalesAmount += $grandTotal;
+                }
+                if ($isCollectorRep) {
+                    if ($sale->cash_amount !== null || $sale->bank_amount !== null) {
+                        $collected = round((float) ($sale->cash_amount ?? 0) + (float) ($sale->bank_amount ?? 0), 2);
+                    } elseif (in_array($sale->payment_type, ['cash', 'card'], true)) {
+                        $collected = $grandTotal;
+                    } else {
+                        $collected = 0.0;
+                    }
                 } else {
                     $collected = 0.0;
                 }
-                $signedCommission = round((float) ($sale->commission_amount ?? 0), 2);
+                $signedSalesComm = $isSalesRep ? round((float) ($sale->sales_commission_amount ?? 0), 2) : 0.0;
+                $signedCollectionComm = $isCollectorRep ? round((float) ($sale->commission_amount ?? 0), 2) : 0.0;
             }
 
+            $signedTotalComm = round($signedSalesComm + $signedCollectionComm, 2);
+
             $totalCollectedAmount += $collected;
-            $earnedCommission += $signedCommission;
+            $earnedSalesCommission += $signedSalesComm;
+            $earnedCollectionCommission += $signedCollectionComm;
+            $earnedCommission += $signedTotalComm;
+
+            if ($isSalesRep && $isCollectorRep) {
+                $commissionType = 'both';
+                $commissionTypeLbl = 'عمولة بيع + تحصيل فوري';
+            } elseif ($isSalesRep) {
+                $commissionType = 'sales';
+                $commissionTypeLbl = 'عمولة بيع (إصدار فاتورة)';
+            } else {
+                $commissionType = 'collection';
+                $commissionTypeLbl = 'عمولة تحصيل فوري';
+            }
+
+            $salesRateDisplay = $isSalesRep ? round((float) ($sale->sales_commission_rate ?? 0), 2) : 0.0;
+            $collectionRateDisplay = $isCollectorRep ? round((float) ($sale->commission_rate ?? 0), 2) : 0.0;
+            $effectiveRateDisplay = $isCollectorRep && !$isSalesRep
+                ? $collectionRateDisplay
+                : ($isSalesRep && !$isCollectorRep ? $salesRateDisplay : round($salesRateDisplay + $collectionRateDisplay, 2));
 
             $commissionItems->push([
-                'source_type'       => $isReturn ? 'return' : 'sale',
-                'source_type_lbl'   => $isReturn ? 'مرتجع مبيعات' : 'فاتورة مبيعات',
-                'source_id'         => $sale->id,
-                'document_number'   => $sale->invoice_number,
-                'date'              => $sale->invoice_date ? Carbon::parse($sale->invoice_date)->format('Y-m-d') : null,
-                'customer_name'     => $sale->customer?->name ?? 'عميل نقدي',
-                'invoice_total'     => $grandTotal,
-                'collected_amount'  => round($collected, 2),
-                'commission_rate'   => round((float) ($sale->commission_rate ?? 0), 2),
-                'commission_amount' => round($signedCommission, 2),
-                'notes'             => $sale->notes,
+                'source_type'                => $isReturn ? 'return' : 'sale',
+                'source_type_lbl'            => $isReturn ? 'مرتجع مبيعات' : 'فاتورة مبيعات',
+                'commission_type'            => $commissionType,
+                'commission_type_lbl'        => $commissionTypeLbl,
+                'source_id'                  => $sale->id,
+                'document_number'            => $sale->invoice_number,
+                'date'                       => $sale->invoice_date ? Carbon::parse($sale->invoice_date)->format('Y-m-d') : null,
+                'customer_name'              => $sale->customer?->name ?? 'عميل نقدي',
+                'invoice_total'              => $grandTotal,
+                'collected_amount'           => round($collected, 2),
+                'sales_commission_rate'      => $salesRateDisplay,
+                'sales_commission_amount'    => round($signedSalesComm, 2),
+                'collection_commission_rate' => $collectionRateDisplay,
+                'collection_commission_amount' => round($signedCollectionComm, 2),
+                'commission_rate'            => $effectiveRateDisplay,
+                'commission_amount'          => $signedTotalComm,
+                'notes'                      => $sale->notes,
             ]);
         }
 
         foreach ($receipts as $voucher) {
             $collected = round((float) $voucher->amount, 2);
             $comm = round((float) ($voucher->commission_amount ?? 0), 2);
+            $vRate = round((float) ($voucher->commission_rate ?? 0), 2);
 
             $totalCollectedAmount += $collected;
+            $earnedCollectionCommission += $comm;
             $earnedCommission += $comm;
 
             $commissionItems->push([
-                'source_type'       => 'receipt_voucher',
-                'source_type_lbl'   => 'سند قبض تحصيل',
-                'source_id'         => $voucher->id,
-                'document_number'   => $voucher->voucher_number,
-                'date'              => $voucher->voucher_date?->format('Y-m-d'),
-                'customer_name'     => $voucher->subLedger?->name ?? '-',
-                'invoice_total'     => $collected,
-                'collected_amount'  => $collected,
-                'commission_rate'   => round((float) ($voucher->commission_rate ?? 0), 2),
-                'commission_amount' => $comm,
-                'notes'             => $voucher->notes,
+                'source_type'                  => 'receipt_voucher',
+                'source_type_lbl'              => 'سند قبض تحصيل',
+                'commission_type'              => 'collection',
+                'commission_type_lbl'          => 'عمولة تحصيل (سند قبض)',
+                'source_id'                    => $voucher->id,
+                'document_number'              => $voucher->voucher_number,
+                'date'                         => $voucher->voucher_date?->format('Y-m-d'),
+                'customer_name'                => $voucher->subLedger?->name ?? '-',
+                'invoice_total'                => $collected,
+                'collected_amount'             => $collected,
+                'sales_commission_rate'        => 0.0,
+                'sales_commission_amount'      => 0.0,
+                'collection_commission_rate'   => $vRate,
+                'collection_commission_amount' => $comm,
+                'commission_rate'              => $vRate,
+                'commission_amount'            => $comm,
+                'notes'                        => $voucher->notes,
             ]);
         }
 
@@ -346,8 +404,10 @@ class SalesRepresentativeController extends Controller
                     'total_sales_amount'     => round($totalSalesAmount, 2),
                     'total_returns_amount'   => round($totalReturnsAmount, 2),
                     'net_sales'              => round($totalSalesAmount - $totalReturnsAmount, 2),
-                    'total_collected_amount' => round($totalCollectedAmount, 2),
-                    'earned_commission'      => round($earnedCommission, 2),
+                    'total_collected_amount'       => round($totalCollectedAmount, 2),
+                    'earned_sales_commission'      => round($earnedSalesCommission, 2),
+                    'earned_collection_commission' => round($earnedCollectionCommission, 2),
+                    'earned_commission'            => round($earnedCommission, 2),
                     'total_paid_out'         => $totalPaidOut,
                     'total_recovered'        => $totalRecovered,
                     'net_paid_out'           => round($totalPaidOut - $totalRecovered, 2),
@@ -384,6 +444,10 @@ class SalesRepresentativeController extends Controller
                 $updatePayload['commission_rate'] = $validatedData['commission_rate'] ?? 0.00;
             }
 
+            if (array_key_exists('sales_commission_rate', $validatedData)) {
+                $updatePayload['sales_commission_rate'] = $validatedData['sales_commission_rate'] ?? 0.00;
+            }
+
             if (array_key_exists('is_active', $validatedData)) {
                 $updatePayload['is_active'] = (bool) $validatedData['is_active'];
             }
@@ -412,6 +476,7 @@ class SalesRepresentativeController extends Controller
     public function destroy(SalesRepresentative $salesRepresentative): JsonResponse
     {
         $hasSales = $salesRepresentative->sales()->exists();
+        $hasCollectedSales = $salesRepresentative->collectedSales()->exists();
         $hasVouchers = $salesRepresentative->vouchers()->exists();
         $hasOperationalJournalLines = $salesRepresentative->journalLines()
             ->whereHas('journalEntry', function ($q) {
@@ -419,7 +484,7 @@ class SalesRepresentativeController extends Controller
             })
             ->exists();
 
-        if ($hasSales || $hasVouchers || $hasOperationalJournalLines) {
+        if ($hasSales || $hasCollectedSales || $hasVouchers || $hasOperationalJournalLines) {
             return response()->json([
                 'success' => false,
                 'message' => 'لا يمكن حذف مندوب المبيعات لوجود فواتير أو سندات أو حركات مالية مرتبطة به؛ يمكنك تعطيله بدلاً من الحذف.',

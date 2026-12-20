@@ -59,7 +59,7 @@ class SaleService
      */
     public function getPaginatedSales(array $filters = [], int $perPage = 15)
     {
-        $relations = ['store', 'costCenter', 'customer', 'salesRepresentative', 'user', 'confirmer', 'items.item', 'items.itemUnit.unit', 'treasury', 'bank'];
+        $relations = ['store', 'costCenter', 'customer', 'salesRepresentative', 'collectionRepresentative', 'user', 'confirmer', 'items.item', 'items.itemUnit.unit', 'treasury', 'bank'];
 
         if (Setting::get('inventory_enable_batches', false)) {
             $relations[] = 'items.batch';
@@ -106,6 +106,10 @@ class SaleService
 
         if (!empty($filters['sales_representative_id'])) {
             $query->where('sales_representative_id', $filters['sales_representative_id']);
+        }
+
+        if (!empty($filters['collection_representative_id'])) {
+            $query->where('collection_representative_id', $filters['collection_representative_id']);
         }
 
         if (!empty($filters['from_date'])) {
@@ -700,7 +704,7 @@ class SaleService
      */
     protected function saleDisplayRelations(): array
     {
-        $relations = ['items.itemUnit.unit', 'salesRepresentative', 'confirmer'];
+        $relations = ['items.itemUnit.unit', 'salesRepresentative', 'collectionRepresentative', 'confirmer'];
         if (Setting::get('inventory_enable_batches', false)) {
             $relations[] = 'items.batch';
             $relations[] = 'items.batchAllocations';
@@ -901,25 +905,39 @@ class SaleService
     }
 
     /**
-     * استنتاج مندوب المبيعات واحتساب لقطة عمولة التحصيل الفعلي على الفاتورة (تُعطّل بالكامل إذا كان النظام مغلقاً)
+     * استنتاج مندوب البيع ومندوب التحصيل الفوري واحتساب لقطتي عمولة عمل الفاتورة وعمولة التحصيل
+     * (تُعطّل بالكامل إذا كان نظام المناديب مغلقاً لضمان عزل العملاء القدامى)
      *
-     * @return array{sales_representative_id: int|null, commission_rate: float|null, commission_amount: float}
+     * @return array{
+     *     sales_representative_id: int|null,
+     *     sales_commission_rate: float|null,
+     *     sales_commission_amount: float,
+     *     collection_representative_id: int|null,
+     *     commission_rate: float|null,
+     *     commission_amount: float
+     * }
      */
     protected function resolveSalesRepresentativeCommission(array $saleData, ?Sale $existingSale = null): array
     {
         if (!Setting::get('sales_enable_representatives', false)) {
             if ($existingSale !== null) {
                 return [
-                    'sales_representative_id' => $existingSale->sales_representative_id,
-                    'commission_rate'         => $existingSale->commission_rate,
-                    'commission_amount'       => (float) ($existingSale->commission_amount ?? 0.00),
+                    'sales_representative_id'      => $existingSale->sales_representative_id,
+                    'sales_commission_rate'        => $existingSale->sales_commission_rate,
+                    'sales_commission_amount'      => (float) ($existingSale->sales_commission_amount ?? 0.00),
+                    'collection_representative_id' => $existingSale->collection_representative_id,
+                    'commission_rate'              => $existingSale->commission_rate,
+                    'commission_amount'            => (float) ($existingSale->commission_amount ?? 0.00),
                 ];
             }
 
             return [
-                'sales_representative_id' => null,
-                'commission_rate'         => null,
-                'commission_amount'       => 0.00,
+                'sales_representative_id'      => null,
+                'sales_commission_rate'        => null,
+                'sales_commission_amount'      => 0.00,
+                'collection_representative_id' => null,
+                'commission_rate'              => null,
+                'commission_amount'            => 0.00,
             ];
         }
 
@@ -930,43 +948,6 @@ class SaleService
         $parentSale = ($invoiceType === 'return' && !empty($parentId))
             ? Sale::find($parentId)
             : null;
-
-        if (array_key_exists('sales_representative_id', $saleData)) {
-            $repId = !empty($saleData['sales_representative_id']) ? (int) $saleData['sales_representative_id'] : null;
-        } elseif ($existingSale !== null) {
-            $repId = $existingSale->sales_representative_id;
-        } elseif ($parentSale && $parentSale->sales_representative_id) {
-            $repId = (int) $parentSale->sales_representative_id;
-        } else {
-            $repId = $customerId ? Customer::whereKey($customerId)->value('sales_representative_id') : null;
-            $repId = $repId ? (int) $repId : null;
-        }
-
-        if ($repId === null) {
-            return [
-                'sales_representative_id' => null,
-                'commission_rate'         => null,
-                'commission_amount'       => 0.00,
-            ];
-        }
-
-        $rep = SalesRepresentative::withTrashed()->find($repId);
-        if (!$rep) {
-            return [
-                'sales_representative_id' => null,
-                'commission_rate'         => null,
-                'commission_amount'       => 0.00,
-            ];
-        }
-
-        // الحفاظ على لقطة النسبة التاريخية عند تعديل الفاتورة أو عند إرجاع فاتورة بنفس المندوب
-        if ($existingSale && (int) $existingSale->sales_representative_id === $repId && $existingSale->commission_rate !== null) {
-            $rate = (float) $existingSale->commission_rate;
-        } elseif ($parentSale && (int) $parentSale->sales_representative_id === $repId && $parentSale->commission_rate !== null) {
-            $rate = (float) $parentSale->commission_rate;
-        } else {
-            $rate = (float) $rep->commission_rate;
-        }
 
         $grandTotal = round((float) ($saleData['grand_total'] ?? ($existingSale?->grand_total ?? 0)), 2);
         $paymentType = $saleData['payment_type'] ?? ($existingSale?->payment_type ?? 'cash');
@@ -981,18 +962,120 @@ class SaleService
                 $collectedAmount = in_array($paymentType, ['cash', 'card'], true) ? $grandTotal : 0.0;
             }
         } else {
-            // في المرتجع: تُعكس العمولة فقط على الجزء المسترد نقداً أو بنكياً للعميل
+            // في المرتجع: تُعكس عمولة التحصيل فقط على الجزء المسترد نقداً أو بنكياً للعميل
             $collectedAmount = in_array($paymentType, ['cash', 'card'], true) ? $grandTotal : 0.0;
         }
 
-        $commissionAmount = ($rate > 0 && $collectedAmount > 0)
-            ? round($collectedAmount * ($rate / 100), 2)
-            : 0.00;
+        // 1. تحديد مندوب إصدار الفاتورة واحتساب عمولة البيع على صافي الفاتورة (grand_total)
+        if (array_key_exists('sales_representative_id', $saleData)) {
+            $salesRepId = !empty($saleData['sales_representative_id']) ? (int) $saleData['sales_representative_id'] : null;
+        } elseif ($existingSale !== null) {
+            $salesRepId = $existingSale->sales_representative_id;
+        } elseif ($parentSale && $parentSale->sales_representative_id) {
+            $salesRepId = (int) $parentSale->sales_representative_id;
+        } else {
+            $salesRepId = $customerId ? Customer::whereKey($customerId)->value('sales_representative_id') : null;
+            $salesRepId = $salesRepId ? (int) $salesRepId : null;
+        }
+
+        $salesRep = $salesRepId ? SalesRepresentative::withTrashed()->find($salesRepId) : null;
+        if (!$salesRep) {
+            $salesRepId = null;
+        }
+
+        $salesRate = null;
+        $salesCommissionAmount = 0.00;
+
+        if ($salesRepId !== null && $salesRep) {
+            if ($existingSale !== null && (int) $existingSale->sales_representative_id === $salesRepId) {
+                if ($existingSale->sales_commission_rate !== null) {
+                    $salesRate = (float) $existingSale->sales_commission_rate;
+                } elseif ($existingSale->isConfirmed()) {
+                    // فاتورة مؤكدة قديمة قبل تطبيق عمولة البيع: نحافظ على عدم فرض عمولة بيع بأثر رجعي
+                    $salesRate = 0.00;
+                } else {
+                    $salesRate = (float) ($salesRep->sales_commission_rate ?? 0.00);
+                }
+            } elseif ($parentSale !== null && (int) $parentSale->sales_representative_id === $salesRepId) {
+                // في المرتجع: نلتزم بلقطة نسبة البيع في الفاتورة الأصلية (وإذا كانت قديمة بدون عمولة بيع فتكون 0)
+                $salesRate = $parentSale->sales_commission_rate !== null
+                    ? (float) $parentSale->sales_commission_rate
+                    : 0.00;
+            } else {
+                $salesRate = (float) ($salesRep->sales_commission_rate ?? 0.00);
+            }
+
+            $salesRate = round($salesRate, 2);
+            $salesCommissionAmount = ($salesRate > 0 && $grandTotal > 0)
+                ? round($grandTotal * ($salesRate / 100), 2)
+                : 0.00;
+        }
+
+        // 2. تحديد مندوب التحصيل الفوري واحتساب عمولة التحصيل على المبلغ المحصّل فعلياً داخل الفاتورة فقط
+        $collectionRepId = null;
+        $collectionRate = null;
+        $collectionCommissionAmount = 0.00;
+
+        if ($collectedAmount > 0) {
+            if (array_key_exists('collection_representative_id', $saleData)) {
+                $collectionRepId = !empty($saleData['collection_representative_id'])
+                    ? (int) $saleData['collection_representative_id']
+                    : null;
+            } elseif ($existingSale !== null) {
+                if ($existingSale->collection_representative_id !== null) {
+                    if (
+                        (int) $existingSale->collection_representative_id === (int) $existingSale->sales_representative_id
+                        && $salesRepId !== (int) $existingSale->sales_representative_id
+                    ) {
+                        $collectionRepId = $salesRepId;
+                    } else {
+                        $collectionRepId = (int) $existingSale->collection_representative_id;
+                    }
+                } else {
+                    $collectionRepId = $salesRepId;
+                }
+            } elseif ($parentSale !== null) {
+                $parentCollectorId = $parentSale->collection_representative_id ?? $parentSale->sales_representative_id;
+                $collectionRepId = $parentCollectorId ? (int) $parentCollectorId : null;
+            } else {
+                $collectionRepId = $salesRepId;
+            }
+
+            $collectorRep = $collectionRepId ? SalesRepresentative::withTrashed()->find($collectionRepId) : null;
+            if (!$collectorRep) {
+                $collectionRepId = null;
+            }
+
+            if ($collectionRepId !== null && $collectorRep) {
+                $existingCollectorId = $existingSale
+                    ? ($existingSale->collection_representative_id ?? $existingSale->sales_representative_id)
+                    : null;
+                $parentCollectorId = $parentSale
+                    ? ($parentSale->collection_representative_id ?? $parentSale->sales_representative_id)
+                    : null;
+
+                if ($existingSale !== null && (int) $existingCollectorId === $collectionRepId && $existingSale->commission_rate !== null) {
+                    $collectionRate = (float) $existingSale->commission_rate;
+                } elseif ($parentSale !== null && (int) $parentCollectorId === $collectionRepId && $parentSale->commission_rate !== null) {
+                    $collectionRate = (float) $parentSale->commission_rate;
+                } else {
+                    $collectionRate = (float) ($collectorRep->commission_rate ?? 0.00);
+                }
+
+                $collectionRate = round($collectionRate, 2);
+                $collectionCommissionAmount = ($collectionRate > 0 && $collectedAmount > 0)
+                    ? round($collectedAmount * ($collectionRate / 100), 2)
+                    : 0.00;
+            }
+        }
 
         return [
-            'sales_representative_id' => $repId,
-            'commission_rate'         => round($rate, 2),
-            'commission_amount'       => $commissionAmount,
+            'sales_representative_id'      => $salesRepId,
+            'sales_commission_rate'        => $salesRate,
+            'sales_commission_amount'      => $salesCommissionAmount,
+            'collection_representative_id' => $collectionRepId,
+            'commission_rate'              => $collectionRate,
+            'commission_amount'            => $collectionCommissionAmount,
         ];
     }
 
@@ -1134,28 +1217,56 @@ class SaleService
                 ];
             }
 
-            if ($sale->sales_representative_id && (float) $sale->commission_amount > 0) {
+            $salesCommissionAmount = round((float) ($sale->sales_commission_amount ?? 0), 2);
+            $collectionCommissionAmount = round((float) ($sale->commission_amount ?? 0), 2);
+            $collectorRepId = $sale->collection_representative_id ?? $sale->sales_representative_id;
+
+            $hasSalesCommission = $sale->sales_representative_id && $salesCommissionAmount > 0;
+            $hasCollectionCommission = $collectorRepId && $collectionCommissionAmount > 0;
+
+            if ($hasSalesCommission || $hasCollectionCommission) {
                 $repLedgerAccount = Account::where('code', Account::CODE_SALES_REPS_LEDGER)->firstOrFail();
                 $repExpenseAccount = Account::where('code', Account::CODE_SALES_REP_COMMISSIONS)->firstOrFail();
-                $commissionAmount = round((float) $sale->commission_amount, 2);
 
-                $lines[] = [
-                    'account_id'      => $repExpenseAccount->id,
-                    'cost_center_id'  => $sale->cost_center_id,
-                    'sub_ledger_type' => null,
-                    'sub_ledger_id'   => null,
-                    'debit'           => $commissionAmount,
-                    'credit'          => 0.00,
-                    'line_notes'      => 'مصروف عمولة تحصيل مندوب مبيعات لفاتورة رقم: ' . $sale->invoice_number,
-                ];
-                $lines[] = [
-                    'account_id'      => $repLedgerAccount->id,
-                    'sub_ledger_type' => SalesRepresentative::class,
-                    'sub_ledger_id'   => $sale->sales_representative_id,
-                    'debit'           => 0.00,
-                    'credit'          => $commissionAmount,
-                    'line_notes'      => 'استحقاق عمولة تحصيل بموجب فاتورة مبيعات رقم: ' . $sale->invoice_number,
-                ];
+                if ($hasSalesCommission) {
+                    $lines[] = [
+                        'account_id'      => $repExpenseAccount->id,
+                        'cost_center_id'  => $sale->cost_center_id,
+                        'sub_ledger_type' => null,
+                        'sub_ledger_id'   => null,
+                        'debit'           => $salesCommissionAmount,
+                        'credit'          => 0.00,
+                        'line_notes'      => 'مصروف عمولة بيع (إصدار فاتورة) مندوب مبيعات لفاتورة رقم: ' . $sale->invoice_number,
+                    ];
+                    $lines[] = [
+                        'account_id'      => $repLedgerAccount->id,
+                        'sub_ledger_type' => SalesRepresentative::class,
+                        'sub_ledger_id'   => $sale->sales_representative_id,
+                        'debit'           => 0.00,
+                        'credit'          => $salesCommissionAmount,
+                        'line_notes'      => 'استحقاق عمولة بيع بموجب فاتورة مبيعات رقم: ' . $sale->invoice_number,
+                    ];
+                }
+
+                if ($hasCollectionCommission) {
+                    $lines[] = [
+                        'account_id'      => $repExpenseAccount->id,
+                        'cost_center_id'  => $sale->cost_center_id,
+                        'sub_ledger_type' => null,
+                        'sub_ledger_id'   => null,
+                        'debit'           => $collectionCommissionAmount,
+                        'credit'          => 0.00,
+                        'line_notes'      => 'مصروف عمولة تحصيل مندوب مبيعات لفاتورة رقم: ' . $sale->invoice_number,
+                    ];
+                    $lines[] = [
+                        'account_id'      => $repLedgerAccount->id,
+                        'sub_ledger_type' => SalesRepresentative::class,
+                        'sub_ledger_id'   => $collectorRepId,
+                        'debit'           => 0.00,
+                        'credit'          => $collectionCommissionAmount,
+                        'line_notes'      => 'استحقاق عمولة تحصيل بموجب فاتورة مبيعات رقم: ' . $sale->invoice_number,
+                    ];
+                }
             }
         } else {
             $lines[] = [
@@ -1217,28 +1328,56 @@ class SaleService
                 ];
             }
 
-            if ($sale->sales_representative_id && (float) $sale->commission_amount > 0) {
+            $salesCommissionAmount = round((float) ($sale->sales_commission_amount ?? 0), 2);
+            $collectionCommissionAmount = round((float) ($sale->commission_amount ?? 0), 2);
+            $collectorRepId = $sale->collection_representative_id ?? $sale->sales_representative_id;
+
+            $hasSalesCommission = $sale->sales_representative_id && $salesCommissionAmount > 0;
+            $hasCollectionCommission = $collectorRepId && $collectionCommissionAmount > 0;
+
+            if ($hasSalesCommission || $hasCollectionCommission) {
                 $repLedgerAccount = Account::where('code', Account::CODE_SALES_REPS_LEDGER)->firstOrFail();
                 $repExpenseAccount = Account::where('code', Account::CODE_SALES_REP_COMMISSIONS)->firstOrFail();
-                $commissionAmount = round((float) $sale->commission_amount, 2);
 
-                $lines[] = [
-                    'account_id'      => $repLedgerAccount->id,
-                    'sub_ledger_type' => SalesRepresentative::class,
-                    'sub_ledger_id'   => $sale->sales_representative_id,
-                    'debit'           => $commissionAmount,
-                    'credit'          => 0.00,
-                    'line_notes'      => 'عكس عمولة تحصيل بموجب مرتجع مبيعات نقدي/بنكي رقم: ' . $sale->invoice_number,
-                ];
-                $lines[] = [
-                    'account_id'      => $repExpenseAccount->id,
-                    'cost_center_id'  => $sale->cost_center_id,
-                    'sub_ledger_type' => null,
-                    'sub_ledger_id'   => null,
-                    'debit'           => 0.00,
-                    'credit'          => $commissionAmount,
-                    'line_notes'      => 'تخفيض مصروف عمولات مناديب المبيعات بموجب مرتجع رقم: ' . $sale->invoice_number,
-                ];
+                if ($hasSalesCommission) {
+                    $lines[] = [
+                        'account_id'      => $repLedgerAccount->id,
+                        'sub_ledger_type' => SalesRepresentative::class,
+                        'sub_ledger_id'   => $sale->sales_representative_id,
+                        'debit'           => $salesCommissionAmount,
+                        'credit'          => 0.00,
+                        'line_notes'      => 'عكس عمولة بيع بموجب مرتجع مبيعات رقم: ' . $sale->invoice_number,
+                    ];
+                    $lines[] = [
+                        'account_id'      => $repExpenseAccount->id,
+                        'cost_center_id'  => $sale->cost_center_id,
+                        'sub_ledger_type' => null,
+                        'sub_ledger_id'   => null,
+                        'debit'           => 0.00,
+                        'credit'          => $salesCommissionAmount,
+                        'line_notes'      => 'تخفيض مصروف عمولة بيع بموجب مرتجع مبيعات رقم: ' . $sale->invoice_number,
+                    ];
+                }
+
+                if ($hasCollectionCommission) {
+                    $lines[] = [
+                        'account_id'      => $repLedgerAccount->id,
+                        'sub_ledger_type' => SalesRepresentative::class,
+                        'sub_ledger_id'   => $collectorRepId,
+                        'debit'           => $collectionCommissionAmount,
+                        'credit'          => 0.00,
+                        'line_notes'      => 'عكس عمولة تحصيل بموجب مرتجع مبيعات نقدي/بنكي رقم: ' . $sale->invoice_number,
+                    ];
+                    $lines[] = [
+                        'account_id'      => $repExpenseAccount->id,
+                        'cost_center_id'  => $sale->cost_center_id,
+                        'sub_ledger_type' => null,
+                        'sub_ledger_id'   => null,
+                        'debit'           => 0.00,
+                        'credit'          => $collectionCommissionAmount,
+                        'line_notes'      => 'تخفيض مصروف عمولات مناديب المبيعات بموجب مرتجع رقم: ' . $sale->invoice_number,
+                    ];
+                }
             }
         }
 

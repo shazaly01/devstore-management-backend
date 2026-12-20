@@ -42,6 +42,9 @@ class Sale extends Model
         'bank_amount',
         'customer_id',
         'sales_representative_id',
+        'sales_commission_rate',
+        'sales_commission_amount',
+        'collection_representative_id',
         'commission_rate',
         'commission_amount',
         'user_id',
@@ -78,9 +81,12 @@ class Sale extends Model
         'grand_total'          => 'float',
         'cash_amount'             => 'decimal:2',
         'bank_amount'             => 'decimal:2',
-        'sales_representative_id' => 'integer',
-        'commission_rate'         => 'float',
-        'commission_amount'       => 'float',
+        'sales_representative_id'      => 'integer',
+        'sales_commission_rate'        => 'float',
+        'sales_commission_amount'      => 'float',
+        'collection_representative_id' => 'integer',
+        'commission_rate'              => 'float',
+        'commission_amount'            => 'float',
         'designer_id'             => 'integer',
         'designer_meter_price' => 'float',
         'design_commission'    => 'float',
@@ -187,11 +193,19 @@ class Sale extends Model
     }
 
     /**
-     * مندوب المبيعات المرتبط بالفاتورة (اختياري)
+     * مندوب المبيعات المرتبط بالفاتورة كمندوب إصدار/بيع (اختياري)
      */
     public function salesRepresentative(): BelongsTo
     {
         return $this->belongsTo(SalesRepresentative::class, 'sales_representative_id');
+    }
+
+    /**
+     * مندوب التحصيل الفوري المرتبط بالجزء النقدي/البنكي المدفوع داخل الفاتورة (اختياري)
+     */
+    public function collectionRepresentative(): BelongsTo
+    {
+        return $this->belongsTo(SalesRepresentative::class, 'collection_representative_id');
     }
 
     public function user(): BelongsTo

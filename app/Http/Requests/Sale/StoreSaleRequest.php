@@ -122,9 +122,10 @@ class StoreSaleRequest extends FormRequest
             ],
 
             // معلومات العميل والتاريخ
-            'customer_id'             => ['required', 'exists:customers,id'],
-            'sales_representative_id' => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
-            'invoice_date'            => ['required', 'date'],
+            'customer_id'                  => ['required', 'exists:customers,id'],
+            'sales_representative_id'      => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
+            'collection_representative_id' => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
+            'invoice_date'                 => ['required', 'date'],
 
             // تُبقى طريقة الدفع لأجل التوافق مع الفواتير والطلبات القديمة.
             'payment_type'       => ['required', Rule::in(['cash', 'card', 'credit'])],
@@ -184,6 +185,13 @@ class StoreSaleRequest extends FormRequest
                 $rep = SalesRepresentative::find($this->input('sales_representative_id'));
                 if ($rep && !$rep->is_active) {
                     $validator->errors()->add('sales_representative_id', 'مندوب المبيعات المحدد غير مفعل حالياً.');
+                }
+            }
+
+            if ($this->filled('collection_representative_id') && Setting::get('sales_enable_representatives', false)) {
+                $collectorRep = SalesRepresentative::find($this->input('collection_representative_id'));
+                if ($collectorRep && !$collectorRep->is_active) {
+                    $validator->errors()->add('collection_representative_id', 'مندوب التحصيل المحدد غير مفعل حالياً.');
                 }
             }
 
@@ -608,8 +616,9 @@ class StoreSaleRequest extends FormRequest
             'bank_id'                 => 'الحساب البنكي المستلم',
             'cash_amount'             => 'المبلغ النقدي المدفوع',
             'bank_amount'             => 'المبلغ البنكي المدفوع',
-            'customer_id'             => 'حساب العميل',
-            'sales_representative_id' => 'مندوب المبيعات',
+            'customer_id'                  => 'حساب العميل',
+            'sales_representative_id'      => 'مندوب المبيعات',
+            'collection_representative_id' => 'مندوب التحصيل',
             'sale_type'               => 'نوع حركة البيع (داخلي / خارجي)',
             'customer_name_text'      => 'اسم العميل الخارجي (النصي)',
             'invoice_date'            => 'تاريخ الفاتورة',

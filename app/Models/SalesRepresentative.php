@@ -23,6 +23,7 @@ class SalesRepresentative extends Model
         'email',
         'territory',
         'commission_rate',
+        'sales_commission_rate',
         'account_id',
         'opening_balance',
         'current_balance',
@@ -31,11 +32,12 @@ class SalesRepresentative extends Model
     ];
 
     protected $casts = [
-        'commission_rate' => 'decimal:2',
-        'account_id'      => 'integer',
-        'opening_balance' => 'decimal:2',
-        'current_balance' => 'decimal:2',
-        'is_active'       => 'boolean',
+        'commission_rate'       => 'decimal:2',
+        'sales_commission_rate' => 'decimal:2',
+        'account_id'            => 'integer',
+        'opening_balance'       => 'decimal:2',
+        'current_balance'       => 'decimal:2',
+        'is_active'             => 'boolean',
     ];
 
     /**
@@ -84,11 +86,19 @@ class SalesRepresentative extends Model
     }
 
     /**
-     * فواتير المبيعات والمرتجعات المرتبطة بهذا المندوب
+     * فواتير المبيعات والمرتجعات المرتبطة بهذا المندوب (كمندوب بيع/إصدار)
      */
     public function sales(): HasMany
     {
         return $this->hasMany(Sale::class, 'sales_representative_id');
+    }
+
+    /**
+     * فواتير المبيعات والمرتجعات التي قام هذا المندوب بالتحصيل الفوري فيها
+     */
+    public function collectedSales(): HasMany
+    {
+        return $this->hasMany(Sale::class, 'collection_representative_id');
     }
 
     /**
