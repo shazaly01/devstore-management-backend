@@ -358,7 +358,7 @@ class SequenceServiceTest extends TestCase
     public function test_closed_fiscal_year_rollback_does_not_waste_sequence_numbers_and_seeder_is_idempotent(): void
     {
         $this->seed(SequenceSeeder::class);
-        $this->assertSame(7, Sequence::count());
+        $this->assertSame(8, Sequence::count());
 
         FiscalYear::create([
             'name'       => '2025 المغلقة',

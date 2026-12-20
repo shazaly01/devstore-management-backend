@@ -2,7 +2,10 @@
 
 namespace App\Http\Requests\Store;
 
+use App\Models\CostCenter;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class UpdateWarehouseRequest extends FormRequest
 {
@@ -20,8 +23,44 @@ class UpdateWarehouseRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'name'      => ['required', 'string', 'max:255'],
-            'location'  => ['nullable', 'string', 'max:255'],
+            'name'           => ['required', 'string', 'max:255'],
+            'location'       => ['nullable', 'string', 'max:255'],
+            'cost_center_id' => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
+        ];
+    }
+
+    /**
+     * التحقق من أن مركز التكلفة الجديد (إن تم تغييره) نشط وطرفي بدون فروع
+     */
+    public function after(): array
+    {
+        return [
+            function (Validator $validator) {
+                if (!$this->has('cost_center_id')) {
+                    return;
+                }
+
+                $costCenterId = $this->input('cost_center_id');
+                if (empty($costCenterId)) {
+                    return;
+                }
+
+                $store = $this->route('store');
+                if ($store && (int) $store->cost_center_id === (int) $costCenterId) {
+                    return;
+                }
+
+                $costCenter = CostCenter::find((int) $costCenterId);
+                if (!$costCenter) {
+                    return;
+                }
+
+                if (!$costCenter->is_active) {
+                    $validator->errors()->add('cost_center_id', 'مركز التكلفة المحدد غير مفعل حالياً.');
+                } elseif ($costCenter->hasChildren()) {
+                    $validator->errors()->add('cost_center_id', 'لا يمكن ربط المخزن بمركز تكلفة رئيسي له فروع. يرجى اختيار مركز فرعي نهائي.');
+                }
+            },
         ];
     }
 
@@ -38,6 +77,8 @@ class UpdateWarehouseRequest extends FormRequest
             'location.max'      => 'الموقع طويل جداً، الحد الأقصى 255 حرفاً.',
             'is_active.required'=> 'حالة نشاط المخزن مطلوبة لتحديد إمكانية التوريد والصرف.',
             'is_active.boolean' => 'يجب أن تكون حالة النشاط (مفعل أو معطل) فقط.',
+            'cost_center_id.integer' => 'معرف مركز التكلفة غير صالح.',
+            'cost_center_id.exists'  => 'مركز التكلفة المحدد غير موجود في النظام.',
         ];
     }
 }

@@ -27,7 +27,7 @@ class StoreController extends Controller
         $scopedStoreId = $request->user()?->scopedStoreId();
 
         // [تعديل]: تم إضافة with('account') لجلب بيانات حساب المخزون الرئيسي الثابت (1104) في جدول العرض
-        $stores = Store::with('account')
+        $stores = Store::with(['account', 'costCenter'])
                        ->when($scopedStoreId, fn ($q) => $q->where('id', $scopedStoreId))
                        ->withSum('journalLines', 'debit')
                        ->withSum('journalLines', 'credit')
@@ -52,14 +52,15 @@ class StoreController extends Controller
 
         // إنشاء سجل المخزن في جدول المخازن فقط وربطه بالحساب التجميعي الثابت
         $store = Store::create([
-            'name'       => $validatedData['name'],
-            'location'   => $validatedData['location'] ?? null,
-            'account_id' => $parentAccount->id, // يصب في حساب المخزون الرئيسي مباشرة
-            'is_active'  => true,
+            'name'           => $validatedData['name'],
+            'location'       => $validatedData['location'] ?? null,
+            'account_id'     => $parentAccount->id, // يصب في حساب المخزون الرئيسي مباشرة
+            'cost_center_id' => $validatedData['cost_center_id'] ?? null,
+            'is_active'      => true,
         ]);
 
         // [تعديل]: جلب علاقة الحساب فوراً بعد الحفظ لتضمينها في الـ Resource الراجع للاستجابة الفورية في الواجهة
-        $store->load('account');
+        $store->load(['account', 'costCenter']);
 
         return response()->json([
             'success' => true,
@@ -76,7 +77,7 @@ class StoreController extends Controller
         $this->assertUserCanAccessStore($request, $store);
 
         // [تعديل]: تم إضافة load('account') لضمان عدم فقدان بيانات الحساب المالي عند عرض بيانات مخزن واحد
-        $store->load('account')
+        $store->load(['account', 'costCenter'])
               ->loadSum('journalLines', 'debit')
               ->loadSum('journalLines', 'credit');
 
@@ -96,7 +97,7 @@ class StoreController extends Controller
         $store->update($request->validated());
 
         // [تعديل]: تم إضافة load('account') لضمان رجوع كائن الحساب في الـ Resource وتفادي ظهور القيمة فارغة بعد التحديث في الواجهة
-        $store->load('account')
+        $store->load(['account', 'costCenter'])
               ->loadSum('journalLines', 'debit')
               ->loadSum('journalLines', 'credit');
 

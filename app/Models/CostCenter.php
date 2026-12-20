@@ -91,6 +91,30 @@ class CostCenter extends Model
     }
 
     /**
+     * المخازن المرتبطة بمركز التكلفة
+     */
+    public function stores(): HasMany
+    {
+        return $this->hasMany(Store::class, 'cost_center_id');
+    }
+
+    /**
+     * سندات التحويل المخزني الصادرة من هذا المركز
+     */
+    public function outgoingStockTransfers(): HasMany
+    {
+        return $this->hasMany(StockTransfer::class, 'from_cost_center_id');
+    }
+
+    /**
+     * سندات التحويل المخزني الواردة إلى هذا المركز
+     */
+    public function incomingStockTransfers(): HasMany
+    {
+        return $this->hasMany(StockTransfer::class, 'to_cost_center_id');
+    }
+
+    /**
      * التحقق من وجود مركز تكلفة طرفي نشط واحد على الأقل في النظام (لتفعيل الإلزام تلقائياً)
      */
     public static function hasActiveLeafCenters(): bool
@@ -118,14 +142,17 @@ class CostCenter extends Model
     }
 
     /**
-     * التحقق من وجود حركات مالية أو مستندات مرتبطة بمركز التكلفة
+     * التحقق من وجود حركات مالية أو مستندات أو مخازن مرتبطة بمركز التكلفة
      */
     public function hasLinkedTransactions(): bool
     {
         return $this->journalLines()->exists()
             || $this->vouchers()->exists()
             || $this->sales()->exists()
-            || $this->purchases()->exists();
+            || $this->purchases()->exists()
+            || $this->stores()->exists()
+            || $this->outgoingStockTransfers()->exists()
+            || $this->incomingStockTransfers()->exists();
     }
 
     /**

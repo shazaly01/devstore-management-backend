@@ -15,11 +15,13 @@ class Store extends Model
         'name',
         'location',
         'account_id',
+        'cost_center_id',
         'is_active',
     ];
 
     protected $casts = [
-        'is_active' => 'boolean',
+        'cost_center_id' => 'integer',
+        'is_active'      => 'boolean',
     ];
 
     /**
@@ -28,6 +30,14 @@ class Store extends Model
     public function account(): BelongsTo
     {
         return $this->belongsTo(Account::class, 'account_id');
+    }
+
+    /**
+     * مركز التكلفة المرتبط بهذا المخزن (اختياري؛ يُستنتج تلقائياً في قيود التحويل المخزني)
+     */
+    public function costCenter(): BelongsTo
+    {
+        return $this->belongsTo(CostCenter::class, 'cost_center_id');
     }
 
     /**

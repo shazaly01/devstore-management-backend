@@ -91,6 +91,9 @@ class PermissionSeeder extends Seeder
             // إدارة التسويات الجردية المخزنية
             'stock_adjustment.view', 'stock_adjustment.create', 'stock_adjustment.update', 'stock_adjustment.delete',
 
+            // إدارة التحويلات بين المخازن (مع فصل صلاحية المسودة والاعتماد)
+            'stock_transfer.view', 'stock_transfer.create', 'stock_transfer.draft', 'stock_transfer.confirm', 'stock_transfer.update', 'stock_transfer.delete',
+
             // بضاعة أول المدة (الأرصدة الافتتاحية للمخزن)
             'opening_stock.view', 'opening_stock.create', 'opening_stock.update', 'opening_stock.delete',
 

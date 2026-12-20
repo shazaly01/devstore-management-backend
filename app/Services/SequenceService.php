@@ -63,6 +63,12 @@ class SequenceService
             'table'           => 'journal_entries',
             'column'          => 'entry_number',
         ],
+        Sequence::MODEL_STOCK_TRANSFER => [
+            'format'          => '{PREFIX}-TRF-{Y}-{00000}',
+            'reset_frequency' => Sequence::RESET_YEARLY,
+            'table'           => 'stock_transfers',
+            'column'          => 'transfer_number',
+        ],
     ];
 
     /**

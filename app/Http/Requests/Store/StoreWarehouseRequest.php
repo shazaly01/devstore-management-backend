@@ -2,7 +2,10 @@
 
 namespace App\Http\Requests\Store;
 
+use App\Models\CostCenter;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class StoreWarehouseRequest extends FormRequest
 {
@@ -22,6 +25,33 @@ class StoreWarehouseRequest extends FormRequest
         return [
             'name'            => ['required', 'string', 'max:255'],
             'location'        => ['nullable', 'string', 'max:255'],
+            'cost_center_id'  => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
+        ];
+    }
+
+    /**
+     * التحقق من أن مركز التكلفة المختار (إن وُجد) نشط وطرفي بدون فروع
+     */
+    public function after(): array
+    {
+        return [
+            function (Validator $validator) {
+                $costCenterId = $this->input('cost_center_id');
+                if (empty($costCenterId)) {
+                    return;
+                }
+
+                $costCenter = CostCenter::find((int) $costCenterId);
+                if (!$costCenter) {
+                    return;
+                }
+
+                if (!$costCenter->is_active) {
+                    $validator->errors()->add('cost_center_id', 'مركز التكلفة المحدد غير مفعل حالياً.');
+                } elseif ($costCenter->hasChildren()) {
+                    $validator->errors()->add('cost_center_id', 'لا يمكن ربط المخزن بمركز تكلفة رئيسي له فروع. يرجى اختيار مركز فرعي نهائي.');
+                }
+            },
         ];
     }
 
@@ -36,6 +66,8 @@ class StoreWarehouseRequest extends FormRequest
             'name.max'                 => 'اسم المخزن طويل جداً، الحد الأقصى 255 حرفاً.',
             'location.string'          => 'يجب أن يكون عنوان الموقع نصاً صحيحاً.',
             'location.max'             => 'الموقع طويل جداً، الحد الأقصى 255 حرفاً.',
+            'cost_center_id.integer'   => 'معرف مركز التكلفة غير صالح.',
+            'cost_center_id.exists'    => 'مركز التكلفة المحدد غير موجود في النظام.',
         ];
     }
 }

@@ -80,4 +80,12 @@ class JournalEntry extends Model
     {
         return $this->hasOne(Voucher::class, 'journal_entry_id');
     }
+
+    /**
+     * علاقة عكسية لجلب سند التحويل المخزني المرتبط بهذا القيد إن وجد
+     */
+    public function stockTransfer(): HasOne
+    {
+        return $this->hasOne(StockTransfer::class, 'journal_entry_id');
+    }
 }

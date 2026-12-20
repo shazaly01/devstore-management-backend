@@ -314,6 +314,103 @@ class BatchStockService
     }
 
     /**
+     * تخصيص كميات التحويل بين المخازن:
+     * - عند اختيار تشغيلة يدوياً: يُسمح بنقلها حتى لو كانت منتهية الصلاحية أو موقوفة (مثل التحويل لمخزن المرتجعات أو الإتلاف).
+     * - عند التخصيص التلقائي: تُختار التشغيلات النشطة الصالحة فقط بترتيب FEFO (الأقرب انتهاءً أولاً).
+     *
+     * @return array<int, array{batch: ItemBatch, base_quantity: float}>
+     */
+    public function allocateForTransfer(
+        int $itemId,
+        int $fromStoreId,
+        float $requiredBaseQty,
+        ?int $preferredBatchId = null,
+        ?string $referenceDate = null
+    ): array {
+        $refDate = $referenceDate
+            ? Carbon::parse($referenceDate)->toDateString()
+            : Carbon::today()->toDateString();
+
+        $itemName = Item::where('id', $itemId)->value('name') ?? "صنف رقم {$itemId}";
+
+        // 1. حالة الاختيار اليدوي لتشغيلة محددة (يشمل التشغيلات المنتهية أو الموقوفة لإتاحة نقلها لمخزن التوالف/المرتجعات)
+        if ($preferredBatchId !== null) {
+            /** @var ItemBatch|null $batch */
+            $batch = ItemBatch::where('id', $preferredBatchId)
+                ->where('item_id', $itemId)
+                ->where('store_id', $fromStoreId)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$batch) {
+                throw ValidationException::withMessages([
+                    'items' => ["التشغيلة المحددة للصنف [{$itemName}] غير موجودة في المخزن المُرسل."],
+                ]);
+            }
+
+            $availableQty = (float) $batch->current_quantity;
+            if (($availableQty + self::EPSILON) < $requiredBaseQty) {
+                throw ValidationException::withMessages([
+                    'items' => [
+                        "الرصيد المتوفر في التشغيلة [{$batch->batch_number}] للصنف [{$itemName}] هو ({$availableQty}) بالوحدة الأساسية، والكمية المطلوبة للتحويل ({$requiredBaseQty})."
+                    ],
+                ]);
+            }
+
+            return [
+                [
+                    'batch'         => $batch,
+                    'base_quantity' => round($requiredBaseQty, 4),
+                ],
+            ];
+        }
+
+        // 2. حالة التخصيص التلقائي FEFO من التشغيلات النشطة غير المنتهية الصلاحية فقط
+        /** @var Collection<int, ItemBatch> $batches */
+        $batches = ItemBatch::where('item_id', $itemId)
+            ->where('store_id', $fromStoreId)
+            ->where('is_active', true)
+            ->where('current_quantity', '>', self::EPSILON)
+            ->whereDate('expiry_date', '>=', $refDate)
+            ->fefoOrder()
+            ->lockForUpdate()
+            ->get();
+
+        $remaining = round($requiredBaseQty, 4);
+        $allocations = [];
+
+        foreach ($batches as $batch) {
+            if ($remaining <= self::EPSILON) {
+                break;
+            }
+
+            $usableQty = (float) $batch->current_quantity;
+            if ($usableQty <= self::EPSILON) {
+                continue;
+            }
+
+            $take = min($remaining, $usableQty);
+            $allocations[] = [
+                'batch'         => $batch,
+                'base_quantity' => round($take, 4),
+            ];
+
+            $remaining = round($remaining - $take, 4);
+        }
+
+        if ($remaining > self::EPSILON) {
+            $totalUsable = round($requiredBaseQty - $remaining, 4);
+            throw ValidationException::withMessages([
+                'items' => [
+                    "عفواً، الرصيد الصالح المتوفر في التشغيلات النشطة للصنف [{$itemName}] بالمخزن المُرسل هو ({$totalUsable}) بالوحدة الأساسية فقط، والكمية المطلوبة للتحويل ({$requiredBaseQty}). لنقل تشغيلة منتهية أو موقوفة يرجى اختيارها يدوياً."
+                ],
+            ]);
+        }
+
+        return $allocations;
+    }
+
+    /**
      * تحديد توزيعات مرتجع المبيعات على التشغيلات (يدوياً أو تلقائياً عكس ترتيب FEFO من الفاتورة الأصلية)
      *
      * @param  array<int, float>  $alreadyReturnedByBatch  كميات أساسية مُرجعة مسبقاً لكل item_batch_id

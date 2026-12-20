@@ -1,0 +1,240 @@
+<?php
+
+namespace App\Http\Requests\StockTransfer;
+
+use App\Models\Item;
+use App\Models\ItemBatch;
+use App\Models\ItemUnit;
+use App\Models\Setting;
+use App\Models\StockTransfer;
+use App\Models\Store;
+use App\Services\StockTransferService;
+use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
+
+class StoreStockTransferRequest extends FormRequest
+{
+    /**
+     * التحقق من صلاحية المستخدم لإنشاء سند التحويل وفق حالته المطلوبة (مسودة أم مؤكد)
+     */
+    public function authorize(): bool
+    {
+        $user = $this->user();
+        $requestedStatus = $this->input('status', StockTransfer::STATUS_CONFIRMED);
+
+        if ($requestedStatus === StockTransfer::STATUS_DRAFT) {
+            return $user->can('createDraft', StockTransfer::class);
+        }
+
+        if ($requestedStatus === StockTransfer::STATUS_CONFIRMED) {
+            return $user->can('createConfirmed', StockTransfer::class);
+        }
+
+        return $user->can('create', StockTransfer::class);
+    }
+
+    /**
+     * فرض مخزن الإرسال للمستخدم المقيّد بمخزن (مع السماح له بالتحويل إلى أي مخزن وجهة آخر)
+     */
+    protected function prepareForValidation(): void
+    {
+        $user = $this->user();
+        if ($user && $user->scopedStoreId()) {
+            $this->merge([
+                'from_store_id' => $user->scopedStoreId(),
+            ]);
+        }
+    }
+
+    /**
+     * قواعد التحقق الأساسية لرأس وسطور سند التحويل بين المخازن
+     */
+    public function rules(): array
+    {
+        $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
+
+        $itemUnitRules = ['required', 'integer', 'exists:item_units,id'];
+        if (!$batchesEnabled) {
+            $itemUnitRules[] = 'distinct';
+        }
+
+        return [
+            'transfer_date'          => ['required', 'date'],
+            'from_store_id'          => ['required', 'integer', Rule::exists('stores', 'id')->whereNull('deleted_at')],
+            'to_store_id'            => ['required', 'integer', Rule::exists('stores', 'id')->whereNull('deleted_at'), 'different:from_store_id'],
+            'status'                 => ['nullable', Rule::in([StockTransfer::STATUS_DRAFT, StockTransfer::STATUS_CONFIRMED])],
+            'notes'                  => ['nullable', 'string', 'max:2000'],
+
+            'items'                  => ['required', 'array', 'min:1'],
+            'items.*.item_id'        => ['required', 'integer', Rule::exists('items', 'id')->whereNull('deleted_at')],
+            'items.*.item_unit_id'   => $itemUnitRules,
+            'items.*.quantity'       => ['required', 'numeric', 'gt:0'],
+            'items.*.item_batch_id'  => ['nullable', 'integer', Rule::exists('item_batches', 'id')->whereNull('deleted_at')],
+            'items.*.unit_cost'      => ['nullable', 'numeric', 'min:0'],
+        ];
+    }
+
+    /**
+     * التحقق المنطقي المتقدم من حالة المخازن، صلاحية الأصناف والوحدات، والتشغيلات (إن كانت مفعّلة)
+     */
+    public function after(): array
+    {
+        return [
+            function (Validator $validator) {
+                $fromStoreId = $this->input('from_store_id') ? (int) $this->input('from_store_id') : null;
+                $toStoreId = $this->input('to_store_id') ? (int) $this->input('to_store_id') : null;
+                $itemsInput = $this->input('items', []);
+
+                if ($fromStoreId && $toStoreId && $fromStoreId !== $toStoreId) {
+                    $stores = Store::whereIn('id', [$fromStoreId, $toStoreId])->get()->keyBy('id');
+                    $fromStore = $stores->get($fromStoreId);
+                    $toStore = $stores->get($toStoreId);
+
+                    if ($fromStore && !$fromStore->is_active) {
+                        $validator->errors()->add('from_store_id', 'المخزن المُرسل غير مفعل حالياً.');
+                    }
+                    if ($toStore && !$toStore->is_active) {
+                        $validator->errors()->add('to_store_id', 'المخزن المستلم غير مفعل حالياً.');
+                    }
+
+                    // تطبيق قواعد العزل وتأكيد الاستلام للمستخدم المقيّد بمخزن أو مركز تكلفة
+                    $user = $this->user();
+                    $transferService = app(StockTransferService::class);
+                    $scope = $transferService->resolveUserTransferScope($user);
+
+                    if (!$scope['is_unscoped'] && $fromStore && $toStore) {
+                        if ($scope['store_id'] === null && !empty($scope['cost_center_ids'])) {
+                            $hasScopedStores = Store::whereIn('cost_center_id', $scope['cost_center_ids'])->exists();
+                            if ($hasScopedStores && !$transferService->userOwnsStore($user, $fromStore)) {
+                                $validator->errors()->add(
+                                    'from_store_id',
+                                    'لا يمكنك إرسال تحويل من مخزن خارج نطاق مركز التكلفة الخاص بك.'
+                                );
+                            }
+                        }
+
+                        $requestedStatus = $this->input('status', StockTransfer::STATUS_CONFIRMED);
+                        if ($requestedStatus === StockTransfer::STATUS_CONFIRMED && !$transferService->userOwnsStore($user, $toStore)) {
+                            $validator->errors()->add(
+                                'status',
+                                'لا يمكن اعتماد تحويل صادر إلى مخزن أو فرع آخر مباشرة؛ يرجى حفظه كمسودة ليؤكد المخزن المستلم استلامه.'
+                            );
+                        }
+                    }
+                }
+
+                if (!is_array($itemsInput) || empty($itemsInput)) {
+                    return;
+                }
+
+                $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
+                $itemIds = collect($itemsInput)->pluck('item_id')->filter()->unique()->all();
+                $unitIds = collect($itemsInput)->pluck('item_unit_id')->filter()->unique()->all();
+                $batchIds = $batchesEnabled
+                    ? collect($itemsInput)->pluck('item_batch_id')->filter()->unique()->all()
+                    : [];
+
+                $itemsMap = Item::whereIn('id', $itemIds)->get()->keyBy('id');
+                $unitsMap = ItemUnit::whereIn('id', $unitIds)->get()->keyBy('id');
+                $batchesMap = !empty($batchIds)
+                    ? ItemBatch::whereIn('id', $batchIds)->get()->keyBy('id')
+                    : collect();
+
+                $seenKeys = [];
+
+                foreach ($itemsInput as $index => $line) {
+                    $itemId = !empty($line['item_id']) ? (int) $line['item_id'] : null;
+                    $unitId = !empty($line['item_unit_id']) ? (int) $line['item_unit_id'] : null;
+                    $batchId = ($batchesEnabled && !empty($line['item_batch_id'])) ? (int) $line['item_batch_id'] : null;
+
+                    $item = $itemId ? $itemsMap->get($itemId) : null;
+                    $itemUnit = $unitId ? $unitsMap->get($unitId) : null;
+
+                    if ($item) {
+                        if ($item->item_type !== 'product') {
+                            $validator->errors()->add(
+                                "items.{$index}.item_id",
+                                "الصنف ({$item->name}) خدمة غير مخزنية ولا يمكن تحويله بين المخازن."
+                            );
+                        } elseif ((bool) $item->is_composite) {
+                            $validator->errors()->add(
+                                "items.{$index}.item_id",
+                                "الصنف ({$item->name}) صنف مركّب ولا يملك رصيداً مخزنياً مباشراً للتحويل."
+                            );
+                        }
+                    }
+
+                    if ($item && $itemUnit && (int) $itemUnit->item_id !== (int) $item->id) {
+                        $validator->errors()->add(
+                            "items.{$index}.item_unit_id",
+                            'وحدة القياس المحددة لا تتبع لهذا الصنف.'
+                        );
+                    }
+
+                    $usesBatches = $item && $item->usesBatchTracking();
+
+                    if ($usesBatches && $batchId !== null) {
+                        $batch = $batchesMap->get($batchId);
+                        if (!$batch || (int) $batch->item_id !== (int) $item->id) {
+                            $validator->errors()->add(
+                                "items.{$index}.item_batch_id",
+                                "التشغيلة المحددة للصنف ({$item->name}) غير صحيحة أو لا تنتمي لهذا الصنف."
+                            );
+                        } elseif ($fromStoreId && (int) $batch->store_id !== $fromStoreId) {
+                            $validator->errors()->add(
+                                "items.{$index}.item_batch_id",
+                                "التشغيلة [{$batch->batch_number}] للصنف ({$item->name}) غير موجودة في المخزن المُرسل."
+                            );
+                        }
+                    }
+
+                    // منع تكرار نفس الوحدة مع نفس التشغيلة (أو تكرار الوحدة بدون تشغيلة عند تفعيل الباتشات)
+                    if ($unitId) {
+                        $dupKey = $usesBatches
+                            ? "{$unitId}:" . ($batchId ?? 'auto')
+                            : "{$unitId}:plain";
+
+                        if (isset($seenKeys[$dupKey])) {
+                            $validator->errors()->add(
+                                "items.{$index}.item_unit_id",
+                                $usesBatches
+                                    ? 'تم تكرار نفس الصنف والوحدة والتشغيلة في أكثر من سطر. يرجى دمجهما في سطر واحد.'
+                                    : 'تم تكرار نفس الصنف والوحدة في أكثر من سطر. يرجى دمجهما في سطر واحد.'
+                            );
+                        }
+                        $seenKeys[$dupKey] = true;
+                    }
+                }
+            },
+        ];
+    }
+
+    /**
+     * رسائل الخطأ المخصصة بالعربية
+     */
+    public function messages(): array
+    {
+        return [
+            'transfer_date.required'       => 'تاريخ سند التحويل مطلوب.',
+            'transfer_date.date'           => 'صيغة تاريخ التحويل غير صالحة.',
+            'from_store_id.required'       => 'يجب تحديد المخزن المُرسل.',
+            'from_store_id.exists'         => 'المخزن المُرسل غير موجود.',
+            'to_store_id.required'         => 'يجب تحديد المخزن المستلم.',
+            'to_store_id.exists'           => 'المخزن المستلم غير موجود.',
+            'to_store_id.different'        => 'لا يمكن التحويل من المخزن إلى نفسه؛ يرجى اختيار مخزن وجهة مختلف.',
+            'status.in'                    => 'حالة سند التحويل غير صالحة.',
+            'items.required'               => 'يجب إضافة صنف واحد على الأقل لإجراء التحويل.',
+            'items.min'                    => 'يجب إضافة صنف واحد على الأقل لإجراء التحويل.',
+            'items.*.item_id.required'     => 'يجب اختيار الصنف في كل سطر.',
+            'items.*.item_id.exists'       => 'أحد الأصناف المحددة غير موجود.',
+            'items.*.item_unit_id.required'=> 'يجب تحديد وحدة القياس لكل صنف.',
+            'items.*.item_unit_id.exists'  => 'وحدة القياس المحددة غير صالحة.',
+            'items.*.item_unit_id.distinct'=> 'لا يمكن تكرار نفس الصنف والوحدة في أكثر من سطر.',
+            'items.*.quantity.required'    => 'الكمية مطلوبة لكل سطر.',
+            'items.*.quantity.numeric'     => 'يجب أن تكون الكمية رقماً صحيحاً.',
+            'items.*.quantity.gt'          => 'يجب أن تكون الكمية المحوّلة أكبر من صفر.',
+            'items.*.item_batch_id.exists' => 'التشغيلة المحددة غير موجودة.',
+        ];
+    }
+}

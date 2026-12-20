@@ -30,6 +30,7 @@
 │   │   │   ├── ItemDisassemblyController.php
 │   │   │   ├── JournalEntryController.php
 │   │   │   ├── LicenseController.php
+│   │   │   ├── LookupController.php
 │   │   │   ├── MaterialConsumptionController.php
 │   │   │   ├── MessageController.php
 │   │   │   ├── OpeningStockController.php
@@ -47,6 +48,7 @@
 │   │   │   ├── SalesRepresentativeController.php
 │   │   │   ├── SettingController.php
 │   │   │   ├── StockAdjustmentController.php
+│   │   │   ├── StockTransferController.php
 │   │   │   ├── StoreController.php
 │   │   │   ├── SupplierController.php
 │   │   │   ├── TechnicianSaleController.php
@@ -138,6 +140,9 @@
 │   │   ├── [DIR] StockAdjustment
 │   │   │   ├── StoreStockAdjustmentRequest.php
 │   │   │   ├── UpdateStockAdjustmentRequest.php
+│   │   ├── [DIR] StockTransfer
+│   │   │   ├── StoreStockTransferRequest.php
+│   │   │   ├── UpdateStockTransferRequest.php
 │   │   ├── [DIR] Store
 │   │   │   ├── StoreWarehouseRequest.php
 │   │   │   ├── UpdateWarehouseRequest.php
@@ -174,6 +179,15 @@
 │   │   │   ├── ItemResource.php
 │   │   │   ├── JournalEntryLineResource.php
 │   │   │   ├── JournalEntryResource.php
+│   │   │   ├── [DIR] Lookup
+│   │   │   │   ├── BankLookupResource.php
+│   │   │   │   ├── CategoryLookupResource.php
+│   │   │   │   ├── CostCenterLookupResource.php
+│   │   │   │   ├── CustomerLookupResource.php
+│   │   │   │   ├── ItemLookupResource.php
+│   │   │   │   ├── SalesRepresentativeLookupResource.php
+│   │   │   │   ├── StoreLookupResource.php
+│   │   │   │   ├── TreasuryLookupResource.php
 │   │   │   ├── MessageResource.php
 │   │   │   ├── OpeningStockItemResource.php
 │   │   │   ├── OpeningStockResource.php
@@ -194,6 +208,8 @@
 │   │   │   ├── SalesRepresentativeResource.php
 │   │   │   ├── SettingResource.php
 │   │   │   ├── StockAdjustmentResource.php
+│   │   │   ├── StockTransferItemResource.php
+│   │   │   ├── StockTransferResource.php
 │   │   │   ├── StoreResource.php
 │   │   │   ├── SupplierResource.php
 │   │   │   ├── TreasuryResource.php
@@ -248,6 +264,9 @@
 │   ├── Setting.php
 │   ├── StockAdjustment.php
 │   ├── StockAdjustmentItem.php
+│   ├── StockTransfer.php
+│   ├── StockTransferItem.php
+│   ├── StockTransferItemBatch.php
 │   ├── Store.php
 │   ├── Supplier.php
 │   ├── SystemLicense.php
@@ -282,6 +301,7 @@
 │   ├── SalesRepresentativePolicy.php
 │   ├── SettingPolicy.php
 │   ├── StockAdjustmentPolicy.php
+│   ├── StockTransferPolicy.php
 │   ├── StorePolicy.php
 │   ├── SupplierPolicy.php
 │   ├── TreasuryPolicy.php
@@ -323,6 +343,7 @@
 │   ├── SmsService.php
 │   ├── StockAdjustmentService.php
 │   ├── StockMovementService.php
+│   ├── StockTransferService.php
 │   ├── SubLedgerOpeningBalanceService.php
 │   ├── VoucherService.php
 │   ├── [DIR] WhatsApp
@@ -519,6 +540,14 @@
 │   ├── 2026_12_18_222609_add_workflow_fields_to_sales_table.php
 │   ├── 2026_12_18_222730_add_sale_workflow_permissions.php
 │   ├── 2026_12_19_164410_add_sales_commission_and_collector_columns_to_representatives_and_sales_tables.php
+│   ├── 2026_12_20_112318_split_voucher_permissions.php
+│   ├── 2026_12_20_120531_add_workflow_fields_to_vouchers_table.php
+│   ├── 2026_12_20_120532_add_voucher_workflow_permissions.php
+│   ├── 2026_12_20_133431_add_cost_center_id_to_stores_table.php
+│   ├── 2026_12_20_133433_create_stock_transfers_table.php
+│   ├── 2026_12_20_133435_create_stock_transfer_items_table.php
+│   ├── 2026_12_20_133437_create_stock_transfer_item_batches_table.php
+│   ├── 2026_12_20_133439_add_stock_transfer_permissions.php
 ├── [DIR] seeders
 │   ├── CurrencySeeder.php
 │   ├── DatabaseSeeder.php

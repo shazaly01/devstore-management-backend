@@ -35,6 +35,14 @@ class LookupController extends Controller
         'sale.swap_raw_materials',
     ];
 
+    private const STOCK_TRANSFER_PERMISSIONS = [
+        'stock_transfer.view',
+        'stock_transfer.create',
+        'stock_transfer.draft',
+        'stock_transfer.confirm',
+        'stock_transfer.update',
+    ];
+
     protected ItemService $itemService;
 
     public function __construct(ItemService $itemService)
@@ -47,12 +55,29 @@ class LookupController extends Controller
      */
     public function stores(Request $request): JsonResponse
     {
-        $this->authorizeLookup($request, ['store.view']);
+        $this->authorizeLookup($request, array_merge(['store.view'], self::STOCK_TRANSFER_PERMISSIONS));
 
-        $scopedStoreId = $request->user()?->scopedStoreId();
+        $allowAllDestinations = $request->boolean('for_transfer_destination')
+            && $this->userHasAnyPermission($request, self::STOCK_TRANSFER_PERMISSIONS);
+
+        $forTransferSource = $request->boolean('for_transfer_source')
+            && $this->userHasAnyPermission($request, self::STOCK_TRANSFER_PERMISSIONS);
+
+        $user = $request->user();
+        $scopedStoreId = $allowAllDestinations ? null : $user?->scopedStoreId();
+
+        $scopedCostCenterIds = null;
+        if ($forTransferSource && $scopedStoreId === null && $user?->scopedCostCenterId()) {
+            $cc = CostCenter::find($user->scopedCostCenterId());
+            $ccIds = $cc ? $cc->getSelfAndDescendantIds() : [$user->scopedCostCenterId()];
+            if (Store::whereIn('cost_center_id', $ccIds)->exists()) {
+                $scopedCostCenterIds = $ccIds;
+            }
+        }
 
         $stores = Store::query()
             ->when($scopedStoreId, fn ($q) => $q->where('id', $scopedStoreId))
+            ->when($scopedCostCenterIds, fn ($q) => $q->whereIn('cost_center_id', $scopedCostCenterIds))
             ->when(
                 $request->has('is_active') && $request->input('is_active') !== null && $request->input('is_active') !== '',
                 fn ($q) => $q->where('is_active', filter_var($request->input('is_active'), FILTER_VALIDATE_BOOLEAN))
@@ -71,7 +96,7 @@ class LookupController extends Controller
      */
     public function items(Request $request): AnonymousResourceCollection
     {
-        $this->authorizeLookup($request, ['item.view']);
+        $this->authorizeLookup($request, array_merge(['item.view'], self::STOCK_TRANSFER_PERMISSIONS));
 
         $request->validate([
             'store_id' => ['required', 'integer', 'exists:stores,id'],
@@ -97,7 +122,7 @@ class LookupController extends Controller
      */
     public function itemsRefreshStock(RefreshStockRequest $request): JsonResponse
     {
-        $this->authorizeLookup($request, ['item.view']);
+        $this->authorizeLookup($request, array_merge(['item.view'], self::STOCK_TRANSFER_PERMISSIONS));
 
         $stockMap = $this->itemService->refreshStockLevels(
             (int) $request->validated()['store_id'],
@@ -269,6 +294,27 @@ class LookupController extends Controller
     }
 
     /**
+     * التحقق من امتلاك المستخدم لإحدى صلاحيات القائمة المحددة (يحترم Gate::before لـ Super Admin)
+     *
+     * @param  array<int, string>  $permissions
+     */
+    private function userHasAnyPermission(Request $request, array $permissions): bool
+    {
+        $user = $request->user();
+        if (!$user) {
+            return false;
+        }
+
+        foreach ($permissions as $permission) {
+            if ($user->can($permission)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * التحقق من امتلاك المستخدم لإحدى صلاحيات المبيعات أو صلاحية العرض الأصلية (يحترم Gate::before لـ Super Admin)
      *
      * @param  array<int, string>  $extraPermissions
@@ -281,10 +327,8 @@ class LookupController extends Controller
         }
 
         $allowed = array_unique(array_merge(self::SALES_PERMISSIONS, $extraPermissions));
-        foreach ($allowed as $permission) {
-            if ($user->can($permission)) {
-                return;
-            }
+        if ($this->userHasAnyPermission($request, $allowed)) {
+            return;
         }
 
         abort(403, 'عفواً، لا تملك صلاحية استعراض هذه القائمة التشغيلية.');

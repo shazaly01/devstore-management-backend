@@ -19,6 +19,7 @@ class Sequence extends Model
     public const MODEL_VOUCHER_PAYMENT  = 'voucher_payment';
     public const MODEL_VOUCHER_RECEIPT  = 'voucher_receipt';
     public const MODEL_JOURNAL_ENTRY    = 'journal_entry';
+    public const MODEL_STOCK_TRANSFER   = 'stock_transfer';
 
     public const RESET_YEARLY  = 'yearly';
     public const RESET_MONTHLY = 'monthly';

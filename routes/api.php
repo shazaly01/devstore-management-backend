@@ -286,6 +286,13 @@ Route::middleware('auth:sanctum')->group(function () {
         'stock-adjustments' => 'stock_adjustment'
     ]);
 
+    // موديول التحويلات بين المخازن (مع مسار اعتماد المسودة المستقل)
+    Route::post('stock-transfers/{stock_transfer}/confirm', [\App\Http\Controllers\Api\StockTransferController::class, 'confirm'])
+        ->name('stock-transfers.confirm');
+    Route::apiResource('stock-transfers', \App\Http\Controllers\Api\StockTransferController::class)->parameters([
+        'stock-transfers' => 'stock_transfer'
+    ]);
+
     // -------------------------------------------------------------
     // --- قسم التقارير الموحد والمعزول (Reports Module) ---
     // -------------------------------------------------------------
