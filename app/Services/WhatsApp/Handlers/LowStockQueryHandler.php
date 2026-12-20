@@ -2,10 +2,11 @@
 
 namespace App\Services\WhatsApp\Handlers;
 
-use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
-use App\Services\WhatsApp\Traits\HandlesBranchConnections;
 use App\Models\Item;
 use App\Models\Setting;
+use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
+use App\Services\WhatsApp\WhatsAppCostCenterResolverService;
+use App\Services\WhatsApp\WhatsAppMessageFormatter;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -13,7 +14,16 @@ use Throwable;
 
 class LowStockQueryHandler implements QueryHandlerInterface
 {
-    use HandlesBranchConnections;
+    protected WhatsAppMessageFormatter $fmt;
+    protected WhatsAppCostCenterResolverService $costCenters;
+
+    public function __construct(
+        ?WhatsAppMessageFormatter $fmt = null,
+        ?WhatsAppCostCenterResolverService $costCenters = null
+    ) {
+        $this->fmt         = $fmt ?? app(WhatsAppMessageFormatter::class);
+        $this->costCenters = $costCenters ?? app(WhatsAppCostCenterResolverService::class);
+    }
 
     public function getIntentName(): string
     {
@@ -22,103 +32,85 @@ class LowStockQueryHandler implements QueryHandlerInterface
 
     public function getDescription(): string
     {
-        return 'استعلام عن النواقص وأعلى 10 أصناف وخامات منخفضة وصلت للحد الأدنى للمخزون أو قاربت على النفاد.';
+        return 'استعلام عن النواقص وأعلى 10 أصناف وصلت للحد الأدنى للمخزون أو قاربت على النفاد.';
     }
 
     public function handle(array $parsedIntent): string
     {
-        $targetBranch = $parsedIntent['branch'] ?? 'all';
-        $availableBranchConnections = $this->getAvailableBranchConnections();
+        $rawCenter = $parsedIntent['cost_center'] ?? $parsedIntent['branch'] ?? null;
+        $resolved  = $this->costCenters->resolve(is_string($rawCenter) ? $rawCenter : null);
 
-        if (empty($availableBranchConnections)) {
-            return $this->handleSingleConnection();
+        if ($resolved['not_found'] && $resolved['query'] !== null) {
+            return $this->costCenters->notFoundMessage($resolved['query']);
         }
 
-        return $this->handleMultiBranchConnections($targetBranch, $availableBranchConnections);
-    }
+        $storeIds   = [];
+        $scopeLabel = $resolved['cost_center']?->name;
 
-    /**
-     * معالجة الاستعلام في نمط قاعدة البيانات الواحدة
-     */
-    protected function handleSingleConnection(): string
-    {
+        if (!empty($resolved['ids'])) {
+            $storeIds = $this->costCenters->resolveStoreIds($resolved['ids']);
+            if (empty($storeIds)) {
+                return "ℹ️ لا توجد مخازن مرتبطة بمركز التكلفة ({$scopeLabel}) حالياً.";
+            }
+        }
+
         try {
-            $items = $this->fetchLowStockQuery(null);
+            $items = $this->fetchLowStockQuery($storeIds);
 
             if ($items->isEmpty()) {
-                return "✅ *ممتاز!* لا توجد أي أصناف أو خامات وصلت للحد الأدنى للمخزون حالياً.";
+                $scopeText = $scopeLabel !== null ? " في {$scopeLabel}" : '';
+
+                return "✅ لا توجد نواقص حرجة{$scopeText} حالياً.";
             }
 
-            $lowStockItems = [];
-            foreach ($items as $item) {
-                $lowStockItems[] = [
-                    'name'          => $item->name,
-                    'qty'           => (float) $item->total_qty,
-                    'physical_qty'  => isset($item->physical_qty) ? (float) $item->physical_qty : (float) $item->total_qty,
-                    'reorder_level' => (float) $item->total_reorder_level,
-                    'unit'          => $item->baseUnit->name ?? 'وحدة',
-                    'branch'        => 'المركز الرئيسي',
-                ];
-            }
+            $blocks = [];
+            foreach ($items as $index => $item) {
+                $qty          = (float) $item->total_qty;
+                $physicalQty  = isset($item->physical_qty) ? (float) $item->physical_qty : $qty;
+                $reorderLevel = (float) $item->total_reorder_level;
+                $unit         = $item->baseUnit->name ?? 'وحدة';
+                $unusableQty  = round(max(0.0, $physicalQty - $qty), 2);
 
-            return $this->formatWhatsAppOutput($lowStockItems, 'all');
-
-        } catch (Throwable $e) {
-            Log::error("LowStockQueryHandler SingleConnection Error: " . $e->getMessage());
-
-            return "⚠️ تعذر استخراج تقرير النواقص حالياً، يرجى المحاولة لاحقاً.";
-        }
-    }
-
-    /**
-     * معالجة الاستعلام لنمط الفروع المتعددة
-     */
-    protected function handleMultiBranchConnections(string $targetBranch, array $availableBranchConnections): string
-    {
-        $connectionsToQuery = $this->resolveConnectionsToQuery($targetBranch, $availableBranchConnections);
-        $lowStockItems = [];
-
-        foreach ($connectionsToQuery as $branchKey => $connectionName) {
-            try {
-                $items = $this->fetchLowStockQuery($connectionName);
-
-                foreach ($items as $item) {
-                    $lowStockItems[] = [
-                        'name'          => $item->name,
-                        'qty'           => (float) $item->total_qty,
-                        'reorder_level' => (float) $item->total_reorder_level,
-                        'unit'          => $item->baseUnit->name ?? 'وحدة',
-                        'branch'        => $this->getBranchLabel($branchKey),
-                    ];
+                $details = [];
+                if ($unusableQty > 0.0001) {
+                    $details[] = 'الصالح للبيع: ' . $this->fmt->bold($this->fmt->qty($qty) . " {$unit}");
+                    $details[] = 'منتهي/موقوف: ' . $this->fmt->qty($unusableQty) . " {$unit}";
+                } else {
+                    $details[] = 'المتبقي: ' . $this->fmt->bold($this->fmt->qty($qty) . " {$unit}");
                 }
-            } catch (Throwable $e) {
-                Log::error("LowStockQueryHandler Error [{$branchKey}]: " . $e->getMessage());
+
+                if ($reorderLevel > 0) {
+                    $details[] = 'حد الطلب: ' . $this->fmt->qty($reorderLevel) . " {$unit}";
+                }
+
+                $blocks[] = $this->fmt->numbered($index + 1, (string) $item->name, $details);
             }
+
+            return $this->fmt->joinSections([
+                $this->fmt->header('⚠️', 'تقرير النواقص', $scopeLabel),
+                implode("\n", $blocks),
+                $this->fmt->italic('يوصى بطلب الشراء لتفادي نفاد المخزون.'),
+            ]);
+        } catch (Throwable $e) {
+            Log::error('LowStockQueryHandler Error: ' . $e->getMessage());
+
+            return '⚠️ تعذر استخراج تقرير النواقص حالياً، يرجى المحاولة لاحقاً.';
         }
-
-        if (empty($lowStockItems)) {
-            return "✅ *ممتاز!* لا توجد أي أصناف أو خامات وصلت للحد الأدنى للمخزون حالياً.";
-        }
-
-        usort($lowStockItems, fn($a, $b) => $a['qty'] <=> $b['qty']);
-        $top10LowStock = array_slice($lowStockItems, 0, 10);
-
-        return $this->formatWhatsAppOutput($top10LowStock, $targetBranch);
     }
 
     /**
-     * استعلام مباشر عالي الكفاءة لقاعدة البيانات بدلاً من الفلترة البرمجية بالذاكرة
+     * @param  array<int, int>  $storeIds
      */
-    protected function fetchLowStockQuery(?string $connection)
+    protected function fetchLowStockQuery(array $storeIds = [])
     {
-        $useSellableBatches = empty($connection)
-            && (bool) Setting::get('inventory_enable_batches', false)
+        $useSellableBatches = (bool) Setting::get('inventory_enable_batches', false)
             && (bool) Setting::get('inventory_block_expired_sale', true);
 
         if ($useSellableBatches) {
             $today = Carbon::today()->toDateString();
 
             $stocksSub = DB::table('item_stocks')
+                ->when(!empty($storeIds), fn ($q) => $q->whereIn('store_id', $storeIds))
                 ->select('item_id')
                 ->selectRaw('COALESCE(SUM(current_quantity), 0) as stock_qty')
                 ->selectRaw('COALESCE(SUM(reorder_level), 0) as total_reorder_level')
@@ -128,6 +120,7 @@ class LowStockQueryHandler implements QueryHandlerInterface
                 ->whereNull('deleted_at')
                 ->where('is_active', true)
                 ->whereDate('expiry_date', '>=', $today)
+                ->when(!empty($storeIds), fn ($q) => $q->whereIn('store_id', $storeIds))
                 ->select('item_id')
                 ->selectRaw('COALESCE(SUM(current_quantity), 0) as sellable_batch_qty')
                 ->groupBy('item_id');
@@ -155,9 +148,13 @@ class LowStockQueryHandler implements QueryHandlerInterface
                 ->get();
         }
 
-        $query = !empty($connection) ? Item::on($connection) : Item::query();
-
-        return $query->leftJoin('item_stocks', 'items.id', '=', 'item_stocks.item_id')
+        return Item::query()
+            ->leftJoin('item_stocks', function ($join) use ($storeIds): void {
+                $join->on('items.id', '=', 'item_stocks.item_id');
+                if (!empty($storeIds)) {
+                    $join->whereIn('item_stocks.store_id', $storeIds);
+                }
+            })
             ->where('items.item_type', 'product')
             ->where('items.is_active', true)
             ->whereNull('items.deleted_at')
@@ -174,46 +171,5 @@ class LowStockQueryHandler implements QueryHandlerInterface
             ->take(10)
             ->with('baseUnit')
             ->get();
-    }
-
-    /**
-     * تنسيق تقرير النواقص النهائي
-     */
-    protected function formatWhatsAppOutput(array $items, string $targetBranch): string
-    {
-        $branchTitle = ($targetBranch !== 'all' && isset($this->branchLabels[$targetBranch]))
-            ? "({$this->branchLabels[$targetBranch]})"
-            : "(جميع الفروع)";
-
-        $output = "⚠️ *تنبيه النواقص والأصناف الحرجة {$branchTitle}*\n";
-        $output .= "-----------------------------------\n";
-
-        foreach ($items as $index => $item) {
-            $rank = $index + 1;
-            $name = $item['name'];
-            $qty = number_format($item['qty'], 2);
-            $reorderLevel = $item['reorder_level'] > 0 ? number_format($item['reorder_level'], 2) : 'غير محدد';
-            $unit = $item['unit'];
-            $branch = $item['branch'];
-
-            $physicalQty = isset($item['physical_qty']) ? (float) $item['physical_qty'] : (float) $item['qty'];
-            $unusableQty = round(max(0.0, $physicalQty - (float) $item['qty']), 2);
-
-            $output .= "{$rank}️⃣ *{$name}*\n";
-            if ($unusableQty > 0.0001) {
-                $output .= "   ├ الصالح للبيع: *{$qty} {$unit}* _(يوجد " . number_format($unusableQty, 2) . " منتهي/موقوف)_\n";
-            } else {
-                $output .= "   ├ المتبقي: *{$qty} {$unit}*\n";
-            }
-            if ($item['reorder_level'] > 0) {
-                $output .= "   ├ حد الأمان: {$reorderLevel} {$unit}\n";
-            }
-            $output .= "   └ الفرع: {$branch}\n\n";
-        }
-
-        $output .= "-----------------------------------\n";
-        $output .= "💡 *توصية*: يرجى إصدار أذونات الشراء لتفادي توقف العمل.";
-
-        return trim($output);
     }
 }

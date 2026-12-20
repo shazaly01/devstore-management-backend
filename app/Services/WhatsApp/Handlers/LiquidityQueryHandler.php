@@ -2,16 +2,28 @@
 
 namespace App\Services\WhatsApp\Handlers;
 
-use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
-use App\Services\WhatsApp\Traits\HandlesBranchConnections;
-use App\Models\Treasury;
 use App\Models\Bank;
+use App\Models\Treasury;
+use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
+use App\Services\WhatsApp\WhatsAppCostCenterResolverService;
+use App\Services\WhatsApp\WhatsAppMessageFormatter;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class LiquidityQueryHandler implements QueryHandlerInterface
 {
-    use HandlesBranchConnections;
+    protected const MAX_ACCOUNTS = 12;
+
+    protected WhatsAppMessageFormatter $fmt;
+    protected WhatsAppCostCenterResolverService $costCenters;
+
+    public function __construct(
+        ?WhatsAppMessageFormatter $fmt = null,
+        ?WhatsAppCostCenterResolverService $costCenters = null
+    ) {
+        $this->fmt         = $fmt ?? app(WhatsAppMessageFormatter::class);
+        $this->costCenters = $costCenters ?? app(WhatsAppCostCenterResolverService::class);
+    }
 
     public function getIntentName(): string
     {
@@ -20,176 +32,78 @@ class LiquidityQueryHandler implements QueryHandlerInterface
 
     public function getDescription(): string
     {
-        return 'استعلام تنفيذي عن الموقف المالي الفوري والسيولة النقدية المتاحة وأرصدة الخزائن والبنوك للشركة والفروع.';
+        return 'استعلام عن الموقف المالي والسيولة النقدية المتاحة وأرصدة الخزائن والبنوك.';
     }
 
     public function handle(array $parsedIntent): string
     {
-        $targetBranch = $parsedIntent['branch'] ?? 'all';
-        $availableBranchConnections = $this->getAvailableBranchConnections();
+        $rawCenter = $parsedIntent['cost_center'] ?? $parsedIntent['branch'] ?? null;
+        $resolved  = $this->costCenters->resolve(is_string($rawCenter) ? $rawCenter : null);
 
-        if (empty($availableBranchConnections)) {
-            return $this->handleSingleConnection();
+        if ($resolved['not_found'] && $resolved['query'] !== null) {
+            return $this->costCenters->notFoundMessage($resolved['query']);
         }
 
-        return $this->handleMultiBranchConnections($targetBranch, $availableBranchConnections);
-    }
-
-    /**
-     * معالجة الاستعلام لنمط قاعدة البيانات الواحدة
-     */
-    protected function handleSingleConnection(): string
-    {
-        $currency = config('app.currency', 'SDG');
+        $scopedWarning = $resolved['cost_center'] !== null
+            ? "ملاحظة: أرصدة الخزائن والبنوك شاملة لكل الشركة (غير مقسمة بمركز تكلفة)."
+            : null;
 
         try {
-            $data = $this->fetchLiquidityData(null);
+            $treasuries = Treasury::query()
+                ->where('is_active', true)
+                ->whereNull('deleted_at')
+                ->orderByDesc('current_balance')
+                ->get(['name', 'current_balance']);
 
-            return $this->formatWhatsAppOutput($data, 'المركز الرئيسي', $currency, []);
+            $banks = Bank::query()
+                ->where('is_active', true)
+                ->whereNull('deleted_at')
+                ->orderByDesc('current_balance')
+                ->get(['name', 'current_balance']);
 
+            $totalTreasury = (float) $treasuries->sum('current_balance');
+            $totalBank     = (float) $banks->sum('current_balance');
+            $grandTotal    = $totalTreasury + $totalBank;
+
+            $treasuryLines = ['💵 ' . $this->fmt->bold('الخزائن: ' . $this->fmt->money($totalTreasury))];
+            if ($treasuries->isEmpty()) {
+                $treasuryLines[] = 'لا توجد خزائن نشطة.';
+            } else {
+                foreach ($treasuries->take(self::MAX_ACCOUNTS) as $t) {
+                    $treasuryLines[] = "• {$t->name}: " . $this->fmt->money((float) $t->current_balance);
+                }
+                $hidden = $treasuries->count() - self::MAX_ACCOUNTS;
+                if ($hidden > 0) {
+                    $otherSum        = (float) $treasuries->slice(self::MAX_ACCOUNTS)->sum('current_balance');
+                    $treasuryLines[] = "• أخرى ({$hidden}): " . $this->fmt->money($otherSum);
+                }
+            }
+
+            $bankLines = ['🏦 ' . $this->fmt->bold('البنوك: ' . $this->fmt->money($totalBank))];
+            if ($banks->isEmpty()) {
+                $bankLines[] = 'لا توجد حسابات بنكية نشطة.';
+            } else {
+                foreach ($banks->take(self::MAX_ACCOUNTS) as $b) {
+                    $bankLines[] = "• {$b->name}: " . $this->fmt->money((float) $b->current_balance);
+                }
+                $hidden = $banks->count() - self::MAX_ACCOUNTS;
+                if ($hidden > 0) {
+                    $otherSum    = (float) $banks->slice(self::MAX_ACCOUNTS)->sum('current_balance');
+                    $bankLines[] = "• أخرى ({$hidden}): " . $this->fmt->money($otherSum);
+                }
+            }
+
+            return $this->fmt->joinSections([
+                $this->fmt->header('💰', 'موقف السيولة النقدية'),
+                implode("\n", $treasuryLines),
+                implode("\n", $bankLines),
+                $this->fmt->bold('الإجمالي الكلي: ' . $this->fmt->money($grandTotal)),
+                $scopedWarning !== null ? $this->fmt->italic($scopedWarning) : null,
+            ]);
         } catch (Throwable $e) {
-            Log::error("LiquidityQueryHandler SingleConnection Error: " . $e->getMessage());
+            Log::error('LiquidityQueryHandler Error: ' . $e->getMessage());
 
-            return "⚠️ تعذر استخراج تقرير السيولة النقدية حالياً، يرجى المحاولة لاحقاً.";
+            return '⚠️ تعذر استخراج تقرير السيولة النقدية حالياً، يرجى المحاولة لاحقاً.';
         }
-    }
-
-    /**
-     * معالجة الاستعلام لنمط الفروع المتعددة مع رصد الانقطاعات
-     */
-    protected function handleMultiBranchConnections(string $targetBranch, array $availableBranchConnections): string
-    {
-        $currency = config('app.currency', 'SDG');
-        $connectionsToQuery = $this->resolveConnectionsToQuery($targetBranch, $availableBranchConnections);
-
-        $aggregatedData = [
-            'treasuries'      => [],
-            'banks'           => [],
-            'total_treasury'  => 0.0,
-            'total_bank'      => 0.0,
-            'total_liquidity' => 0.0,
-        ];
-
-        $failedBranches = [];
-
-        foreach ($connectionsToQuery as $branchKey => $connectionName) {
-            $branchLabel = $this->getBranchLabel($branchKey);
-
-            try {
-                $branchData = $this->fetchLiquidityData($connectionName);
-
-                foreach ($branchData['treasuries'] as $treasury) {
-                    $treasury['name'] .= " ({$branchLabel})";
-                    $aggregatedData['treasuries'][] = $treasury;
-                }
-
-                foreach ($branchData['banks'] as $bank) {
-                    $bank['name'] .= " ({$branchLabel})";
-                    $aggregatedData['banks'][] = $bank;
-                }
-
-                $aggregatedData['total_treasury'] += $branchData['total_treasury'];
-                $aggregatedData['total_bank'] += $branchData['total_bank'];
-                $aggregatedData['total_liquidity'] += $branchData['total_liquidity'];
-
-            } catch (Throwable $e) {
-                Log::error("LiquidityQueryHandler Error [{$branchKey}]: " . $e->getMessage());
-                $failedBranches[] = $branchLabel;
-            }
-        }
-
-        $branchTitle = ($targetBranch !== 'all' and isset($this->branchLabels[$targetBranch]))
-            ? $this->branchLabels[$targetBranch]
-            : 'كافة الفروع';
-
-        return $this->formatWhatsAppOutput($aggregatedData, $branchTitle, $currency, $failedBranches);
-    }
-
-    /**
-     * استعلام الأرصدة المادية للخزائن والبنوك
-     */
-    protected function fetchLiquidityData(?string $connection): array
-    {
-        $treasuryQuery = !empty($connection) ? Treasury::on($connection) : Treasury::query();
-        $bankQuery = !empty($connection) ? Bank::on($connection) : Bank::query();
-
-        $treasuries = $treasuryQuery->where('is_active', true)
-            ->whereNull('deleted_at')
-            ->get();
-
-        $banks = $bankQuery->where('is_active', true)
-            ->whereNull('deleted_at')
-            ->get();
-
-        $treasuryList = [];
-        $totalTreasury = 0.0;
-        foreach ($treasuries as $t) {
-            $bal = (float) $t->current_balance;
-            $treasuryList[] = [
-                'name'    => $t->name,
-                'balance' => $bal,
-            ];
-            $totalTreasury += $bal;
-        }
-
-        $bankList = [];
-        $totalBank = 0.0;
-        foreach ($banks as $b) {
-            $bal = (float) $b->current_balance;
-            $bankList[] = [
-                'name'    => $b->name,
-                'balance' => $bal,
-            ];
-            $totalBank += $bal;
-        }
-
-        return [
-            'treasuries'      => $treasuryList,
-            'banks'           => $bankList,
-            'total_treasury'  => $totalTreasury,
-            'total_bank'      => $totalBank,
-            'total_liquidity' => $totalTreasury + $totalBank,
-        ];
-    }
-
-    /**
-     * تنسيق تقرير السيولة النقدية مع التنبيه عن الفروع المتعثرة
-     */
-    protected function formatWhatsAppOutput(array $data, string $branchTitle, string $currency, array $failedBranches): string
-    {
-        $output = "💼 *تقرير موقف السيولة النقدية المتاحة*\n";
-        $output .= "🏢 *النطاق*: {$branchTitle}\n";
-        $output .= "-----------------------------------\n";
-
-        $output .= "💵 *الخزائن النقدية (الكاش)*: *" . number_format($data['total_treasury'], 0) . " {$currency}*\n";
-        if (!empty($data['treasuries'])) {
-            foreach ($data['treasuries'] as $t) {
-                $output .= "  ├ {$t['name']}: " . number_format($t['balance'], 0) . " {$currency}\n";
-            }
-        } else {
-            $output .= "  └ لا توجد خزائن نشطة.\n";
-        }
-
-        $output .= "\n💳 *الحسابات البنكية*: *" . number_format($data['total_bank'], 0) . " {$currency}*\n";
-        if (!empty($data['banks'])) {
-            foreach ($data['banks'] as $b) {
-                $output .= "  ├ {$b['name']}: " . number_format($b['balance'], 0) . " {$currency}\n";
-            }
-        } else {
-            $output .= "  └ لا توجد حسابات بنكية نشطة.\n";
-        }
-
-        $output .= "-----------------------------------\n";
-        $output .= "🏦 *صافي السيولة النقدية الكلية*: *" . number_format($data['total_liquidity'], 0) . " {$currency}*\n";
-
-        // إشعار شفافية فوري للإدارة إذا تعذر جلب رصيد فرع معين
-        if (!empty($failedBranches)) {
-            $output .= "-----------------------------------\n";
-            $output .= "⚠️ *تنبيه*: تعذر الاتصال بـ (" . implode('، ', $failedBranches) . ")، والأرقام أعلاه لا تشملها.\n";
-        }
-
-        $output .= "⏱️ _تم استخراج البيانات لحظياً من النظام._";
-
-        return trim($output);
     }
 }

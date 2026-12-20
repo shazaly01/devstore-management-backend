@@ -107,6 +107,43 @@ class IntentParsingService
             return $quickResult;
         }
 
+        // 1.4 المسار السريع لتقارير مراكز التكلفة / الفروع (0 توكن)
+        if (preg_match('/^مبيعات\s+(?:(اليوم|امس|أمس|هذا\s+الاسبوع|هذا\s+الأسبوع|الاسبوع|الأسبوع|الاسبوع\s+الماضي|الأسبوع\s+الماضي|هذا\s+الشهر|الشهر|الشهر\s+الماضي)\s+)?(?:فرع|مركز(?:\s+تكلف[ةه])?)\s+(.+)$/u', $cleanedMessage, $matches)) {
+            return [
+                'intent'      => 'sales_report',
+                'cost_center' => trim($matches[2]),
+                'period'      => $this->mapQuickPeriod($matches[1] ?? ''),
+                'date'        => null,
+                'item_name'   => null,
+                'party_name'  => null,
+                'party_type'  => 'all',
+            ];
+        }
+
+        if (preg_match('/^(?:مصروفات|صرفيات)\s+(?:(اليوم|امس|أمس|هذا\s+الاسبوع|هذا\s+الأسبوع|الاسبوع|الأسبوع|الاسبوع\s+الماضي|الأسبوع\s+الماضي|هذا\s+الشهر|الشهر|الشهر\s+الماضي)\s+)?(?:فرع|مركز(?:\s+تكلف[ةه])?)\s+(.+)$/u', $cleanedMessage, $matches)) {
+            return [
+                'intent'      => 'expenses_summary',
+                'cost_center' => trim($matches[2]),
+                'period'      => $this->mapQuickPeriod($matches[1] ?? ''),
+                'date'        => null,
+                'item_name'   => null,
+                'party_name'  => null,
+                'party_type'  => 'all',
+            ];
+        }
+
+        if (preg_match('/^(?:النواقص|نواقص|تقرير\s+النواقص)\s+(?:فرع|مركز(?:\s+تكلف[ةه])?)\s+(.+)$/u', $cleanedMessage, $matches)) {
+            return [
+                'intent'      => 'low_stock',
+                'cost_center' => trim($matches[1]),
+                'period'      => null,
+                'date'        => null,
+                'item_name'   => null,
+                'party_name'  => null,
+                'party_type'  => 'all',
+            ];
+        }
+
         // 1.5 المسار السريع لاستعلام سعر وتوفر صنف (0 توكن)
         if (preg_match('/^(?:سعر\s+وتوفر|توفر\s+وسعر|استعلام\s+صنف)\s+(.+)$/u', $cleanedMessage, $matches)) {
             return [
@@ -303,6 +340,24 @@ class IntentParsingService
     }
 
     /**
+     * تحويل لفظ الفترة الزمنية في المسار السريع إلى رمز الفترة الموحد.
+     */
+    protected function mapQuickPeriod(string $label): string
+    {
+        $normalized = trim(str_replace(['أ', 'إ', 'آ'], 'ا', $label));
+
+        return match (true) {
+            $normalized === '' || $normalized === 'اليوم' => 'today',
+            $normalized === 'امس' => 'yesterday',
+            str_contains($normalized, 'الاسبوع الماضي') || str_contains($normalized, 'الاسبوع الفات') => 'last_week',
+            str_contains($normalized, 'الاسبوع') => 'this_week',
+            str_contains($normalized, 'الشهر الماضي') || str_contains($normalized, 'الشهر الفات') => 'last_month',
+            str_contains($normalized, 'الشهر') => 'this_month',
+            default => 'today',
+        };
+    }
+
+    /**
      * مطابقة النص بالمسار السريع
      */
     protected function matchQuickPattern(string $text): ?array
@@ -310,11 +365,12 @@ class IntentParsingService
         foreach ($this->quickPatterns as $pattern => $result) {
             if (preg_match($pattern, $text)) {
                 return array_merge([
-                    'period'     => null,
-                    'date'       => null,
-                    'item_name'  => null,
-                    'party_name' => null,
-                    'party_type' => 'all',
+                    'cost_center' => null,
+                    'period'      => null,
+                    'date'        => null,
+                    'item_name'   => null,
+                    'party_name'  => null,
+                    'party_type'  => 'all',
                 ], $result);
             }
         }
@@ -383,7 +439,7 @@ class IntentParsingService
 Parse ERP queries (text, audio transcript, image, PDF, or document table) into JSON only:
 {
   "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|rep_item_inquiry|batch_report|low_stock|latest_invoice|rep_customers|rep_statement|create_sale_draft|create_purchase_draft|create_draft_ambiguous|create_item_draft|draft_session_confirm|draft_session_cancel|draft_session_remove|draft_session_update|help_menu|unknown",
-  "branch": "omd|madani|port1|port2|all",
+  "cost_center": "clean branch/cost center name or code|null",
   "period": "today|yesterday|this_week|last_week|this_month|last_month|all|null",
   "date": "YYYY-MM-DD|null",
   "item_name": "clean string|null",
@@ -411,12 +467,8 @@ Parse ERP queries (text, audio transcript, image, PDF, or document table) into J
   "items": [{"name": "clean item name", "alt_name": "transliterated name in opposite script (Arabic<->English) or null", "qty": 1, "unit": "unit name|null", "unit_cost": null, "batch_number": null, "expiry_date": "YYYY-MM-DD|null"}]
 }
 
-Branch aliases:
-- omd: المركز الرئيسي, امدرمان
-- madani: مدني, الجزيرة
-- port1: بورتسودان 1, المريخ, الميناء
-- port2: بورتسودان 2, السوق
-- all: default if branch not specified
+Cost center / branch:
+- If user mentions a branch or cost center (e.g. "فرع ...", "مركز تكلفة ...", "مركز ..."), put only its clean name or code in "cost_center"; otherwise null.
 
 Rules:
 1. Strip query words (رصيد, سعر, حساب, كم, كشف, توفر) from item_name/party_name.

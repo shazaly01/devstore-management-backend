@@ -11,6 +11,7 @@ use App\Services\ItemService;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\PendingActionStoreService;
 use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
+use App\Services\WhatsApp\WhatsAppMessageFormatter;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
@@ -20,14 +21,17 @@ class CreateItemDraftWhatsAppHandler implements QueryHandlerInterface
 {
     protected PendingActionStoreService $pendingActions;
     protected WhatsAppCatalogMatcherService $matcher;
+    protected WhatsAppMessageFormatter $fmt;
 
     public function __construct(
         protected ItemService $itemService,
         ?PendingActionStoreService $pendingActions = null,
-        ?WhatsAppCatalogMatcherService $matcher = null
+        ?WhatsAppCatalogMatcherService $matcher = null,
+        ?WhatsAppMessageFormatter $fmt = null
     ) {
         $this->pendingActions = $pendingActions ?? app(PendingActionStoreService::class);
         $this->matcher        = $matcher ?? app(WhatsAppCatalogMatcherService::class);
+        $this->fmt            = $fmt ?? app(WhatsAppMessageFormatter::class);
     }
 
     public function getIntentName(): string
@@ -70,7 +74,7 @@ class CreateItemDraftWhatsAppHandler implements QueryHandlerInterface
         $itemType      = in_array($parsedIntent['item_type'] ?? '', ['product', 'service', 'raw_material'], true)
             ? (string) $parsedIntent['item_type']
             : 'product';
-        $currency      = (string) config('app.currency', 'SDG');
+        $currency      = $this->fmt->currency();
 
         if ($name === '') {
             return "⚠️ لإضافة صنف جديد، يرجى إرسال *صورة واضحة للعبوة* أو كتابة *اسم الصنف*.\n\n"
@@ -213,23 +217,27 @@ class CreateItemDraftWhatsAppHandler implements QueryHandlerInterface
 
         try {
             $item = $this->itemService->create($payload);
-            $currency = (string) config('app.currency', 'SDG');
+            $currency = $this->fmt->currency();
             $statusLabel = $item->is_active
                 ? 'مفعّل وجاهز للبيع'
                 : 'مسودة (بانتظار التفعيل)';
 
-            $out = "✅ *تم إضافة الصنف الجديد*\n\n";
-            $out .= "*{$item->name}*\n";
-            $out .= 'التصنيف: ' . ($item->category?->name ?? 'غير محدد') . "\n";
-            $out .= 'الوحدة: ' . ($item->baseUnit?->name ?? '-') . "\n";
+            $lines = [
+                $this->fmt->bold((string) $item->name),
+                'التصنيف: ' . ($item->category?->name ?? 'غير محدد'),
+                'الوحدة: ' . ($item->baseUnit?->name ?? '-'),
+            ];
             if (!empty($draft['barcode'])) {
-                $out .= "الباركود: `{$draft['barcode']}`\n";
+                $lines[] = 'الباركود: ' . $this->fmt->code((string) $draft['barcode']);
             }
-            $out .= 'التكلفة: ' . number_format((float) ($draft['cost'] ?? 0), 0) . " {$currency}\n";
-            $out .= 'البيع: *' . number_format((float) ($draft['selling_price'] ?? 0), 0) . "* {$currency}\n";
-            $out .= "الحالة: {$statusLabel}";
+            $lines[] = 'التكلفة: ' . $this->fmt->money((float) ($draft['cost'] ?? 0));
+            $lines[] = 'البيع: ' . $this->fmt->bold($this->fmt->money((float) ($draft['selling_price'] ?? 0)));
+            $lines[] = "الحالة: {$statusLabel}";
 
-            return trim($out);
+            return $this->fmt->joinSections([
+                $this->fmt->header('✅', 'تم إضافة الصنف الجديد'),
+                implode("\n", $lines),
+            ]);
         } catch (Throwable $e) {
             Log::error('❌ [WA-CreateItem] فشل إضافة الصنف عبر الواتساب', [
                 'user_id' => $user->id,
@@ -256,33 +264,35 @@ class CreateItemDraftWhatsAppHandler implements QueryHandlerInterface
         $cost  = (float) ($draft['cost'] ?? 0);
         $price = (float) ($draft['selling_price'] ?? 0);
 
-        $out = "🆕 *معاينة صنف جديد*{$sourceLabel}\n\n";
-        $out .= "*{$draft['name']}*\n";
-        $out .= 'التصنيف: ' . ($draft['category_label'] ?? 'غير محدد') . "\n";
-        $out .= "الوحدة: {$draft['unit_label']}\n";
+        $lines = [
+            $this->fmt->bold((string) $draft['name']),
+            'التصنيف: ' . ($draft['category_label'] ?? 'غير محدد'),
+            "الوحدة: {$draft['unit_label']}",
+        ];
         if (!empty($draft['barcode'])) {
-            $out .= "الباركود: `{$draft['barcode']}`\n";
+            $lines[] = 'الباركود: ' . $this->fmt->code((string) $draft['barcode']);
         }
         if (!empty($draft['expiry_date'])) {
-            $out .= "الصلاحية: {$draft['expiry_date']}\n";
+            $lines[] = "الصلاحية: {$draft['expiry_date']}";
         }
-        $out .= 'التكلفة: ' . ($cost > 0 ? number_format($cost, 0) . " {$currency}" : 'غير محددة') . "\n";
-        $out .= 'البيع: ' . ($price > 0 ? '*' . number_format($price, 0) . "* {$currency}" : 'غير محدد') . "\n";
+        $lines[] = 'التكلفة: ' . ($cost > 0 ? number_format($cost, 0) . " {$currency}" : 'غير محددة');
+        $lines[] = 'البيع: ' . ($price > 0 ? $this->fmt->bold(number_format($price, 0) . " {$currency}") : 'غير محدد');
         if ($cost > 0 && $price > 0) {
-            $out .= "الهامش: {$draft['profit_margin']}%\n";
+            $lines[] = 'الهامش: ' . $this->fmt->percent((float) $draft['profit_margin'], 2);
         }
 
-        if (!empty($warnings)) {
-            $out .= "\n🚨 " . implode("\n🚨 ", $warnings) . "\n";
-        }
-
-        $out .= "\n✅ *تأكيد* (مسودة)  |  ❎ *إلغاء*";
+        $actions = '✅ *تأكيد* (مسودة)  |  ❎ *إلغاء*';
         if (!empty($draft['can_activate'])) {
-            $out .= "\n⚡ *تأكيد وتفعيل*";
+            $actions .= "\n⚡ *تأكيد وتفعيل*";
         }
-        $out .= "\n_(`تصنيف [الاسم]` للتعديل · صالحة 5 د)_";
+        $actions .= "\nلتعديل التصنيف: " . $this->fmt->code('تصنيف [الاسم]');
 
-        return trim($out);
+        return $this->fmt->joinSections([
+            $this->fmt->header('🆕', "معاينة صنف جديد{$sourceLabel}"),
+            implode("\n", $lines),
+            !empty($warnings) ? '🚨 ' . implode("\n🚨 ", $warnings) : null,
+            $actions,
+        ]);
     }
 
     protected function findCategory(string $search): ?Category

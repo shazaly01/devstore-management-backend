@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\PendingActionStoreService;
 use App\Services\WhatsApp\WhatsAppDraftSessionService;
+use App\Services\WhatsApp\WhatsAppMessageFormatter;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
 
 class AmbiguousDraftWhatsAppHandler implements QueryHandlerInterface
@@ -17,9 +18,11 @@ class AmbiguousDraftWhatsAppHandler implements QueryHandlerInterface
         protected PurchaseDraftWhatsAppHandler $purchaseHandler,
         protected WhatsAppUserResolverService $userResolver,
         protected PendingActionStoreService $pendingActions,
-        protected ?WhatsAppDraftSessionService $draftSessions = null
+        protected ?WhatsAppDraftSessionService $draftSessions = null,
+        protected ?WhatsAppMessageFormatter $fmt = null
     ) {
         $this->draftSessions = $draftSessions ?? app(WhatsAppDraftSessionService::class);
+        $this->fmt           = $fmt ?? app(WhatsAppMessageFormatter::class);
     }
 
     public function getIntentName(): string
@@ -120,18 +123,19 @@ class AmbiguousDraftWhatsAppHandler implements QueryHandlerInterface
 
         $itemCount      = count($rawItems);
         $transcript     = trim((string) ($parsedIntent['transcript'] ?? ''));
-        $transcriptLine = $transcript !== '' ? "\n🗣️ *ما تم سماعه*: _{$transcript}_" : '';
-        $partyLine      = $partySearch !== '' ? "\n🏷️ *الاسم الظاهر*: {$partySearch}" : '';
+        $headerLines    = ['📦 ' . $this->fmt->bold("تم استخراج {$itemCount} صنف/أصناف")];
+        if ($transcript !== '') {
+            $headerLines[] = '🗣️ ' . $this->fmt->italic($transcript);
+        }
+        if ($partySearch !== '') {
+            $headerLines[] = "الاسم الظاهر: {$partySearch}";
+        }
 
-        return "📦 *تم استخراج {$itemCount} صنف/أصناف بنجاح!{$transcriptLine}{$partyLine}*\n"
-            . "-----------------------------------\n"
-            . "هل هذه الفاتورة:\n"
-            . "1️⃣ مسودة *مبيعات* (لعميل)\n"
-            . "2️⃣ مسودة *مشتريات* (من مورد)\n\n"
-            . "💡 أرسل النوع والطرف معاً، مثل:\n"
-            . "• `مشتريات شركة النيل آجل`\n"
-            . "• `مبيعات صيدلية الأمل كاش`\n"
-            . "أو أرسل `1` / `2` أو *إلغاء* _(صالح لمدة 5 دقائق)_.";
+        return $this->fmt->joinSections([
+            implode("\n", $headerLines),
+            "هل هذه الفاتورة:\n1. *مبيعات* (لعميل)\n2. *مشتريات* (من مورد)",
+            "أرسل النوع والطرف معاً مثل:\n• " . $this->fmt->code('مشتريات شركة النيل آجل') . "\n• " . $this->fmt->code('مبيعات صيدلية الأمل كاش') . "\nأو أرسل " . $this->fmt->code('1') . ' / ' . $this->fmt->code('2') . ' أو ' . $this->fmt->code('إلغاء'),
+        ]);
     }
 
     /**

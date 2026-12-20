@@ -9,7 +9,8 @@ use Throwable;
 class WhatsAppResponseService
 {
     /**
-     * إرسال الرد النصي إلى البوابة المركزية للواتساب لتسليمه ضمن طابور الإرسال المتسلسل.
+     * إرسال الرد النصي إلى البوابة المركزية للواتساب مع تقسيم الرسائل الطويلة تلقائياً
+     * لتفادي رفض البوابة عند تجاوز حد 4096 حرفاً.
      */
     public function sendTextMessage(
         string $recipientPhone,
@@ -17,8 +18,8 @@ class WhatsAppResponseService
         string $replyTo = '',
         string $idempotencyKey = ''
     ): bool {
-        $gatewayUrl   = rtrim((string) config('services.whatsapp_client.gateway_url', ''), '/');
-        $tenantCode   = trim((string) config('services.whatsapp_client.tenant_code', ''));
+        $gatewayUrl    = rtrim((string) config('services.whatsapp_client.gateway_url', ''), '/');
+        $tenantCode    = trim((string) config('services.whatsapp_client.tenant_code', ''));
         $gatewaySecret = (string) config('services.whatsapp_client.gateway_secret', '');
 
         if ($gatewayUrl === '' || $tenantCode === '' || $gatewaySecret === '') {
@@ -26,6 +27,46 @@ class WhatsAppResponseService
             return false;
         }
 
+        $parts = app(WhatsAppMessageFormatter::class)->splitMessage($messageText);
+        if (empty($parts)) {
+            return false;
+        }
+
+        $totalParts = count($parts);
+        $allSent    = true;
+
+        foreach ($parts as $index => $partText) {
+            $partKey = ($idempotencyKey !== '' && $totalParts > 1)
+                ? "{$idempotencyKey}_p" . ($index + 1)
+                : $idempotencyKey;
+
+            $sent = $this->dispatchSingleMessage(
+                $gatewayUrl,
+                $tenantCode,
+                $gatewaySecret,
+                $recipientPhone,
+                $partText,
+                $replyTo,
+                $partKey
+            );
+
+            if (!$sent) {
+                $allSent = false;
+            }
+        }
+
+        return $allSent;
+    }
+
+    protected function dispatchSingleMessage(
+        string $gatewayUrl,
+        string $tenantCode,
+        string $gatewaySecret,
+        string $recipientPhone,
+        string $messageText,
+        string $replyTo,
+        string $idempotencyKey
+    ): bool {
         $payload = [
             'phone'   => $recipientPhone,
             'message' => $messageText,

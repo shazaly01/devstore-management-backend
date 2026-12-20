@@ -5,13 +5,23 @@ namespace App\Services\WhatsApp\Handlers;
 use App\Models\Setting;
 use App\Models\User;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
+use App\Services\WhatsApp\WhatsAppCostCenterResolverService;
+use App\Services\WhatsApp\WhatsAppMessageFormatter;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
 
 class HelpQueryHandler implements QueryHandlerInterface
 {
+    protected WhatsAppMessageFormatter $fmt;
+    protected WhatsAppCostCenterResolverService $costCenters;
+
     public function __construct(
-        protected WhatsAppUserResolverService $userResolver
-    ) {}
+        protected WhatsAppUserResolverService $userResolver,
+        ?WhatsAppMessageFormatter $fmt = null,
+        ?WhatsAppCostCenterResolverService $costCenters = null
+    ) {
+        $this->fmt         = $fmt ?? app(WhatsAppMessageFormatter::class);
+        $this->costCenters = $costCenters ?? app(WhatsAppCostCenterResolverService::class);
+    }
 
     public function getIntentName(): string
     {
@@ -20,7 +30,7 @@ class HelpQueryHandler implements QueryHandlerInterface
 
     public function getDescription(): string
     {
-        return 'عرض دليل الاستعلامات والأوامر السريعة المخصصة حسب صلاحيات المستخدم.';
+        return 'عرض دليل الأوامر السريعة المخصصة حسب صلاحيات المستخدم.';
     }
 
     public function handle(array $parsedIntent): string
@@ -29,133 +39,111 @@ class HelpQueryHandler implements QueryHandlerInterface
         $user = $parsedIntent['user'] ?? null;
 
         $greeting = $user !== null
-            ? "مرحباً *{$user->full_name}*! الأوامر المتاحة لصلاحياتك:"
-            : 'مرحباً بك! يمكنك الاستعلام مباشرة بكتابة أي جملة من الجمل التالية:';
+            ? "مرحباً {$user->full_name} — الأوامر المتاحة لك:"
+            : 'اكتب طلبك مباشرة بأي صيغة من التالية:';
 
-        $output  = "📋 *دليل الأوامر والاستعلامات السريعة*\n";
-        $output .= "-----------------------------------\n";
-        $output .= "{$greeting}\n\n";
-
-        $sectionNumber = 1;
-        $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
-        $repsEnabled = (bool) Setting::get('sales_enable_representatives', false);
+        $batchesEnabled  = (bool) Setting::get('inventory_enable_batches', false);
+        $repsEnabled     = (bool) Setting::get('sales_enable_representatives', false);
+        $hasCostCenters  = $this->costCenters->hasCostCenters();
         $isRestrictedRep = $this->userResolver->isRestrictedToOwnRepresentative($user);
-        $canManageReps = $this->userResolver->canManageAllRepresentatives($user);
+        $canManageReps   = $this->userResolver->canManageAllRepresentatives($user);
 
+        $sections = [$this->fmt->header('📋', 'الأوامر السريعة', $greeting)];
+
+        // 1. إنشاء المسودات
         $canSaleDraft     = $this->userResolver->canHandleIntent($user, 'create_sale_draft');
         $canPurchaseDraft = $this->userResolver->canHandleIntent($user, 'create_purchase_draft');
-
         if ($canSaleDraft || $canPurchaseDraft) {
             $aiMode        = strtolower(trim((string) config('services.whatsapp_ai.mode', 'deepseek')));
             $geminiEnabled = in_array($aiMode, ['hybrid', 'gemini'], true) && trim((string) config('services.gemini.key', '')) !== '';
+            $lines         = ['🧾 ' . $this->fmt->bold('إنشاء مسودة فاتورة')];
 
-            $title = ($canSaleDraft && $canPurchaseDraft)
-                ? 'إنشاء مسودة فاتورة (مبيعات / مشتريات):'
-                : ($canSaleDraft ? 'إنشاء مسودة فاتورة مبيعات:' : 'إنشاء مسودة فاتورة مشتريات:');
-
-            $output .= "🧾 *{$sectionNumber}. {$title}*\n";
             if ($canSaleDraft) {
-                $output .= "• `فاتورة مبيعات [اسم العميل] آجل: 10 [الصنف 1]، 5 [الصنف 2]`\n";
+                $lines[] = '• ' . $this->fmt->code('فاتورة مبيعات [عميل]: 10 [صنف] آجل');
             }
             if ($canPurchaseDraft) {
-                $output .= "• `فاتورة مشتريات من [اسم المورد] آجل: 20 [اسم الصنف]`\n";
+                $lines[] = '• ' . $this->fmt->code('فاتورة مشتريات من [مورد]: 20 [صنف]');
             }
-            if ($geminiEnabled) {
-                $output .= "• 🎙️ كما يمكنك إرسال *رسالة صوتية* أو *صورة فاتورة* أو ملف *PDF / Word / Excel* لإنشاء المسودة تلقائياً.\n\n";
-            } else {
-                $output .= "• 📑 كما يمكنك إرسال ملف *Word (.docx)* أو *Excel (.xlsx)* لإنشاء المسودة تلقائياً.\n\n";
-            }
-            $sectionNumber++;
+            $lines[] = $geminiEnabled
+                ? '• يدعم رسالة صوتية وصورة وPDF / Word / Excel'
+                : '• يدعم ملفات Word (.docx) و Excel (.xlsx)';
+
+            $sections[] = implode("\n", $lines);
         }
 
+        // 2. التقارير المالية
+        $financeLines = [];
+        if ($this->userResolver->canHandleIntent($user, 'sales_report')) {
+            $example        = $hasCostCenters ? ' · ' . $this->fmt->code('مبيعات فرع [الاسم]') : '';
+            $financeLines[] = '• ' . $this->fmt->code('مبيعات اليوم') . ' · ' . $this->fmt->code('مبيعات الشهر') . $example;
+        }
+        if ($this->userResolver->canHandleIntent($user, 'liquidity_summary')) {
+            $financeLines[] = '• ' . $this->fmt->code('السيولة') . ' · ' . $this->fmt->code('الكاش');
+        }
+        if ($this->userResolver->canHandleIntent($user, 'expenses_summary')) {
+            $financeLines[] = '• ' . $this->fmt->code('مصروفات اليوم') . ' · ' . $this->fmt->code('مصروفات الشهر');
+        }
+        if (!empty($financeLines)) {
+            $sections[] = implode("\n", array_merge(['📊 ' . $this->fmt->bold('المالية')], $financeLines));
+        }
+
+        // 3. المناديب
         if ($repsEnabled && ($isRestrictedRep || $this->userResolver->canHandleIntent($user, 'rep_customers') || $this->userResolver->canHandleIntent($user, 'rep_statement'))) {
             if ($isRestrictedRep || ($user !== null && !empty($user->sales_representative_id))) {
-                $output .= "💼 *{$sectionNumber}. خدمات المندوب (صيدلياتي وعمولاتي):*\n";
-                $output .= "• `صيدلياتي` أو `مديونيات صيدلياتي`\n";
-                $output .= "• `رصيد [اسم الصيدلية]` أو `آخر فاتورة لعميل [اسم الصيدلية]`\n";
-                $output .= "• `نسبتي` أو `مستحقاتي` أو `عمولاتي الشهر الماضي`\n";
-                $output .= "• `كشف حسابي` أو `كشف حسابي الشامل`\n\n";
-                $sectionNumber++;
+                $sections[] = implode("\n", [
+                    '💼 ' . $this->fmt->bold('خدمات المندوب'),
+                    '• ' . $this->fmt->code('صيدلياتي') . ' · ' . $this->fmt->code('رصيد [صيدلية]'),
+                    '• ' . $this->fmt->code('عمولاتي') . ' · ' . $this->fmt->code('كشف حسابي'),
+                ]);
             } elseif ($canManageReps) {
-                $output .= "💼 *{$sectionNumber}. تقارير مناديب المبيعات:*\n";
-                $output .= "• `تقرير المناديب` أو `صيدليات المناديب`\n";
-                $output .= "• `صيدليات المندوب [الاسم]` أو `مستحقات المندوب [الاسم]`\n";
-                $output .= "• `كشف حساب المندوب [الاسم]`\n\n";
-                $sectionNumber++;
+                $sections[] = implode("\n", [
+                    '💼 ' . $this->fmt->bold('تقارير مناديب المبيعات'),
+                    '• ' . $this->fmt->code('تقرير المناديب') . ' · ' . $this->fmt->code('صيدليات المناديب'),
+                    '• ' . $this->fmt->code('كشف حساب المندوب [الاسم]'),
+                ]);
             }
         }
 
-        if ($this->userResolver->canHandleIntent($user, 'liquidity_summary')) {
-            $output .= "💵 *{$sectionNumber}. الكاش والسيولة (الخزائن والبنوك):*\n";
-            $output .= "• `الكاش` أو `السيولة`\n";
-            $output .= "• `رصيد الخزينة` أو `رصيد البنك`\n\n";
-            $sectionNumber++;
+        // 4. المخزون والصلاحيات والأصناف
+        $stockLines = [];
+        if ($this->userResolver->canHandleIntent($user, 'rep_item_inquiry') || $this->userResolver->canHandleIntent($user, 'item_stock')) {
+            $stockLines[] = '• ' . $this->fmt->code('سعر وتوفر [صنف]') . ' · ' . $this->fmt->code('رصيد [صنف]');
         }
-
-        if ($this->userResolver->canHandleIntent($user, 'sales_report')) {
-            $output .= "📊 *{$sectionNumber}. المبيعات:*\n";
-            $output .= "• `مبيعات اليوم` أو `مبيعات أمس`\n";
-            $output .= "• `مبيعات هذا الأسبوع` أو `مبيعات هذا الشهر`\n\n";
-            $sectionNumber++;
+        if ($batchesEnabled && $this->userResolver->canHandleIntent($user, 'batch_report')) {
+            $stockLines[] = '• ' . $this->fmt->code('باتشات [اسم الصنف]') . ' · ' . $this->fmt->code('باتش [رقم]');
+            if (!$isRestrictedRep) {
+                $stockLines[] = '• ' . $this->fmt->code('تقرير الصلاحيات') . ' · ' . $this->fmt->code('القريبة من الانتهاء');
+            }
         }
-
-        if ($this->userResolver->canHandleIntent($user, 'expenses_summary')) {
-            $output .= "💸 *{$sectionNumber}. المصروفات:*\n";
-            $output .= "• `مصروفات اليوم` أو `مصروفات أمس`\n";
-            $output .= "• `مصروفات هذا الشهر`\n\n";
-            $sectionNumber++;
+        if ($this->userResolver->canHandleIntent($user, 'low_stock')) {
+            $stockLines[] = '• ' . $this->fmt->code('النواقص');
         }
-
         if ($this->userResolver->canHandleIntent($user, 'create_item_draft')) {
-            $output .= "🆕 *{$sectionNumber}. إضافة صنف جديد للدليل:*\n";
-            $output .= "• أرسل صورة واضحة لعبوة الصنف أو اكتب: `صنف جديد: [الاسم]، تصنيف [التصنيف]، [الوحدة]، التكلفة [..]، البيع [..]`\n\n";
-            $sectionNumber++;
+            $stockLines[] = '• ' . $this->fmt->code('صنف جديد: [الاسم]، البيع [..]');
+        }
+        if (!empty($stockLines)) {
+            $sections[] = implode("\n", array_merge(['📦 ' . $this->fmt->bold('المخزون والأصناف')], $stockLines));
         }
 
-        if (
-            $this->userResolver->canHandleIntent($user, 'rep_item_inquiry')
-            || $this->userResolver->canHandleIntent($user, 'item_stock')
-            || ($batchesEnabled && $this->userResolver->canHandleIntent($user, 'batch_report'))
-        ) {
-            $output .= "📦 *{$sectionNumber}. المخزون والأسعار والنواقص:*\n";
-            $output .= "• `سعر وتوفر [اسم الصنف]` أو `رصيد [اسم الصنف]`\n";
-            if ($batchesEnabled && $this->userResolver->canHandleIntent($user, 'batch_report')) {
-                $output .= "• `باتشات [اسم الصنف]` أو `باتش [رقم التشغيلة]`\n";
-                if (!$isRestrictedRep) {
-                    $output .= "• `تقرير الصلاحيات` أو `الباتشات المنتهية` أو `القريبة من الانتهاء`\n";
-                }
-            }
-            if ($this->userResolver->canHandleIntent($user, 'low_stock')) {
-                $output .= "• `النواقص` (الأصناف القريبة من النفاد)\n";
-            }
-            $output .= "\n";
-            $sectionNumber++;
-        }
-
-        if (
-            !$isRestrictedRep
-            && (
-                $this->userResolver->canHandleIntent($user, 'top_debtors')
-                || $this->userResolver->canHandleIntent($user, 'party_balance')
-                || $this->userResolver->canHandleIntent($user, 'latest_invoice')
-            )
-        ) {
-            $output .= "👥 *{$sectionNumber}. الحسابات والديون:*\n";
+        // 5. الحسابات والديون
+        if (!$isRestrictedRep) {
+            $partyLines = [];
             if ($this->userResolver->canHandleIntent($user, 'top_debtors')) {
-                $output .= "• `ديون العملاء` أو `مستحقات الموردين`\n";
+                $partyLines[] = '• ' . $this->fmt->code('ديون العملاء') . ' · ' . $this->fmt->code('مستحقات الموردين');
             }
             if ($this->userResolver->canHandleIntent($user, 'party_balance')) {
-                $output .= "• `رصيد [اسم العميل أو المورد]`\n";
+                $partyLines[] = '• ' . $this->fmt->code('رصيد [عميل أو مورد]');
             }
             if ($this->userResolver->canHandleIntent($user, 'latest_invoice')) {
-                $output .= "• `آخر فاتورة لعميل [الاسم]`\n";
+                $partyLines[] = '• ' . $this->fmt->code('آخر فاتورة لعميل [الاسم]');
             }
-            $output .= "\n";
+            if (!empty($partyLines)) {
+                $sections[] = implode("\n", array_merge(['👥 ' . $this->fmt->bold('الحسابات والديون')], $partyLines));
+            }
         }
 
-        $output .= "-----------------------------------\n";
-        $output .= "💡 *ملاحظة*: اكتب طلبك بصيغتك المعتادة وسأرد عليك فوراً.";
+        $sections[] = $this->fmt->italic('اكتب طلبك بصيغتك المعتادة وسأجيبك فوراً.');
 
-        return trim($output);
+        return $this->fmt->joinSections($sections);
     }
 }

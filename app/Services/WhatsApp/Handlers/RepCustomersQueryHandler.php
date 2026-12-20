@@ -8,6 +8,7 @@ use App\Models\Setting;
 use App\Models\User;
 use App\Services\SalesRepresentativeStatementService;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
+use App\Services\WhatsApp\WhatsAppMessageFormatter;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -16,13 +17,16 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
 {
     protected SalesRepresentativeStatementService $statementService;
     protected WhatsAppUserResolverService $userResolver;
+    protected WhatsAppMessageFormatter $fmt;
 
     public function __construct(
         ?SalesRepresentativeStatementService $statementService = null,
-        ?WhatsAppUserResolverService $userResolver = null
+        ?WhatsAppUserResolverService $userResolver = null,
+        ?WhatsAppMessageFormatter $fmt = null
     ) {
         $this->statementService = $statementService ?? app(SalesRepresentativeStatementService::class);
-        $this->userResolver = $userResolver ?? app(WhatsAppUserResolverService::class);
+        $this->userResolver     = $userResolver ?? app(WhatsAppUserResolverService::class);
+        $this->fmt              = $fmt ?? app(WhatsAppMessageFormatter::class);
     }
 
     public function getIntentName(): string
@@ -38,15 +42,13 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
     public function handle(array $parsedIntent): string
     {
         if (!(bool) Setting::get('sales_enable_representatives', false)) {
-            return "ℹ️ *نظام مناديب المبيعات غير مفعّل حالياً في إعدادات النظام.*\n"
-                . 'يمكن للإدارة تفعيله من شاشة الإعدادات (قسم المبيعات).';
+            return 'ℹ️ نظام مناديب المبيعات غير مفعّل حالياً في إعدادات النظام.';
         }
 
         /** @var User|null $user */
-        $user = $parsedIntent['user'] ?? null;
-        $repName = trim((string) ($parsedIntent['rep_name'] ?? ''));
+        $user           = $parsedIntent['user'] ?? null;
+        $repName        = trim((string) ($parsedIntent['rep_name'] ?? ''));
         $customerSearch = trim((string) ($parsedIntent['party_name'] ?? $parsedIntent['customer_name'] ?? ''));
-        $currency = config('app.currency', 'SDG');
 
         try {
             $resolved = $this->resolveTargetRepresentative($user, $repName);
@@ -56,17 +58,17 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
             }
 
             if ($resolved['show_all_summary']) {
-                return $this->formatAllRepsCustomersOverview($currency);
+                return $this->formatAllRepsCustomersOverview();
             }
 
             /** @var SalesRepresentative $rep */
             $rep = $resolved['rep'];
 
             if ($customerSearch !== '') {
-                return $this->handleSingleCustomerForRep($rep, $customerSearch, $currency);
+                return $this->handleSingleCustomerForRep($rep, $customerSearch);
             }
 
-            return $this->formatRepCustomersList($rep, $currency, $resolved['alternatives']);
+            return $this->formatRepCustomersList($rep, $resolved['alternatives']);
         } catch (Throwable $e) {
             Log::error('RepCustomersQueryHandler Error: ' . $e->getMessage());
 
@@ -75,8 +77,6 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
     }
 
     /**
-     * تحديد المندوب المستهدف مع فرض العزل الصارم للمندوب المقيّد بملفه فقط.
-     *
      * @return array{rep: ?SalesRepresentative, show_all_summary: bool, alternatives: array<int, string>, error: ?string}
      */
     protected function resolveTargetRepresentative(?User $user, string $repName): array
@@ -108,7 +108,7 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
                         'rep'              => null,
                         'show_all_summary' => false,
                         'alternatives'     => [],
-                        'error'            => "❌ لم يتم العثور على أي مندوب مبيعات يطابق: \"{$repName}\".",
+                        'error'            => '❌ لم يُعثر على مندوب يطابق: ' . $this->fmt->bold($repName),
                     ];
                 }
 
@@ -144,14 +144,11 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
             'rep'              => null,
             'show_all_summary' => false,
             'alternatives'     => [],
-            'error'            => '⚠️ حسابك غير مربوط بملف مندوب مبيعات بعد. يرجى مراجعة الإدارة لربط حسابك بالمندوب في شاشة المستخدمين.',
+            'error'            => '⚠️ حسابك غير مربوط بملف مندوب مبيعات بعد. يرجى مراجعة الإدارة.',
         ];
     }
 
-    /**
-     * البحث عن صيدلية/عميل محدد ضمن صيدليات المندوب فقط
-     */
-    protected function handleSingleCustomerForRep(SalesRepresentative $rep, string $search, string $currency): string
+    protected function handleSingleCustomerForRep(SalesRepresentative $rep, string $search): string
     {
         $normalized = $this->normalizeArabic($search);
 
@@ -170,41 +167,39 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
             ->get();
 
         if ($customers->isEmpty()) {
-            return "⚠️ لم يتم العثور على أي صيدلية/عميل مسند للمندوب *{$rep->name}* يطابق: \"{$search}\".";
+            return "⚠️ لم يُعثر على صيدلية مسندة للمندوب {$rep->name} تطابق: " . $this->fmt->bold($search);
         }
 
-        $output = "🏥 *استعلام مديونية صيدلية (مندوب: {$rep->name})*\n";
-        $output .= "-----------------------------------\n";
+        $sections = [$this->fmt->header('🏥', 'مديونية صيدلية', "مندوب: {$rep->name}")];
 
         foreach ($customers as $customer) {
             /** @var Customer $customer */
-            $balance = round((float) $customer->current_balance, 2);
+            $balance     = round((float) $customer->current_balance, 2);
             $creditLimit = round((float) ($customer->credit_limit ?? 0), 2);
-            $status = $this->getCustomerBalanceStatus($balance);
+            $status      = $this->getCustomerBalanceStatus($balance);
 
-            $output .= "🔹 *{$customer->name}*\n";
+            $lines = [$this->fmt->bold((string) $customer->name)];
             if (!empty($customer->phone)) {
-                $output .= "  ├ الهاتف: {$customer->phone}\n";
+                $lines[] = "الهاتف: {$customer->phone}";
             }
-            $output .= '  ├ الرصيد الحالي: *' . number_format(abs($balance), 0) . " {$currency}* ({$status})\n";
+            $lines[] = 'الرصيد: ' . $this->fmt->bold($this->fmt->money(abs($balance)));
+            $lines[] = "الحالة: {$status}";
 
             if ($creditLimit > 0) {
-                $overNote = $balance > $creditLimit ? ' ⚠️ *متجاوز للحد*' : '';
-                $output .= '  └ حد الائتمان: ' . number_format($creditLimit, 0) . " {$currency}{$overNote}\n";
+                $overNote = $balance > $creditLimit ? ' · متجاوز للحد ⚠️' : '';
+                $lines[]  = 'حد الائتمان: ' . $this->fmt->money($creditLimit) . $overNote;
             }
 
-            $output .= "\n";
+            $sections[] = implode("\n", $lines);
         }
 
-        return trim($output);
+        return $this->fmt->joinSections($sections);
     }
 
     /**
-     * عرض قائمة صيدليات المندوب ومديونياتها (أعلى 15 صيدلية مدينة مع إجمالي كامل الصيدليات)
-     *
      * @param  array<int, string>  $alternatives
      */
-    protected function formatRepCustomersList(SalesRepresentative $rep, string $currency, array $alternatives = []): string
+    protected function formatRepCustomersList(SalesRepresentative $rep, array $alternatives = []): string
     {
         $customers = Customer::query()
             ->where('sales_representative_id', $rep->id)
@@ -213,108 +208,112 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
             ->orderBy('name')
             ->get();
 
-        $header = "🏥 *صيدليات وعملاء المندوب*: *{$rep->name}* (`{$rep->code}`)\n";
+        $subtitleParts = [(string) $rep->name, (string) $rep->code];
         if (!empty($rep->territory)) {
-            $header .= "📍 *المنطقة*: {$rep->territory}\n";
+            $subtitleParts[] = (string) $rep->territory;
         }
+        $headerLines = [$this->fmt->header('🏥', 'صيدليات المندوب', implode(' · ', $subtitleParts))];
         if (!$rep->is_active) {
-            $header .= "⚠️ _تنبيه: ملف هذا المندوب موقوف حالياً._\n";
+            $headerLines[] = $this->fmt->italic('تنبيه: ملف هذا المندوب موقوف حالياً.');
         }
         if (!empty($alternatives)) {
-            $header .= '↳ مشابه: ' . implode('، ', $alternatives) . "\n";
+            $headerLines[] = 'مشابه: ' . implode('، ', $alternatives);
         }
 
         if ($customers->isEmpty()) {
-            return trim($header . "-----------------------------------\nℹ️ لا توجد أي صيدليات أو عملاء مسندون لهذا المندوب حالياً.");
+            return $this->fmt->joinSections([
+                implode("\n", $headerLines),
+                'ℹ️ لا توجد صيدليات أو عملاء مسندون لهذا المندوب حالياً.',
+            ]);
         }
 
-        $totalCount = $customers->count();
-        $debtors = $customers->filter(fn (Customer $c): bool => (float) $c->current_balance > 0.01)->values();
-        $debtorsCount = $debtors->count();
-        $totalDebt = round((float) $debtors->sum('current_balance'), 2);
+        $totalCount     = $customers->count();
+        $debtors        = $customers->filter(fn (Customer $c): bool => (float) $c->current_balance > 0.01)->values();
+        $debtorsCount   = $debtors->count();
+        $totalDebt      = round((float) $debtors->sum('current_balance'), 2);
         $overLimitCount = $debtors->filter(fn (Customer $c): bool => (float) ($c->credit_limit ?? 0) > 0 && (float) $c->current_balance > (float) $c->credit_limit)->count();
 
-        $output = $header;
-        $output .= "-----------------------------------\n";
-        $output .= "📊 *الملخص العام*:\n";
-        $output .= "├ إجمالي الصيدليات: *{$totalCount}* (مدين: *{$debtorsCount}*)\n";
-        $output .= '├ إجمالي المديونيات: *' . number_format($totalDebt, 0) . " {$currency}*\n";
+        $summaryLines = [
+            "الصيدليات: {$totalCount} (مدين: {$debtorsCount})",
+            'المديونيات: ' . $this->fmt->bold($this->fmt->money($totalDebt)),
+        ];
         if ($overLimitCount > 0) {
-            $output .= "└ ⚠️ متجاوزون لحد الائتمان: *{$overLimitCount}*\n";
+            $summaryLines[] = "متجاوزو الائتمان: {$overLimitCount} ⚠️";
         }
-        $output .= "-----------------------------------\n";
 
         $listPool = $debtors->isNotEmpty() ? $debtors : $customers;
-        $visible = $listPool->take(15);
+        $visible  = $listPool->take(15);
+        $blocks   = [];
 
         if ($debtors->isEmpty()) {
-            $output .= "✅ *ممتاز!* لا توجد مديونيات قائمة على صيدلياتك حالياً.\n\n";
+            $blocks[] = '✅ لا توجد مديونيات قائمة على صيدلياتك حالياً.';
         }
 
         foreach ($visible as $index => $customer) {
             /** @var Customer $customer */
-            $num = $index + 1;
-            $balance = round((float) $customer->current_balance, 2);
+            $balance     = round((float) $customer->current_balance, 2);
             $creditLimit = round((float) ($customer->credit_limit ?? 0), 2);
-            $phoneText = !empty($customer->phone) ? " · {$customer->phone}" : '';
 
-            $icon = $balance > 0.01 ? '🔴' : ($balance < -0.01 ? '🟢' : '⚪');
+            $icon        = $balance > 0.01 ? '🔴' : ($balance < -0.01 ? '🟢' : '⚪');
             $balanceText = $balance > 0.01
-                ? '*' . number_format($balance, 0) . " {$currency}*"
-                : ($balance < -0.01 ? 'دائن: ' . number_format(abs($balance), 0) . " {$currency}" : 'خالص (0)');
+                ? $this->fmt->bold($this->fmt->money($balance))
+                : ($balance < -0.01 ? 'دائن: ' . $this->fmt->money(abs($balance)) : 'خالص (0)');
 
-            $limitBadge = ($creditLimit > 0 && $balance > $creditLimit)
-                ? ' · ⚠️ تجاوز الحد (' . number_format($creditLimit, 0) . ')'
-                : '';
+            $details = ["{$icon} {$balanceText}" . (!empty($customer->phone) ? " · {$customer->phone}" : '')];
+            if ($creditLimit > 0 && $balance > $creditLimit) {
+                $details[] = 'تجاوز الحد (' . $this->fmt->money($creditLimit, false) . ') ⚠️';
+            }
 
-            $output .= "{$num}. *{$customer->name}*{$phoneText}\n";
-            $output .= "   └ {$icon} {$balanceText}{$limitBadge}\n";
+            $blocks[] = $this->fmt->numbered($index + 1, (string) $customer->name, $details);
         }
 
+        $footer        = null;
         $hiddenDebtors = $debtors->count() > 15 ? $debtors->count() - 15 : 0;
         if ($hiddenDebtors > 0) {
             $hiddenDebtSum = round((float) $debtors->slice(15)->sum('current_balance'), 2);
-            $output .= "\n💡 _يوجد *{$hiddenDebtors}* صيدليات مدينة أخرى بإجمالي *" . number_format($hiddenDebtSum, 0) . " {$currency}*._";
+            $footer        = "يوجد {$hiddenDebtors} صيدليات مدينة أخرى بإجمالي " . $this->fmt->money($hiddenDebtSum);
         } elseif ($debtors->isNotEmpty() && $totalCount > $debtorsCount) {
             $clearCount = $totalCount - $debtorsCount;
-            $output .= "\nℹ️ _يوجد *{$clearCount}* صيدليات أخرى حسابها خالص (0)._";
+            $footer     = $this->fmt->italic("يوجد {$clearCount} صيدليات أخرى حسابها خالص.");
         }
 
-        return trim($output);
+        return $this->fmt->joinSections([
+            implode("\n", $headerLines),
+            implode("\n", $summaryLines),
+            implode("\n", $blocks),
+            $footer,
+        ]);
     }
 
-    /**
-     * نظرة عامة للمدير على صيدليات ومديونيات كل المناديب عند عدم تحديد اسم مندوب
-     */
-    protected function formatAllRepsCustomersOverview(string $currency): string
+    protected function formatAllRepsCustomersOverview(): string
     {
         $summaryRows = $this->statementService->buildAllRepresentativesSummary();
 
         if ($summaryRows->isEmpty()) {
-            return 'ℹ️ لا يوجد مناديب مبيعات نشطون مسجلون في النظام حالياً.';
+            return 'ℹ️ لا يوجد مناديب مبيعات نشطون مسجلون حالياً.';
         }
 
-        $output = "🏥 *ملخص الصيدليات والمديونيات حسب المناديب*\n";
-        $output .= "-----------------------------------\n";
-
+        $blocks         = [];
         $grandCustomers = 0;
-        $grandDebt = 0.0;
+        $grandDebt      = 0.0;
 
         foreach ($summaryRows->sortByDesc('customers_debt')->values() as $index => $row) {
-            $num = $index + 1;
             $grandCustomers += (int) $row['customers_count'];
-            $grandDebt += (float) $row['customers_debt'];
-            $territory = !empty($row['territory']) ? " ({$row['territory']})" : '';
+            $grandDebt      += (float) $row['customers_debt'];
+            $title           = (string) $row['name'] . (!empty($row['territory']) ? " ({$row['territory']})" : '');
 
-            $output .= "{$num}. *{$row['name']}*{$territory}\n";
-            $output .= "   └ صيدليات: *{$row['customers_count']}* · مديونيات: *" . number_format((float) $row['customers_debt'], 0) . " {$currency}*\n";
+            $blocks[] = $this->fmt->numbered($index + 1, $title, [
+                "صيدليات: {$row['customers_count']}",
+                'مديونيات: ' . $this->fmt->bold($this->fmt->money((float) $row['customers_debt'])),
+            ]);
         }
 
-        $output .= "-----------------------------------\n";
-        $output .= "💰 *الإجمالي*: *{$grandCustomers}* صيدلية · *" . number_format($grandDebt, 0) . " {$currency}*\n";
-        $output .= '💡 _لتفاصيل مندوب معين أرسل: `صيدليات المندوب [الاسم]`_';
-
-        return trim($output);
+        return $this->fmt->joinSections([
+            $this->fmt->header('🏥', 'مديونيات المناديب'),
+            implode("\n", $blocks),
+            "الإجمالي: {$grandCustomers} صيدلية · " . $this->fmt->bold($this->fmt->money($grandDebt)),
+            'لتفاصيل مندوب: ' . $this->fmt->code('صيدليات المندوب [الاسم]'),
+        ]);
     }
 
     protected function getCustomerBalanceStatus(float $balance): string
@@ -326,7 +325,7 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
             return 'دائن للصيدلية 🟢';
         }
 
-        return 'حساب متوازن ⚪';
+        return 'خالص (متوازن) ⚪';
     }
 
     protected function normalizeArabic(string $text): string

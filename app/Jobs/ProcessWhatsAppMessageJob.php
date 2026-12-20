@@ -355,7 +355,7 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
             // إذا كان هناك جلسة مسودة مفتوحة وأرسل المستخدم استعلاماً قرائياً وسط الفاتورة، نبقِ الجلسة حية ونذكّره بها
             if ($activeSession !== null && !in_array($intentName, WhatsAppUserResolverService::WRITE_INTENTS, true)) {
                 $openCount     = count($activeSession['items'] ?? []);
-                $reportResult .= "\n\n📌 _ما زالت لديك مسودة مفتوحة ({$openCount} صنف) — أضف أصنافاً أخرى أو أرسل *تأكيد* أو *إلغاء*._";
+                $reportResult .= "\n\n📌 ما زالت لديك مسودة مفتوحة ({$openCount} صنف)\nأضف أصنافاً أخرى أو أرسل: *تأكيد* أو *إلغاء*";
             }
 
             // 6. إرسال التقرير النهائي عبر البوابة المركزية للواتساب
@@ -747,10 +747,23 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                 }
             }
 
+            // إذا كانت بيانات المسودة مكتملة وانتهت مهلة التأكيد (5 د) بينما الجلسة حية، نجدّد المعاينة بدلاً من رسالة مضللة
+            if (!empty($activeSession['invoice_type']) && !empty($activeSession['party_name'])) {
+                $this->renderSessionDraft(
+                    $activeSession,
+                    $reportManager,
+                    $whatsappResponse,
+                    $userResolver,
+                    false,
+                    '⌛ انتهت مهلة التأكيد السابقة وتم تحديث المعاينة — أرسل *تأكيد* للحفظ.'
+                );
+                return true;
+            }
+
             // لا يمكن الحفظ قبل تحديد النوع واسم العميل/المورد
             $reply = empty($activeSession['invoice_type'])
                 ? '⚠️ لم يُحدد نوع الفاتورة بعد. أرسل: `مبيعات [اسم العميل]` أو `مشتريات [اسم المورد]` أو `إلغاء`.'
-                : '⚠️ لم يُحدد اسم ' . ($activeSession['invoice_type'] === 'purchase' ? 'المورد' : 'العميل') . ' بعد. أرسل اسمه الآن لإظهار المعاينة النهائية ثم `تأكيد`.';
+                : '⚠️ لم يُحدد اسم ' . ($activeSession['invoice_type'] === 'purchase' ? 'المورد' : 'العميل') . ' بعد. أرسل اسمه الآن لإظهار المعاينة ثم `تأكيد`.';
             $whatsappResponse->sendTextMessage($this->senderPhone, $reply, $this->replyTo, $this->messageId);
             return true;
         }

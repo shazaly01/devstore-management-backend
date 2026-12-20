@@ -17,6 +17,7 @@ use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\PendingActionStoreService;
 use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
 use App\Services\WhatsApp\WhatsAppDraftSessionService;
+use App\Services\WhatsApp\WhatsAppMessageFormatter;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -28,18 +29,21 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
     protected WhatsAppUserResolverService $userResolver;
     protected WhatsAppCatalogMatcherService $matcher;
     protected WhatsAppDraftSessionService $draftSessions;
+    protected WhatsAppMessageFormatter $fmt;
 
     public function __construct(
         protected SaleService $saleService,
         ?PendingActionStoreService $pendingActions = null,
         ?WhatsAppUserResolverService $userResolver = null,
         ?WhatsAppCatalogMatcherService $matcher = null,
-        ?WhatsAppDraftSessionService $draftSessions = null
+        ?WhatsAppDraftSessionService $draftSessions = null,
+        ?WhatsAppMessageFormatter $fmt = null
     ) {
         $this->pendingActions = $pendingActions ?? app(PendingActionStoreService::class);
         $this->userResolver   = $userResolver ?? app(WhatsAppUserResolverService::class);
         $this->matcher        = $matcher ?? app(WhatsAppCatalogMatcherService::class);
         $this->draftSessions  = $draftSessions ?? app(WhatsAppDraftSessionService::class);
+        $this->fmt            = $fmt ?? app(WhatsAppMessageFormatter::class);
     }
 
     public function getIntentName(): string
@@ -102,13 +106,13 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                 'items'         => $rawItems,
             ]);
 
-            $transcriptLine = $transcript !== '' ? "\n🗣️ *ما تم سماعه*: _{$transcript}_" : '';
+            $transcriptLine = $transcript !== '' ? "\n🗣️ " . $this->fmt->italic($transcript) : '';
 
-            return "📦 *تم استخراج {$itemCount} صنف/أصناف بنجاح!{$transcriptLine}*\n"
-                . "-----------------------------------\n"
-                . "👤 *لمن هذه الفاتورة؟* أرسل الآن *اسم العميل* (ويمكنك إضافة: كاش / آجل / بنك).\n"
-                . "📌 مثال: `صيدلية الشفاء آجل`\n"
-                . "❎ أو أرسل *إلغاء* للتراجع _(صالح لمدة 5 دقائق)_.";
+            return "📦 " . $this->fmt->bold("تم استخراج {$itemCount} صنف/أصناف") . $transcriptLine . "\n\n"
+                . "👤 " . $this->fmt->bold('لمن هذه الفاتورة؟') . "\n"
+                . "أرسل اسم العميل (مع كاش / آجل / بنك إن رغبت).\n"
+                . 'مثال: ' . $this->fmt->code('صيدلية الشفاء آجل') . "\n"
+                . 'أو أرسل ' . $this->fmt->code('إلغاء') . ' للتراجع.';
         }
 
         if ($customerSearch === '' || empty($rawItems)) {
@@ -164,7 +168,7 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
 
         $costCenterId = $this->resolveCostCenterId($user);
         $paymentType = $this->resolvePaymentType($parsedIntent['payment_type'] ?? null);
-        $currency = config('app.currency', 'SDG');
+        $currency = $this->fmt->currency();
         $batchesEnabled = (bool) Setting::get('inventory_enable_batches', false);
         $today = Carbon::today()->toDateString();
 
@@ -408,7 +412,7 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         $itemSummaries  = is_array($confirmedData['item_summaries'] ?? null) ? $confirmedData['item_summaries'] : [];
         $unmatchedItems = is_array($confirmedData['unmatched_items'] ?? null) ? $confirmedData['unmatched_items'] : [];
         $creditWarning  = isset($confirmedData['credit_warning']) ? (string) $confirmedData['credit_warning'] : null;
-        $currency       = (string) ($confirmedData['currency'] ?? config('app.currency', 'SDG'));
+        $currency       = (string) ($confirmedData['currency'] ?? $this->fmt->currency());
 
         if (empty($salePayload) || !$customer) {
             return '⚠️ انتهت صلاحية بيانات المسودة المعلقة. يرجى إعادة إرسال الطلب.';
@@ -483,15 +487,15 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         $out = "🧾 *معاينة مسودة فاتورة مبيعات*\n";
         $out .= "{$customer->name} · {$paymentLabel}\n";
         if (!empty($customerAlternatives)) {
-            $out .= '↳ مشابه: ' . implode('، ', $customerAlternatives) . "\n";
+            $out .= 'مشابه: ' . implode('، ', $customerAlternatives) . "\n";
         }
         if ($transcript !== '' && ($hasFuzzyOrAlt || !empty($unmatchedItems))) {
-            $out .= "🗣️ _{$transcript}_\n";
+            $out .= '🗣️ ' . $this->fmt->italic($transcript) . "\n";
         }
 
         if ($isCompact) {
             $hiddenCount = $totalItemLines - count($displayLines);
-            $out .= "\n_...{$hiddenCount} أصناف سابقة (أرسل *ملخص* للكل)_\n";
+            $out .= "\n" . $this->fmt->italic("...{$hiddenCount} أصناف سابقة") . ' · أرسل ' . $this->fmt->code('ملخص') . " للكل\n";
         }
 
         $blocks = [];
@@ -501,25 +505,26 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
             $priceStr = number_format((float) $line['unit_price'], 0);
             $totalStr = number_format((float) $line['line_total'], 0);
 
-            $block = "*{$num}. {$line['name']}*\n";
-            $block .= "↳ {$qtyStr} {$line['unit_name']} × {$priceStr} = *{$totalStr}*";
+            $details = [
+                "{$qtyStr} {$line['unit_name']} × {$priceStr} = " . $this->fmt->bold($totalStr),
+            ];
 
             if (!empty($line['fuzzy']) && !empty($line['raw_name']) && $line['raw_name'] !== $line['name']) {
-                $block .= "\n↳ ⚠️ بدلاً من: _{$line['raw_name']}_";
+                $details[] = '⚠️ بدلاً من: ' . $this->fmt->italic((string) $line['raw_name']);
             }
             if (!empty($line['alternatives'])) {
-                $block .= "\n↳ مشابه: " . implode('، ', $line['alternatives']);
+                $details[] = 'مشابه: ' . implode('، ', $line['alternatives']);
             }
             if (!empty($line['has_shortage'])) {
-                $block .= "\n↳ ⚠️ المتوفر: " . $this->formatQty((float) $line['available']) . " {$line['base_unit']}";
+                $details[] = '⚠️ المتوفر: ' . $this->formatQty((float) $line['available']) . " {$line['base_unit']}";
             }
 
-            $blocks[] = $block;
+            $blocks[] = $this->fmt->numbered($num, (string) $line['name'], $details);
         }
 
         $out .= "\n" . implode($itemGap, $blocks) . "\n\n";
-        $out .= '💰 *الإجمالي: ' . number_format($subtotal, 0) . " {$currency}*\n";
-        $out .= '_(يمكن للمحاسب تعديل المسودة قبل الاعتماد)_';
+        $out .= '💰 ' . $this->fmt->bold('الإجمالي: ' . number_format($subtotal, 0) . " {$currency}");
+        $out .= "\n" . $this->fmt->italic('يمكن للمحاسب تعديل المسودة قبل الاعتماد.');
 
         if (!empty($unmatchedItems)) {
             $out .= "\n\n⚠️ *غير مطابقة*: " . implode('، ', $unmatchedItems);
@@ -529,13 +534,16 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
             $out .= "\n\n🚨 *تنبيه ائتمان*: {$creditWarning}";
         }
 
-        $hints = ['أضف بصوت/صورة', '`احذف 1`'];
+        $aiMode        = strtolower(trim((string) config('services.whatsapp_ai.mode', 'deepseek')));
+        $geminiEnabled = in_array($aiMode, ['hybrid', 'gemini'], true) && trim((string) config('services.gemini.key', '')) !== '';
+
+        $hints = [$geminiEnabled ? 'أضف بصوت/صورة' : 'أضف صنفاً', $this->fmt->code('احذف 1')];
         if ($canSwitchToPurchase) {
-            $hints[] = '`مشتريات`';
+            $hints[] = $this->fmt->code('مشتريات');
         }
 
         $out .= "\n\n✅ *تأكيد*  |  ❎ *إلغاء*\n";
-        $out .= '_(' . implode(' · ', $hints) . ')_';
+        $out .= implode(' · ', $hints);
 
         return trim($out);
     }
@@ -567,19 +575,20 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
             $priceStr = number_format((float) $line['unit_price'], 0);
             $totalStr = number_format((float) $line['line_total'], 0);
 
-            $block = "*{$num}. {$line['name']}*\n";
-            $block .= "↳ {$qtyStr} {$line['unit_name']} × {$priceStr} = *{$totalStr}*";
+            $details = [
+                "{$qtyStr} {$line['unit_name']} × {$priceStr} = " . $this->fmt->bold($totalStr),
+            ];
             if ($line['has_shortage']) {
-                $block .= "\n↳ ⚠️ المتوفر: " . $this->formatQty($line['available']) . " {$line['base_unit']}";
+                $details[] = '⚠️ المتوفر: ' . $this->formatQty($line['available']) . " {$line['base_unit']}";
             }
             if (!empty($line['nearest_exp'])) {
-                $block .= "\n↳ صلاحية: {$line['nearest_exp']}";
+                $details[] = "صلاحية: {$line['nearest_exp']}";
             }
-            $blocks[] = $block;
+            $blocks[] = $this->fmt->numbered($num, (string) $line['name'], $details);
         }
 
         $out .= "\n" . implode($itemGap, $blocks) . "\n\n";
-        $out .= '💰 *الإجمالي: ' . number_format((float) $sale->grand_total, 0) . " {$currency}*";
+        $out .= '💰 ' . $this->fmt->bold('الإجمالي: ' . number_format((float) $sale->grand_total, 0) . " {$currency}");
 
         if (!empty($unmatchedItems)) {
             $out .= "\n\n⚠️ *غير مطابقة*: " . implode('، ', $unmatchedItems);
@@ -589,7 +598,7 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
             $out .= "\n\n🚨 *تنبيه ائتمان*: {$creditWarning}";
         }
 
-        $out .= "\n\n_(مسودة بانتظار اعتماد المحاسب — بدون خصم مخزون أو قيد مالي)_";
+        $out .= "\n\n" . $this->fmt->italic('مسودة بانتظار اعتماد المحاسب — بدون خصم مخزون أو قيد مالي.');
 
         return trim($out);
     }

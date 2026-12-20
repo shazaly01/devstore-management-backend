@@ -3,15 +3,27 @@
 namespace App\Services\WhatsApp\Handlers;
 
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
-use App\Services\WhatsApp\Traits\HandlesBranchConnections;
+use App\Services\WhatsApp\WhatsAppCostCenterResolverService;
+use App\Services\WhatsApp\WhatsAppMessageFormatter;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Carbon\Carbon;
 use Throwable;
 
 class ExpensesQueryHandler implements QueryHandlerInterface
 {
-    use HandlesBranchConnections;
+    protected const MAX_CATEGORIES = 10;
+
+    protected WhatsAppMessageFormatter $fmt;
+    protected WhatsAppCostCenterResolverService $costCenters;
+
+    public function __construct(
+        ?WhatsAppMessageFormatter $fmt = null,
+        ?WhatsAppCostCenterResolverService $costCenters = null
+    ) {
+        $this->fmt         = $fmt ?? app(WhatsAppMessageFormatter::class);
+        $this->costCenters = $costCenters ?? app(WhatsAppCostCenterResolverService::class);
+    }
 
     public function getIntentName(): string
     {
@@ -20,35 +32,92 @@ class ExpensesQueryHandler implements QueryHandlerInterface
 
     public function getDescription(): string
     {
-        return 'استعلام عن ملخص المصروفات والنفقات لليوم أو أمس أو هذا الأسبوع أو الأسبوع الماضي أو هذا الشهر أو الشهر الماضي مصنفة حسب بنود الصرف والخزائن.';
+        return 'استعلام عن ملخص المصروفات حسب الفترة أو مركز التكلفة (الفرع) مصنفة حسب البنود.';
     }
 
     public function handle(array $parsedIntent): string
     {
-        $targetBranch = $parsedIntent['branch'] ?? 'all';
-        $periodConfig = $this->resolveDateRange($parsedIntent);
-        $availableBranchConnections = $this->getAvailableBranchConnections();
+        $rawCenter = $parsedIntent['cost_center'] ?? $parsedIntent['branch'] ?? null;
+        $resolved  = $this->costCenters->resolve(is_string($rawCenter) ? $rawCenter : null);
 
-        if (empty($availableBranchConnections)) {
-            return $this->handleSingleConnection($periodConfig);
+        if ($resolved['not_found'] && $resolved['query'] !== null) {
+            return $this->costCenters->notFoundMessage($resolved['query']);
         }
 
-        return $this->handleMultiBranchConnections($periodConfig, $targetBranch, $availableBranchConnections);
+        $periodConfig  = $this->resolveDateRange($parsedIntent);
+        $costCenterIds = $resolved['ids'];
+        $scopeLabel    = $resolved['cost_center']?->name;
+        $subtitle      = $scopeLabel !== null
+            ? "{$periodConfig['title']} · {$scopeLabel}"
+            : $periodConfig['title'];
+
+        try {
+            $data = $this->queryExpensesData($periodConfig['start_date'], $periodConfig['end_date'], $costCenterIds);
+
+            if ($data['total_amount'] <= 0) {
+                return $this->fmt->joinSections([
+                    $this->fmt->header('💸', 'تقرير المصروفات', $subtitle),
+                    'لا توجد سندات صرف أو مصروفات مسجلة في هذه الفترة.',
+                ]);
+            }
+
+            $summary = implode("\n", [
+                'الإجمالي: ' . $this->fmt->bold($this->fmt->money($data['total_amount'])),
+                "السندات: {$data['vouchers_count']}",
+            ]);
+
+            $catLines = [$this->fmt->bold('توزيع البنود:')];
+            $visible  = array_slice($data['breakdown'], 0, self::MAX_CATEGORIES, true);
+            $hidden   = array_slice($data['breakdown'], self::MAX_CATEGORIES, null, true);
+
+            foreach ($visible as $category => $amount) {
+                $percent    = $data['total_amount'] > 0 ? ($amount / $data['total_amount']) * 100 : 0.0;
+                $catLines[] = '• ' . $this->fmt->bold((string) $category) . ': ' . $this->fmt->money($amount) . ' (' . $this->fmt->percent($percent) . ')';
+            }
+
+            if (!empty($hidden)) {
+                $otherSum   = array_sum($hidden);
+                $otherCount = count($hidden);
+                $otherPct   = $data['total_amount'] > 0 ? ($otherSum / $data['total_amount']) * 100 : 0.0;
+                $catLines[] = "• بنود أخرى ({$otherCount}): " . $this->fmt->money($otherSum) . ' (' . $this->fmt->percent($otherPct) . ')';
+            }
+
+            $sections = [
+                $this->fmt->header('💸', 'تقرير المصروفات', $subtitle),
+                $summary,
+                implode("\n", $catLines),
+            ];
+
+            if (empty($costCenterIds) && $this->costCenters->hasCostCenters() && count($data['by_cost_center']) > 1) {
+                $ccLines = [$this->fmt->bold('حسب مراكز التكلفة:')];
+                foreach ($data['by_cost_center'] as $row) {
+                    $ccLines[] = "• {$row['label']}: " . $this->fmt->money($row['total']);
+                }
+                $sections[] = implode("\n", $ccLines);
+            }
+
+            return $this->fmt->joinSections($sections);
+        } catch (Throwable $e) {
+            Log::error('ExpensesQueryHandler Error: ' . $e->getMessage());
+
+            return '⚠️ تعذر استخراج تقرير المصروفات حالياً، يرجى المحاولة لاحقاً.';
+        }
     }
 
     /**
-     * معالجة وتحليل النطاق الزمني للمصروفات مع دعم الفترات السابقة والحالية
+     * @return array{start_date: string, end_date: string, title: string}
      */
     protected function resolveDateRange(array $parsedIntent): array
     {
-        $period = $parsedIntent['period'] ?? null;
+        $period  = $parsedIntent['period'] ?? null;
         $rawDate = $parsedIntent['date'] ?? null;
 
         if ($period === 'last_month') {
             $lastMonth = now()->subMonth();
+
             return [
-                'start_date' => $lastMonth->startOfMonth()->format('Y-m-d'),
-                'end_date'   => $lastMonth->endOfMonth()->format('Y-m-d'),
+                'start_date' => $lastMonth->copy()->startOfMonth()->format('Y-m-d'),
+                'end_date'   => $lastMonth->copy()->endOfMonth()->format('Y-m-d'),
                 'title'      => 'الشهر الماضي (' . $lastMonth->locale('ar')->isoFormat('MMMM YYYY') . ')',
             ];
         }
@@ -62,26 +131,29 @@ class ExpensesQueryHandler implements QueryHandlerInterface
         }
 
         if ($period === 'last_week') {
-            $lastWeekStart = now()->subWeek()->startOfWeek();
-            $lastWeekEnd   = now()->subWeek()->endOfWeek();
+            $start = now()->subWeek()->startOfWeek();
+            $end   = now()->subWeek()->endOfWeek();
+
             return [
-                'start_date' => $lastWeekStart->format('Y-m-d'),
-                'end_date'   => $lastWeekEnd->format('Y-m-d'),
-                'title'      => 'الأسبوع الماضي (من ' . $lastWeekStart->format('m/d') . ' إلى ' . $lastWeekEnd->format('m/d') . ')',
+                'start_date' => $start->format('Y-m-d'),
+                'end_date'   => $end->format('Y-m-d'),
+                'title'      => 'الأسبوع الماضي (' . $start->format('m/d') . ' - ' . $end->format('m/d') . ')',
             ];
         }
 
         if ($period === 'this_week') {
-            $thisWeekStart = now()->startOfWeek();
+            $start = now()->startOfWeek();
+
             return [
-                'start_date' => $thisWeekStart->format('Y-m-d'),
+                'start_date' => $start->format('Y-m-d'),
                 'end_date'   => now()->format('Y-m-d'),
-                'title'      => 'الأسبوع الحالي (من ' . $thisWeekStart->format('m/d') . ' إلى ' . now()->format('m/d') . ')',
+                'title'      => 'الأسبوع الحالي (' . $start->format('m/d') . ' - ' . now()->format('m/d') . ')',
             ];
         }
 
         if ($period === 'yesterday') {
             $yesterday = now()->subDay()->format('Y-m-d');
+
             return [
                 'start_date' => $yesterday,
                 'end_date'   => $yesterday,
@@ -91,16 +163,14 @@ class ExpensesQueryHandler implements QueryHandlerInterface
 
         try {
             $targetDate = $rawDate ? Carbon::parse($rawDate)->format('Y-m-d') : now()->format('Y-m-d');
-        } catch (Throwable $e) {
+        } catch (Throwable) {
             $targetDate = now()->format('Y-m-d');
         }
 
-        $displayTitle = Carbon::parse($targetDate)->format('Y/m/d');
-        if ($targetDate === now()->format('Y-m-d')) {
-            $displayTitle = 'اليوم (' . $displayTitle . ')';
-        } elseif ($targetDate === now()->subDay()->format('Y-m-d')) {
-            $displayTitle = 'أمس (' . $displayTitle . ')';
-        }
+        $displayDate  = Carbon::parse($targetDate)->format('Y/m/d');
+        $displayTitle = $targetDate === now()->format('Y-m-d')
+            ? "اليوم ({$displayDate})"
+            : ($targetDate === now()->subDay()->format('Y-m-d') ? "أمس ({$displayDate})" : $displayDate);
 
         return [
             'start_date' => $targetDate,
@@ -110,159 +180,67 @@ class ExpensesQueryHandler implements QueryHandlerInterface
     }
 
     /**
-     * معالجة الاستعلام لنمط قاعدة البيانات الواحدة
+     * @param  array<int, int>  $costCenterIds
+     * @return array{total_amount: float, vouchers_count: int, breakdown: array<string, float>, by_cost_center: array<int, array{label: string, total: float}>}
      */
-    protected function handleSingleConnection(array $periodConfig): string
+    protected function queryExpensesData(string $startDate, string $endDate, array $costCenterIds = []): array
     {
-        $currency = config('app.currency', 'SDG');
-
-        try {
-            $data = $this->queryExpensesData(null, $periodConfig['start_date'], $periodConfig['end_date']);
-
-            if ($data['total_amount'] <= 0) {
-                return "💸 *تقرير المصروفات ({$periodConfig['title']}):*\n"
-                     . "✅ لا توجد أي سندات صرف أو مصروفات مسجلة في هذه الفترة.";
-            }
-
-            return $this->formatWhatsAppOutput($data, $periodConfig['title'], 'المركز الرئيسي', $currency);
-
-        } catch (Throwable $e) {
-            Log::error("ExpensesQueryHandler SingleConnection Error: " . $e->getMessage());
-
-            return "⚠️ تعذر استخراج تقرير المصروفات حالياً، يرجى المحاولة لاحقاً.";
-        }
-    }
-
-    /**
-     * معالجة الاستعلام لنمط الفروع المتعددة
-     */
-    protected function handleMultiBranchConnections(array $periodConfig, string $targetBranch, array $availableBranchConnections): string
-    {
-        $currency = config('app.currency', 'SDG');
-        $connectionsToQuery = $this->resolveConnectionsToQuery($targetBranch, $availableBranchConnections);
-
-        $totalExpenses = 0.0;
-        $totalVouchers = 0;
-        $categoriesAggregated = [];
-
-        foreach ($connectionsToQuery as $branchKey => $connectionName) {
-            try {
-                $data = $this->queryExpensesData($connectionName, $periodConfig['start_date'], $periodConfig['end_date']);
-
-                $totalExpenses += $data['total_amount'];
-                $totalVouchers += $data['vouchers_count'];
-
-                foreach ($data['breakdown'] as $categoryName => $amount) {
-                    if (!isset($categoriesAggregated[$categoryName])) {
-                        $categoriesAggregated[$categoryName] = 0.0;
-                    }
-                    $categoriesAggregated[$categoryName] += $amount;
-                }
-            } catch (Throwable $e) {
-                Log::error("ExpensesQueryHandler Error [{$branchKey}]: " . $e->getMessage());
-            }
-        }
-
-        if ($totalExpenses <= 0) {
-            $branchTitle = ($targetBranch !== 'all' and isset($this->branchLabels[$targetBranch]))
-                ? " في *{$this->branchLabels[$targetBranch]}*"
-                : "";
-
-            return "💸 *تقرير المصروفات ({$periodConfig['title']}){$branchTitle}:*\n"
-                 . "✅ لا توجد أي سندات صرف أو مصروفات مسجلة في هذه الفترة.";
-        }
-
-        arsort($categoriesAggregated);
-
-        $resultData = [
-            'total_amount'   => $totalExpenses,
-            'vouchers_count' => $totalVouchers,
-            'breakdown'      => $categoriesAggregated,
-        ];
-
-        $branchTitle = ($targetBranch !== 'all' and isset($this->branchLabels[$targetBranch]))
-            ? $this->branchLabels[$targetBranch]
-            : 'كافة الفروع';
-
-        return $this->formatWhatsAppOutput($resultData, $periodConfig['title'], $branchTitle, $currency);
-    }
-
-    /**
-     * استعلام سندات الصرف المرتبطة ببنود المصروفات
-     */
-    protected function queryExpensesData(?string $connection, string $startDate, string $endDate): array
-    {
-        $query = !empty($connection) ? DB::connection($connection)->table('vouchers') : DB::table('vouchers');
-
-        $rows = $query
+        $rows = DB::table('vouchers')
             ->whereNull('vouchers.deleted_at')
             ->where('vouchers.status', 'confirmed')
             ->where('vouchers.voucher_type', 'payment')
-            ->where(function ($q) {
+            ->when(!empty($costCenterIds), fn ($q) => $q->whereIn('vouchers.cost_center_id', $costCenterIds))
+            ->where(function ($q): void {
                 $q->where('vouchers.sub_ledger_type', 'like', '%Expense%')
-                  ->orWhere('vouchers.sub_ledger_type', 'expense');
+                    ->orWhere('vouchers.sub_ledger_type', 'expense');
             })
-            ->where(function ($q) use ($startDate, $endDate) {
+            ->where(function ($q) use ($startDate, $endDate): void {
                 if ($startDate === $endDate) {
                     $q->whereDate('vouchers.voucher_date', $startDate)
-                      ->orWhereDate('vouchers.created_at', $startDate);
+                        ->orWhereDate('vouchers.created_at', $startDate);
                 } else {
                     $q->whereBetween('vouchers.voucher_date', [$startDate . ' 00:00:00', $endDate . ' 23:59:59'])
-                      ->orWhereBetween('vouchers.created_at', [$startDate . ' 00:00:00', $endDate . ' 23:59:59']);
+                        ->orWhereBetween('vouchers.created_at', [$startDate . ' 00:00:00', $endDate . ' 23:59:59']);
                 }
             })
             ->leftJoin('expenses', 'vouchers.sub_ledger_id', '=', 'expenses.id')
             ->select(
                 'vouchers.amount',
-                'vouchers.notes',
+                'vouchers.cost_center_id',
                 'expenses.name as expense_name'
             )
             ->get();
 
         $totalAmount = 0.0;
-        $breakdown = [];
+        $breakdown   = [];
+        $ccTotals    = [];
 
         foreach ($rows as $row) {
-            $amount = (float) $row->amount;
+            $amount       = (float) $row->amount;
             $totalAmount += $amount;
 
-            $catName = $row->expense_name ? $row->expense_name : 'مصروفات عامة ونثرية';
+            $catName             = $row->expense_name ?: 'مصروفات عامة ونثرية';
+            $breakdown[$catName] = ($breakdown[$catName] ?? 0.0) + $amount;
 
-            if (!isset($breakdown[$catName])) {
-                $breakdown[$catName] = 0.0;
-            }
-            $breakdown[$catName] += $amount;
+            $ccKey            = $row->cost_center_id !== null ? (int) $row->cost_center_id : 0;
+            $ccTotals[$ccKey] = ($ccTotals[$ccKey] ?? 0.0) + $amount;
         }
 
         arsort($breakdown);
+        arsort($ccTotals);
+
+        $ccNames      = $this->costCenters->getActiveNamesMap();
+        $byCostCenter = [];
+        foreach ($ccTotals as $ccId => $total) {
+            $label          = $ccId > 0 ? (string) ($ccNames->get($ccId) ?? "مركز #{$ccId}") : 'غير مرتبط بمركز';
+            $byCostCenter[] = ['label' => $label, 'total' => $total];
+        }
 
         return [
             'total_amount'   => $totalAmount,
             'vouchers_count' => $rows->count(),
             'breakdown'      => $breakdown,
+            'by_cost_center' => array_slice($byCostCenter, 0, 10),
         ];
-    }
-
-    /**
-     * تنسيق مخرجات تقرير المصروفات
-     */
-    protected function formatWhatsAppOutput(array $data, string $periodTitle, string $branchTitle, string $currency): string
-    {
-        $output = "💸 *تقرير المصروفات والنفقات ({$periodTitle})*\n";
-        $output .= "🏢 *النطاق*: {$branchTitle}\n";
-        $output .= "-----------------------------------\n";
-        $output .= "💰 *إجمالي المنصرف*: *" . number_format($data['total_amount'], 0) . " {$currency}* ({$data['vouchers_count']} سند صرف)\n";
-        $output .= "-----------------------------------\n";
-        $output .= "📊 *توزيع بنود المصروفات:*\n";
-
-        foreach ($data['breakdown'] as $category => $amount) {
-            $percent = ($data['total_amount'] > 0) ? round(($amount / $data['total_amount']) * 100, 1) : 0;
-            $output .= "• *{$category}*: " . number_format($amount, 0) . " {$currency} (%{$percent})\n";
-        }
-
-        $output .= "-----------------------------------\n";
-        $output .= "⏱️ _تم استخراج التقرير من واقع سندات الصرف المعتمدة._";
-
-        return trim($output);
     }
 }

@@ -2,15 +2,25 @@
 
 namespace App\Services\WhatsApp\Handlers;
 
-use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
-use App\Services\WhatsApp\Traits\HandlesBranchConnections;
 use App\Models\Customer;
+use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
+use App\Services\WhatsApp\WhatsAppCostCenterResolverService;
+use App\Services\WhatsApp\WhatsAppMessageFormatter;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class TopDebtorsQueryHandler implements QueryHandlerInterface
 {
-    use HandlesBranchConnections;
+    protected WhatsAppMessageFormatter $fmt;
+    protected WhatsAppCostCenterResolverService $costCenters;
+
+    public function __construct(
+        ?WhatsAppMessageFormatter $fmt = null,
+        ?WhatsAppCostCenterResolverService $costCenters = null
+    ) {
+        $this->fmt         = $fmt ?? app(WhatsAppMessageFormatter::class);
+        $this->costCenters = $costCenters ?? app(WhatsAppCostCenterResolverService::class);
+    }
 
     public function getIntentName(): string
     {
@@ -19,131 +29,58 @@ class TopDebtorsQueryHandler implements QueryHandlerInterface
 
     public function getDescription(): string
     {
-        return 'عرض أعلى 10 عملاء عليهم مديونيات أو أرصدة مستحقة للشركة مرتبة من الأعلى إلى الأقل.';
+        return 'عرض أعلى 10 عملاء عليهم مديونيات مستحقة للشركة مرتبة من الأعلى إلى الأقل.';
     }
 
     public function handle(array $parsedIntent): string
     {
-        $targetBranch = $parsedIntent['branch'] ?? 'all';
-        $availableBranchConnections = $this->getAvailableBranchConnections();
+        $rawCenter = $parsedIntent['cost_center'] ?? $parsedIntent['branch'] ?? null;
+        $resolved  = $this->costCenters->resolve(is_string($rawCenter) ? $rawCenter : null);
 
-        if (empty($availableBranchConnections)) {
-            return $this->handleSingleConnection();
+        if ($resolved['not_found'] && $resolved['query'] !== null) {
+            return $this->costCenters->notFoundMessage($resolved['query']);
         }
 
-        return $this->handleMultiBranchConnections($targetBranch, $availableBranchConnections);
-    }
-
-    /**
-     * معالجة الاستعلام المباشر للنظام العادي (بدون أي ذكر للفروع)
-     */
-    protected function handleSingleConnection(): string
-    {
-        $currency = config('app.currency', 'SDG');
+        $scopedWarning = $resolved['cost_center'] !== null
+            ? 'ملاحظة: مديونيات العملاء شاملة لكل الشركة (غير مقسمة بمركز تكلفة).'
+            : null;
 
         try {
-            $customers = Customer::whereNull('deleted_at')
+            $customers = Customer::query()
+                ->whereNull('deleted_at')
                 ->where('current_balance', '>', 0)
-                ->orderBy('current_balance', 'desc')
+                ->orderByDesc('current_balance')
                 ->take(10)
-                ->get();
+                ->get(['name', 'phone', 'current_balance']);
 
             if ($customers->isEmpty()) {
-                return "✅ *ممتاز!* لا توجد أي مديونيات مسجلة على العملاء حالياً.";
+                return '✅ لا توجد مديونيات مسجلة على العملاء حالياً.';
             }
 
-            $output = "👥 *تقرير ديون وأرصدة العملاء (أعلى 10 مستحقين)*\n";
-            $output .= "-----------------------------------\n";
-
+            $listLines = [];
             $totalDebt = 0.0;
+
             foreach ($customers as $index => $customer) {
-                $rank = $index + 1;
-                $name = $customer->name;
-                $phone = $customer->phone ? " ({$customer->phone})" : "";
-                $balance = (float) $customer->current_balance;
+                $balance    = (float) $customer->current_balance;
                 $totalDebt += $balance;
-
-                $output .= "{$rank}️⃣ *{$name}*{$phone}\n";
-                $output .= "   └ المبلغ المستحق: *" . number_format($balance, 0) . " {$currency}*\n\n";
-            }
-
-            $output .= "-----------------------------------\n";
-            $output .= "💰 *إجمالي ديون العملاء الموضحة*: *" . number_format($totalDebt, 0) . " {$currency}*";
-
-            return trim($output);
-
-        } catch (Throwable $e) {
-            Log::error("TopDebtorsQueryHandler SingleConnection Error: " . $e->getMessage());
-
-            return "⚠️ تعذر استخراج تقرير ديون العملاء حالياً، يرجى المحاولة لاحقاً.";
-        }
-    }
-
-    /**
-     * معالجة الاستعلام في حال تفعيل الفروع اختيارياً
-     */
-    protected function handleMultiBranchConnections(string $targetBranch, array $availableBranchConnections): string
-    {
-        $currency = config('app.currency', 'SDG');
-        $connectionsToQuery = $this->resolveConnectionsToQuery($targetBranch, $availableBranchConnections);
-        $debtorsList = [];
-
-        foreach ($connectionsToQuery as $branchKey => $connectionName) {
-            try {
-                $customers = Customer::on($connectionName)
-                    ->whereNull('deleted_at')
-                    ->where('current_balance', '>', 0)
-                    ->orderBy('current_balance', 'desc')
-                    ->take(10)
-                    ->get();
-
-                $branchLabel = $this->getBranchLabel($branchKey);
-
-                foreach ($customers as $customer) {
-                    $key = $customer->phone ? $customer->phone : $customer->name;
-
-                    if (!isset($debtorsList[$key])) {
-                        $debtorsList[$key] = [
-                            'name'    => $customer->name,
-                            'phone'   => $customer->phone ? $customer->phone : '',
-                            'balance' => (float) $customer->current_balance,
-                            'branch'  => $branchLabel,
-                        ];
-                    } else {
-                        $debtorsList[$key]['balance'] += (float) $customer->current_balance;
-                    }
+                $detail     = $this->fmt->bold($this->fmt->money($balance));
+                if (!empty($customer->phone)) {
+                    $detail .= " · {$customer->phone}";
                 }
-            } catch (Throwable $e) {
-                Log::error("TopDebtorsQueryHandler Error [{$branchKey}]: " . $e->getMessage());
+
+                $listLines[] = $this->fmt->numbered($index + 1, (string) $customer->name, [$detail]);
             }
+
+            return $this->fmt->joinSections([
+                $this->fmt->header('👥', 'أعلى 10 عملاء مدينين'),
+                implode("\n", $listLines),
+                'الإجمالي الموضح: ' . $this->fmt->bold($this->fmt->money($totalDebt)),
+                $scopedWarning !== null ? $this->fmt->italic($scopedWarning) : null,
+            ]);
+        } catch (Throwable $e) {
+            Log::error('TopDebtorsQueryHandler Error: ' . $e->getMessage());
+
+            return '⚠️ تعذر استخراج تقرير ديون العملاء حالياً، يرجى المحاولة لاحقاً.';
         }
-
-        if (empty($debtorsList)) {
-            return "✅ *ممتاز!* لا توجد أي مديونيات مسجلة على العملاء حالياً.";
-        }
-
-        usort($debtorsList, fn($a, $b) => $b['balance'] <=> $a['balance']);
-        $top10 = array_slice($debtorsList, 0, 10);
-
-        $output = "👥 *تقرير ديون وأرصدة العملاء (أعلى 10 مستحقين)*\n";
-        $output .= "-----------------------------------\n";
-
-        $totalDebt = 0.0;
-        foreach ($top10 as $index => $debtor) {
-            $rank = $index + 1;
-            $name = $debtor['name'];
-            $phone = !empty($debtor['phone']) ? " ({$debtor['phone']})" : "";
-            $balance = number_format($debtor['balance'], 0);
-            $totalDebt += $debtor['balance'];
-
-            $output .= "{$rank}️⃣ *{$name}*{$phone}\n";
-            $output .= "   ├ المبلغ المستحق: *{$balance} {$currency}*\n";
-            $output .= "   └ جهة القيد: {$debtor['branch']}\n\n";
-        }
-
-        $output .= "-----------------------------------\n";
-        $output .= "💰 *إجمالي ديون العملاء الموضحة*: *" . number_format($totalDebt, 0) . " {$currency}*";
-
-        return trim($output);
     }
 }

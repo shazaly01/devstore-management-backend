@@ -7,6 +7,7 @@ use App\Models\Setting;
 use App\Models\User;
 use App\Services\SalesRepresentativeStatementService;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
+use App\Services\WhatsApp\WhatsAppMessageFormatter;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -16,13 +17,16 @@ class RepStatementQueryHandler implements QueryHandlerInterface
 {
     protected SalesRepresentativeStatementService $statementService;
     protected WhatsAppUserResolverService $userResolver;
+    protected WhatsAppMessageFormatter $fmt;
 
     public function __construct(
         ?SalesRepresentativeStatementService $statementService = null,
-        ?WhatsAppUserResolverService $userResolver = null
+        ?WhatsAppUserResolverService $userResolver = null,
+        ?WhatsAppMessageFormatter $fmt = null
     ) {
         $this->statementService = $statementService ?? app(SalesRepresentativeStatementService::class);
-        $this->userResolver = $userResolver ?? app(WhatsAppUserResolverService::class);
+        $this->userResolver     = $userResolver ?? app(WhatsAppUserResolverService::class);
+        $this->fmt              = $fmt ?? app(WhatsAppMessageFormatter::class);
     }
 
     public function getIntentName(): string
@@ -38,15 +42,13 @@ class RepStatementQueryHandler implements QueryHandlerInterface
     public function handle(array $parsedIntent): string
     {
         if (!(bool) Setting::get('sales_enable_representatives', false)) {
-            return "ℹ️ *نظام مناديب المبيعات غير مفعّل حالياً في إعدادات النظام.*\n"
-                . 'يمكن للإدارة تفعيله من شاشة الإعدادات (قسم المبيعات).';
+            return 'ℹ️ نظام مناديب المبيعات غير مفعّل حالياً في إعدادات النظام.';
         }
 
         /** @var User|null $user */
-        $user = $parsedIntent['user'] ?? null;
-        $repName = trim((string) ($parsedIntent['rep_name'] ?? ''));
-        $section = strtolower(trim((string) ($parsedIntent['rep_section'] ?? 'commissions')));
-        $currency = config('app.currency', 'SDG');
+        $user      = $parsedIntent['user'] ?? null;
+        $repName   = trim((string) ($parsedIntent['rep_name'] ?? ''));
+        $section   = strtolower(trim((string) ($parsedIntent['rep_section'] ?? 'commissions')));
         $dateRange = $this->resolveDateRange($parsedIntent);
 
         try {
@@ -57,7 +59,7 @@ class RepStatementQueryHandler implements QueryHandlerInterface
             }
 
             if ($resolved['show_all_summary']) {
-                return $this->formatAllRepresentativesReport($dateRange, $currency);
+                return $this->formatAllRepresentativesReport($dateRange);
             }
 
             /** @var SalesRepresentative $rep */
@@ -70,10 +72,10 @@ class RepStatementQueryHandler implements QueryHandlerInterface
             );
 
             if ($section === 'statement') {
-                return $this->formatDetailedStatement($rep, $statement, $dateRange, $currency, $resolved['alternatives']);
+                return $this->formatDetailedStatement($rep, $statement, $dateRange, $resolved['alternatives']);
             }
 
-            return $this->formatCommissionsAndDues($rep, $statement, $dateRange, $currency, $resolved['alternatives']);
+            return $this->formatCommissionsAndDues($rep, $statement, $dateRange, $resolved['alternatives']);
         } catch (Throwable $e) {
             Log::error('RepStatementQueryHandler Error: ' . $e->getMessage());
 
@@ -82,8 +84,6 @@ class RepStatementQueryHandler implements QueryHandlerInterface
     }
 
     /**
-     * تحديد المندوب المستهدف مع فرض العزل الصارم للمندوب المقيّد بملفه فقط.
-     *
      * @return array{rep: ?SalesRepresentative, show_all_summary: bool, alternatives: array<int, string>, error: ?string}
      */
     protected function resolveTargetRepresentative(?User $user, string $repName): array
@@ -115,7 +115,7 @@ class RepStatementQueryHandler implements QueryHandlerInterface
                         'rep'              => null,
                         'show_all_summary' => false,
                         'alternatives'     => [],
-                        'error'            => "❌ لم يتم العثور على أي مندوب مبيعات يطابق: \"{$repName}\".",
+                        'error'            => '❌ لم يُعثر على مندوب يطابق: ' . $this->fmt->bold($repName),
                     ];
                 }
 
@@ -151,13 +151,11 @@ class RepStatementQueryHandler implements QueryHandlerInterface
             'rep'              => null,
             'show_all_summary' => false,
             'alternatives'     => [],
-            'error'            => '⚠️ حسابك غير مربوط بملف مندوب مبيعات بعد. يرجى مراجعة الإدارة لربط حسابك بالمندوب في شاشة المستخدمين.',
+            'error'            => '⚠️ حسابك غير مربوط بملف مندوب مبيعات بعد. يرجى مراجعة الإدارة.',
         ];
     }
 
     /**
-     * تقرير النسب والعمولات والمستحقات للمندوب
-     *
      * @param  array<string, mixed>  $statement
      * @param  array{from: ?Carbon, to: ?Carbon, title: string}  $dateRange
      * @param  array<int, string>  $alternatives
@@ -166,51 +164,56 @@ class RepStatementQueryHandler implements QueryHandlerInterface
         SalesRepresentative $rep,
         array $statement,
         array $dateRange,
-        string $currency,
         array $alternatives = []
     ): string {
-        $summary = $statement['summary'];
-        $salesRate = $this->formatRate((float) ($rep->sales_commission_rate ?? 0));
-        $collectionRate = $this->formatRate((float) ($rep->commission_rate ?? 0));
+        $summary        = $statement['summary'];
+        $salesRate      = $this->fmt->percent((float) ($rep->sales_commission_rate ?? 0), 2);
+        $collectionRate = $this->fmt->percent((float) ($rep->commission_rate ?? 0), 2);
 
-        $output = "💼 *ملخص النسب والمستحقات* — *{$rep->name}* (`{$rep->code}`)\n";
+        $subtitleParts = [(string) $rep->name, (string) $rep->code];
         if (!empty($rep->territory)) {
-            $output .= "📍 *المنطقة*: {$rep->territory}\n";
+            $subtitleParts[] = (string) $rep->territory;
         }
-        $output .= "📅 *الفترة*: {$dateRange['title']}\n";
+
+        $headerLines = [
+            $this->fmt->header('💼', 'النسب والمستحقات', implode(' · ', $subtitleParts)),
+            "الفترة: {$dateRange['title']}",
+        ];
         if (!$rep->is_active) {
-            $output .= "⚠️ _تنبيه: ملف هذا المندوب موقوف حالياً._\n";
+            $headerLines[] = $this->fmt->italic('تنبيه: ملف هذا المندوب موقوف حالياً.');
         }
         if (!empty($alternatives)) {
-            $output .= '↳ مشابه: ' . implode('، ', $alternatives) . "\n";
+            $headerLines[] = 'مشابه: ' . implode('، ', $alternatives);
         }
 
-        $output .= "-----------------------------------\n";
-        $output .= "📐 *نسب العمولة المعتمدة*:\n";
-        $output .= "├ عمولة البيع (إصدار الفواتير): *{$salesRate}%*\n";
-        $output .= "└ عمولة التحصيل: *{$collectionRate}%*\n";
-        $output .= "-----------------------------------\n";
+        $ratesLines = [
+            $this->fmt->bold('نسب العمولة:'),
+            "البيع: {$salesRate} · التحصيل: {$collectionRate}",
+        ];
 
-        $output .= "📊 *أداء وعمولات الفترة*:\n";
-        $output .= '├ صافي المبيعات: *' . number_format((float) $summary['net_sales'], 0) . " {$currency}* ({$summary['sales_invoices_count']} فاتورة)\n";
+        $perfLines = [
+            $this->fmt->bold('أداء الفترة:'),
+            'صافي المبيعات: ' . $this->fmt->money((float) $summary['net_sales']) . " ({$summary['sales_invoices_count']})",
+        ];
         if ((float) $summary['total_returns_amount'] > 0) {
-            $output .= '├ المرتجعات: ' . number_format((float) $summary['total_returns_amount'], 0) . " {$currency} ({$summary['returns_invoices_count']})\n";
+            $perfLines[] = 'المرتجعات: ' . $this->fmt->money((float) $summary['total_returns_amount']) . " ({$summary['returns_invoices_count']})";
         }
-        $output .= '├ إجمالي التحصيلات: *' . number_format((float) $summary['total_collected_amount'], 0) . " {$currency}*\n";
-        $output .= '├ عمولة البيع المكتسبة: *' . number_format((float) $summary['earned_sales_commission'], 0) . " {$currency}*\n";
-        $output .= '├ عمولة التحصيل المكتسبة: *' . number_format((float) $summary['earned_collection_commission'], 0) . " {$currency}*\n";
-        $output .= '├ إجمالي العمولات المكتسبة: *' . number_format((float) $summary['earned_commission'], 0) . " {$currency}*\n";
-        $output .= '└ المصروف / السلف خلال الفترة: *' . number_format((float) $summary['net_paid_out'], 0) . " {$currency}*\n";
-        $output .= "-----------------------------------\n";
-        $output .= $this->formatBalanceFooter((float) $summary['current_balance'], $currency);
-        $output .= "\n💡 _لتفاصيل آخر الحركات أرسل: `كشف حسابي` | وللفترة السابقة: `عمولاتي الشهر الماضي`_";
+        $perfLines[] = 'التحصيلات: ' . $this->fmt->money((float) $summary['total_collected_amount']);
+        $perfLines[] = 'عمولة البيع: ' . $this->fmt->money((float) $summary['earned_sales_commission']);
+        $perfLines[] = 'عمولة التحصيل: ' . $this->fmt->money((float) $summary['earned_collection_commission']);
+        $perfLines[] = 'إجمالي العمولات: ' . $this->fmt->bold($this->fmt->money((float) $summary['earned_commission']));
+        $perfLines[] = 'المصروف/السلف: ' . $this->fmt->money((float) $summary['net_paid_out']);
 
-        return trim($output);
+        return $this->fmt->joinSections([
+            implode("\n", $headerLines),
+            implode("\n", $ratesLines),
+            implode("\n", $perfLines),
+            $this->formatBalanceFooter((float) $summary['current_balance']),
+            'للحركات: ' . $this->fmt->code('كشف حسابي') . ' · للشهر الماضي: ' . $this->fmt->code('عمولاتي الشهر الماضي'),
+        ]);
     }
 
     /**
-     * كشف الحساب المختصر للمندوب (ملخص الرصيد + آخر 10 حركات مالية)
-     *
      * @param  array<string, mixed>  $statement
      * @param  array{from: ?Carbon, to: ?Carbon, title: string}  $dateRange
      * @param  array<int, string>  $alternatives
@@ -219,124 +222,132 @@ class RepStatementQueryHandler implements QueryHandlerInterface
         SalesRepresentative $rep,
         array $statement,
         array $dateRange,
-        string $currency,
         array $alternatives = []
     ): string {
-        $summary = $statement['summary'];
+        $summary  = $statement['summary'];
         $timeline = $statement['timeline'];
 
-        $output = "📑 *كشف حساب المندوب* — *{$rep->name}* (`{$rep->code}`)\n";
-        $output .= "📅 *الفترة*: {$dateRange['title']}\n";
+        $headerLines = [
+            $this->fmt->header('📑', 'كشف حساب المندوب', "{$rep->name} · {$rep->code}"),
+            "الفترة: {$dateRange['title']}",
+        ];
         if (!$rep->is_active) {
-            $output .= "⚠️ _تنبيه: ملف هذا المندوب موقوف حالياً._\n";
+            $headerLines[] = $this->fmt->italic('تنبيه: ملف هذا المندوب موقوف حالياً.');
         }
         if (!empty($alternatives)) {
-            $output .= '↳ مشابه: ' . implode('، ', $alternatives) . "\n";
+            $headerLines[] = 'مشابه: ' . implode('، ', $alternatives);
         }
 
-        $output .= "-----------------------------------\n";
-        $output .= '├ العمولات المكتسبة: *+' . number_format((float) $summary['earned_commission'], 0) . " {$currency}*\n";
-        $output .= '├ المصروف والسلف (صافي): *-' . number_format((float) $summary['net_paid_out'], 0) . " {$currency}*\n";
-        $output .= $this->formatBalanceFooter((float) $summary['current_balance'], $currency);
-        $output .= "\n-----------------------------------\n";
+        $summaryLines = [
+            'العمولات (له): ' . $this->fmt->money((float) $summary['earned_commission']),
+            'المصروف/السلف (عليه): ' . $this->fmt->money((float) $summary['net_paid_out']),
+            $this->formatBalanceFooter((float) $summary['current_balance']),
+        ];
 
         if ($timeline->isEmpty()) {
-            $output .= "ℹ️ لا توجد حركات عمولات أو سدادات مسجلة في هذه الفترة.\n";
-            $output .= '💡 _جرب: `كشف حسابي الشامل` أو `عمولاتي الشهر الماضي`_';
-
-            return trim($output);
+            return $this->fmt->joinSections([
+                implode("\n", $headerLines),
+                implode("\n", $summaryLines),
+                'ℹ️ لا توجد حركات مسجلة في هذه الفترة.',
+                'جرّب: ' . $this->fmt->code('كشف حسابي الشامل') . ' أو ' . $this->fmt->code('عمولاتي الشهر الماضي'),
+            ]);
         }
 
-        $visible = $timeline->take(10);
-        $output .= "🧾 *آخر الحركات* (الأحدث أولاً):\n";
+        $visible   = $timeline->take(10);
+        $moveLines = [$this->fmt->bold('آخر الحركات:')];
 
-        foreach ($visible as $entry) {
+        foreach ($visible as $idx => $entry) {
             $shortDate = strlen((string) $entry['date']) >= 10
                 ? substr((string) $entry['date'], 5, 5)
                 : (string) $entry['date'];
-            $delta = (float) $entry['delta'];
-            $sign = $delta >= 0 ? '+' : '-';
-            $icon = $delta >= 0 ? '🟢' : '🔴';
-            $ref = !empty($entry['reference']) ? " #{$entry['reference']}" : '';
-            $party = !empty($entry['party']) && $entry['party'] !== '-' ? " ({$entry['party']})" : '';
+            $delta     = (float) $entry['delta'];
+            $icon      = $delta >= 0 ? '🟢' : '🔴';
+            $dirLabel  = $delta >= 0 ? 'له' : 'عليه';
+            $ref       = !empty($entry['reference']) ? " #{$entry['reference']}" : '';
+            $party     = !empty($entry['party']) && $entry['party'] !== '-' ? " · {$entry['party']}" : '';
 
-            $output .= "• {$shortDate} | {$entry['label']}{$ref}{$party}\n";
-            $output .= "   └ {$icon} *{$sign}" . number_format(abs($delta), 0) . " {$currency}*\n";
+            $moveLines[] = ($idx + 1) . ". {$entry['label']}{$ref}";
+            $moveLines[] = "   {$icon} {$dirLabel}: " . $this->fmt->bold($this->fmt->money(abs($delta))) . " · {$shortDate}{$party}";
         }
 
         $remaining = $timeline->count() - $visible->count();
-        if ($remaining > 0) {
-            $output .= "\n💡 _توجد *{$remaining}* حركات أقدم ضمن هذه الفترة مسجلة في النظام._";
-        }
+        $footer    = $remaining > 0
+            ? $this->fmt->italic("توجد {$remaining} حركات أقدم ضمن هذه الفترة في النظام.")
+            : null;
 
-        return trim($output);
+        return $this->fmt->joinSections([
+            implode("\n", $headerLines),
+            implode("\n", $summaryLines),
+            implode("\n", $moveLines),
+            $footer,
+        ]);
     }
 
     /**
-     * تقرير المدير الشامل لأداء ومستحقات جميع المناديب النشطين
-     *
      * @param  array{from: ?Carbon, to: ?Carbon, title: string}  $dateRange
      */
-    protected function formatAllRepresentativesReport(array $dateRange, string $currency): string
+    protected function formatAllRepresentativesReport(array $dateRange): string
     {
         $rows = $this->statementService->buildAllRepresentativesSummary($dateRange['from'], $dateRange['to']);
 
         if ($rows->isEmpty()) {
-            return 'ℹ️ لا يوجد مناديب مبيعات نشطون مسجلون في النظام حالياً.';
+            return 'ℹ️ لا يوجد مناديب مبيعات نشطون مسجلون حالياً.';
         }
 
-        $output = "💼 *تقرير أداء ومستحقات المناديب*\n";
-        $output .= "📅 *الفترة*: {$dateRange['title']}\n";
-        $output .= "-----------------------------------\n";
-
-        $totalSales = 0.0;
+        $blocks           = [];
+        $totalSales       = 0.0;
         $totalCollections = 0.0;
-        $totalEarned = 0.0;
-        $totalBalance = 0.0;
+        $totalEarned      = 0.0;
+        $totalBalance     = 0.0;
 
         foreach ($rows->take(12) as $index => $row) {
-            $num = $index + 1;
-            $totalSales += (float) $row['net_sales'];
+            $totalSales       += (float) $row['net_sales'];
             $totalCollections += (float) $row['net_collections'];
-            $totalEarned += (float) $row['earned_commission'];
-            $totalBalance += (float) $row['current_balance'];
+            $totalEarned      += (float) $row['earned_commission'];
+            $totalBalance     += (float) $row['current_balance'];
 
-            $bal = (float) $row['current_balance'];
-            $balIcon = $bal > 0.01 ? '🟢' : ($bal < -0.01 ? '🔴' : '⚪');
+            $bal      = (float) $row['current_balance'];
+            $balIcon  = $bal > 0.01 ? '🟢' : ($bal < -0.01 ? '🔴' : '⚪');
             $balLabel = $bal > 0.01
-                ? 'مستحق له: ' . number_format($bal, 0)
-                : ($bal < -0.01 ? 'عليه سلفة: ' . number_format(abs($bal), 0) : 'خالص (0)');
+                ? 'مستحق له: ' . $this->fmt->money($bal)
+                : ($bal < -0.01 ? 'عليه سلفة: ' . $this->fmt->money(abs($bal)) : 'خالص (0)');
 
-            $output .= "{$num}. *{$row['name']}* (`{$row['code']}`)\n";
-            $output .= '   ├ مبيعات: ' . number_format((float) $row['net_sales'], 0) . ' · تحصيل: ' . number_format((float) $row['net_collections'], 0) . "\n";
-            $output .= '   └ عمولة الفترة: *' . number_format((float) $row['earned_commission'], 0) . "* · {$balIcon} {$balLabel} {$currency}\n";
+            $blocks[] = $this->fmt->numbered($index + 1, "{$row['name']} ({$row['code']})", [
+                'مبيعات: ' . $this->fmt->money((float) $row['net_sales']),
+                'تحصيل: ' . $this->fmt->money((float) $row['net_collections']),
+                'عمولة الفترة: ' . $this->fmt->bold($this->fmt->money((float) $row['earned_commission'])),
+                "{$balIcon} {$balLabel}",
+            ]);
         }
 
-        $output .= "-----------------------------------\n";
-        $output .= '📊 *إجمالي المبيعات*: ' . number_format($totalSales, 0) . " {$currency}\n";
-        $output .= '💵 *إجمالي التحصيلات*: ' . number_format($totalCollections, 0) . " {$currency}\n";
-        $output .= '💰 *إجمالي العمولات*: *' . number_format($totalEarned, 0) . " {$currency}*\n";
-        $output .= '📌 *صافي أرصدة المناديب*: *' . number_format($totalBalance, 0) . " {$currency}*\n";
-        $output .= '💡 _لتفاصيل مندوب معين أرسل: `كشف حساب المندوب [الاسم]`_';
+        $totals = implode("\n", [
+            'إجمالي المبيعات: ' . $this->fmt->money($totalSales),
+            'إجمالي التحصيلات: ' . $this->fmt->money($totalCollections),
+            'إجمالي العمولات: ' . $this->fmt->bold($this->fmt->money($totalEarned)),
+            'صافي الأرصدة: ' . $this->fmt->bold($this->fmt->money($totalBalance)),
+        ]);
 
-        return trim($output);
+        return $this->fmt->joinSections([
+            $this->fmt->header('💼', 'أداء ومستحقات المناديب', $dateRange['title']),
+            implode("\n", $blocks),
+            $totals,
+            'لتفاصيل مندوب: ' . $this->fmt->code('كشف حساب المندوب [الاسم]'),
+        ]);
     }
 
     /**
-     * تحديد النطاق الزمني (الافتراضي: الشهر الحالي، مع دعم الفترات الشائعة أو الكل)
-     *
      * @return array{from: ?Carbon, to: ?Carbon, title: string}
      */
     protected function resolveDateRange(array $parsedIntent): array
     {
-        $period = strtolower(trim((string) ($parsedIntent['period'] ?? '')));
+        $period  = strtolower(trim((string) ($parsedIntent['period'] ?? '')));
         $rawDate = trim((string) ($parsedIntent['date'] ?? ''));
 
         if ($period === 'all') {
             return [
                 'from'  => null,
                 'to'    => null,
-                'title' => 'كامل السجل (الشامل)',
+                'title' => 'كامل السجل',
             ];
         }
 
@@ -364,18 +375,18 @@ class RepStatementQueryHandler implements QueryHandlerInterface
             return [
                 'from'  => $start->copy()->startOfDay(),
                 'to'    => now()->endOfDay(),
-                'title' => 'الأسبوع الحالي (من ' . $start->format('m/d') . ' إلى ' . now()->format('m/d') . ')',
+                'title' => 'الأسبوع الحالي (' . $start->format('m/d') . ' - ' . now()->format('m/d') . ')',
             ];
         }
 
         if ($period === 'last_week') {
             $start = now()->subWeek()->startOfWeek();
-            $end = now()->subWeek()->endOfWeek();
+            $end   = now()->subWeek()->endOfWeek();
 
             return [
                 'from'  => $start->copy()->startOfDay(),
                 'to'    => $end->copy()->endOfDay(),
-                'title' => 'الأسبوع الماضي (من ' . $start->format('m/d') . ' إلى ' . $end->format('m/d') . ')',
+                'title' => 'الأسبوع الماضي (' . $start->format('m/d') . ' - ' . $end->format('m/d') . ')',
             ];
         }
 
@@ -399,7 +410,7 @@ class RepStatementQueryHandler implements QueryHandlerInterface
                     'title' => $target->format('Y/m/d'),
                 ];
             } catch (Throwable) {
-                // العودة للافتراضي (الشهر الحالي) عند تعذر قراءة التاريخ
+                // العودة للشهر الحالي عند تعذر قراءة التاريخ
             }
         }
 
@@ -410,23 +421,16 @@ class RepStatementQueryHandler implements QueryHandlerInterface
         ];
     }
 
-    protected function formatBalanceFooter(float $balance, string $currency): string
+    protected function formatBalanceFooter(float $balance): string
     {
         if ($balance > 0.01) {
-            return '🟢 *الرصيد الحالي الصافي (مستحق لك على الشركة)*: *' . number_format($balance, 0) . " {$currency}*";
+            return '🟢 الصافي (مستحق لك): ' . $this->fmt->bold($this->fmt->money($balance));
         }
 
         if ($balance < -0.01) {
-            return '🔴 *الرصيد الحالي الصافي (عليه سلفة/عهدة للشركة)*: *' . number_format(abs($balance), 0) . " {$currency}*";
+            return '🔴 الصافي (عليه سلفة): ' . $this->fmt->bold($this->fmt->money(abs($balance)));
         }
 
-        return '⚪ *الرصيد الحالي الصافي*: *0 ' . $currency . '* (حساب متوازن / خالص)';
-    }
-
-    protected function formatRate(float $rate): string
-    {
-        return fmod($rate, 1.0) == 0.0
-            ? (string) (int) $rate
-            : rtrim(rtrim(number_format($rate, 2, '.', ''), '0'), '.');
+        return '⚪ الصافي: ' . $this->fmt->bold($this->fmt->money(0)) . ' (خالص)';
     }
 }

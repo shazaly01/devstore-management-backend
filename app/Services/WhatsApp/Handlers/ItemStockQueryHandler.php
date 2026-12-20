@@ -2,26 +2,31 @@
 
 namespace App\Services\WhatsApp\Handlers;
 
-use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
-use App\Services\WhatsApp\Traits\HandlesBranchConnections;
-use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
 use App\Models\Item;
 use App\Models\ItemBatch;
 use App\Models\Setting;
+use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
+use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
+use App\Services\WhatsApp\WhatsAppCostCenterResolverService;
+use App\Services\WhatsApp\WhatsAppMessageFormatter;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Collection;
 use Throwable;
 
 class ItemStockQueryHandler implements QueryHandlerInterface
 {
-    use HandlesBranchConnections;
-
     protected WhatsAppCatalogMatcherService $matcher;
+    protected WhatsAppMessageFormatter $fmt;
+    protected WhatsAppCostCenterResolverService $costCenters;
 
-    public function __construct(?WhatsAppCatalogMatcherService $matcher = null)
-    {
-        $this->matcher = $matcher ?? app(WhatsAppCatalogMatcherService::class);
+    public function __construct(
+        ?WhatsAppCatalogMatcherService $matcher = null,
+        ?WhatsAppMessageFormatter $fmt = null,
+        ?WhatsAppCostCenterResolverService $costCenters = null
+    ) {
+        $this->matcher     = $matcher ?? app(WhatsAppCatalogMatcherService::class);
+        $this->fmt         = $fmt ?? app(WhatsAppMessageFormatter::class);
+        $this->costCenters = $costCenters ?? app(WhatsAppCostCenterResolverService::class);
     }
 
     public function getIntentName(): string
@@ -31,180 +36,156 @@ class ItemStockQueryHandler implements QueryHandlerInterface
 
     public function getDescription(): string
     {
-        return 'استعلام عن رصيد الكميات المتوفرة وأسعار البيع لصنف معين أو عدة أصناف (مثل: رصيد [اسم الصنف]، سعر وتوفر [اسم الصنف]).';
+        return 'استعلام عن رصيد الكميات المتوفرة وأسعار البيع لصنف معين أو عدة أصناف.';
     }
 
     public function handle(array $parsedIntent): string
     {
-        $search = trim($parsedIntent['item_name'] ?? $parsedIntent['search'] ?? '');
-        $targetBranch =$parsedIntent['branch'] ?? 'all';
-
-        if (empty($search)) {
-            return "⚠️ يرجى تحديد اسم الصنف أو الباركود للاستعلام عن المخزون.";
+        $search = trim((string) ($parsedIntent['item_name'] ?? $parsedIntent['search'] ?? ''));
+        if ($search === '') {
+            return '⚠️ يرجى تحديد اسم الصنف أو الباركود للاستعلام عن المخزون.';
         }
 
-        $availableBranchConnections =$this->getAvailableBranchConnections();
+        $rawCenter = $parsedIntent['cost_center'] ?? $parsedIntent['branch'] ?? null;
+        $resolved  = $this->costCenters->resolve(is_string($rawCenter) ? $rawCenter : null);
 
-        if (empty($availableBranchConnections)) {
-            return $this->handleSingleConnection($search,$parsedIntent);
+        if ($resolved['not_found'] && $resolved['query'] !== null) {
+            return $this->costCenters->notFoundMessage($resolved['query']);
         }
 
-        return $this->handleMultiBranchConnections($search, $targetBranch,$availableBranchConnections);
-    }
+        $storeIds   = [];
+        $scopeLabel = $resolved['cost_center']?->name;
 
-    /**
-     * معالجة الاستعلام لنمط قاعدة البيانات الواحدة
-     */
-    protected function handleSingleConnection(string $search, array$parsedIntent): string
-    {
-        $normalizedSearch =$this->normalizeArabic($search);$currency = config('app.currency', 'SDG');
+        if (!empty($resolved['ids'])) {
+            $storeIds = $this->costCenters->resolveStoreIds($resolved['ids']);
+            if (empty($storeIds)) {
+                return "ℹ️ لا توجد مخازن مرتبطة بمركز التكلفة ({$scopeLabel}) حالياً.";
+            }
+        }
 
         try {
-            $branchResults =$this->searchInBranch(null, $search,$normalizedSearch);
+            $results = $this->searchItems($search, $storeIds);
 
-            if (empty($branchResults['items']) or$branchResults['items']->isEmpty()) {
-                return "❌ *لم نجد أي صنف يطابق*: \"{$search}\"\n\n"
-                     . "💡 *نصائح للوصول لنتيجة دقيقة:*\n"
-                     . "• اكتب الكلمة الأساسية فقط من اسم الصنف.\n"
-                     . "• يمكنك البحث باستخدام الباركود مباشرة.\n\n"
-                     . "📌 *استعلامات أخرى:*\n"
-                     . "• `رصيد [اسم الصنف]` · `مبيعات اليوم`";
+            if ($results['items']->isEmpty()) {
+                return $this->fmt->joinSections([
+                    '❌ لم نجد صنفاً يطابق: ' . $this->fmt->bold($search),
+                    'جرّب الكلمة الأساسية من الاسم أو البحث بالباركود مباشرة.',
+                ]);
             }
 
-            $output = "📦 *تقرير توفر المخزون والأسعار*: _{$search}_\n";
-            $output .= "-----------------------------------\n";
+            $subtitle = $scopeLabel !== null ? "{$search} · {$scopeLabel}" : $search;
+            $sections = [$this->fmt->header('📦', 'المخزون والأسعار', $subtitle)];
 
-            foreach ($branchResults['items'] as $item) {
-                $output .= "🔹 *{$item['name']}*\n";
-                if ($item['price'] !== null and $item['price'] > 0) {
-                    $output .= "  ├ السعر: *" . number_format($item['price'], 0) . " {$currency}* ({$item['base_unit_name']})\n";
+            foreach ($results['items'] as $item) {
+                $lines = [$this->fmt->bold((string) $item['name'])];
+
+                if ($item['price'] !== null && $item['price'] > 0) {
+                    $lines[] = 'السعر: ' . $this->fmt->bold($this->fmt->money((float) $item['price'])) . " / {$item['base_unit_name']}";
                 }
-                $output .= "  ├ إجمالي المخزون: *{$item['total_breakdown']}*\n";
+
+                $lines[] = 'الرصيد: ' . $this->fmt->bold((string) $item['total_breakdown']);
 
                 if ($item['stores']->count() > 1) {
                     foreach ($item['stores'] as $store) {
-                        $output .= "  ├─ {$store['store_name']}: {$store['breakdown']}\n";
+                        $lines[] = "• {$store['store_name']}: {$store['breakdown']}";
                     }
                 }
 
-                $output .= $this->formatItemBatchesBlock($item);
+                $batchBlock = $this->formatItemBatchesBlock($item);
+                if ($batchBlock !== '') {
+                    $lines[] = $batchBlock;
+                }
+
+                $sections[] = implode("\n", $lines);
             }
 
-            if (!empty($branchResults['has_more'])) {$totalMoreItems = $branchResults['total_count'] -$branchResults['items']->count();
-                if ($totalMoreItems > 0) {$output .= "-----------------------------------\n";
-                    $output .= "💡 *ملاحظة*: توجد *{$totalMoreItems} أصناف أخرى* تطابق كلمة \"{$search}\".\n";
-                    $output .= "يرجى تحديد اسم الصنف بدقة أكثر.\n";
+            if (!empty($results['has_more'])) {
+                $more = $results['total_count'] - $results['items']->count();
+                if ($more > 0) {
+                    $sections[] = $this->fmt->italic("توجد {$more} أصناف أخرى مطابقة — حدد الاسم بدقة أكثر.");
                 }
             }
 
-            return trim($output);
-
+            return $this->fmt->joinSections($sections);
         } catch (Throwable $e) {
-            Log::error("ItemStockQueryHandler SingleConnection Error: " . $e->getMessage());
+            Log::error('ItemStockQueryHandler Error: ' . $e->getMessage());
 
-            return "⚠️ تعذر استخراج تقرير المخزون حالياً، يرجى المحاولة لاحقاً.";
+            return '⚠️ تعذر استخراج تقرير المخزون حالياً، يرجى المحاولة لاحقاً.';
         }
     }
 
     /**
-     * معالجة الاستعلام لنمط الفروع المتعددة
+     * @param  array<int, int>  $storeIds
+     * @return array{total_count: int, has_more: bool, items: \Illuminate\Support\Collection}
      */
-    protected function handleMultiBranchConnections(string $search, string $targetBranch, array$availableBranchConnections): string
+    protected function searchItems(string $rawSearch, array $storeIds = []): array
     {
-        $connectionsToQuery =$this->resolveConnectionsToQuery($targetBranch,$availableBranchConnections);
-        $normalizedSearch =$this->normalizeArabic($search);$results = collect();
-
-        foreach ($connectionsToQuery as $branchKey =>$connectionName) {
-            try {
-                $branchResults = $this->searchInBranch($connectionName, $search,$normalizedSearch);
-                if (!empty($branchResults['items']) and $branchResults['items']->isNotEmpty()) {$results->put($branchKey,$branchResults);
-                }
-            } catch (Throwable $e) {
-                Log::error("ItemStockQueryHandler Error [{$branchKey}]: " . $e->getMessage());
-            }
-        }
-
-        if ($results->isEmpty()) {
-            $branchNotice = ($targetBranch !== 'all' and isset($this->branchLabels[$targetBranch]))
-                ? " في *{$this->branchLabels[$targetBranch]}*"
-                : "";
-
-            return "❌ *لم نجد أي صنف يطابق*: \"{$search}\"{$branchNotice}\n\n"
-                 . "💡 *نصائح للوصول لنتيجة دقيقة:*\n"
-                 . "• اكتب الكلمة الأساسية فقط من اسم الصنف.\n"
-                 . "• تأكد من اختيار الفرع الصحيح.\n"
-                 . "• يمكنك البحث باستخدام الباركود مباشرة.\n\n"
-                 . "📌 *استعلامات أخرى:*\n"
-                 . "• `رصيد [اسم الصنف]` · `مبيعات اليوم`";
-        }
-
-        return $this->formatWhatsAppReport($search, $results,$targetBranch);
-    }
-
-    /**
-     * البحث عن الأصناف ورصيدها مع حل تسعير الوحدة الأساسية
-     */
-    protected function searchInBranch(?string $connection, string $rawSearch, string $normalizedSearch): array
-    {
-        $maxResults = 5;
-        $batchesEnabled = empty($connection) && (bool) Setting::get('inventory_enable_batches', false);
-        $warningDays = $batchesEnabled ? (int) Setting::get('inventory_expiry_warning_days', 90) : 90;
-        $blockExpired = $batchesEnabled ? (bool) Setting::get('inventory_block_expired_sale', true) : true;
-        $today = Carbon::today()->toDateString();
+        $maxResults       = 5;
+        $normalizedSearch = $this->normalizeArabic($rawSearch);
+        $batchesEnabled   = (bool) Setting::get('inventory_enable_batches', false);
+        $warningDays      = $batchesEnabled ? (int) Setting::get('inventory_expiry_warning_days', 90) : 90;
+        $blockExpired     = $batchesEnabled ? (bool) Setting::get('inventory_block_expired_sale', true) : true;
+        $today            = Carbon::today()->toDateString();
 
         $relations = [
             'baseUnit',
             'units.unit',
-            'stocks.store',
+            'stocks' => function ($q) use ($storeIds): void {
+                $q->with('store');
+                if (!empty($storeIds)) {
+                    $q->whereIn('store_id', $storeIds);
+                }
+            },
             'prices',
         ];
 
         if ($batchesEnabled) {
-            $relations['batches'] = function ($q) {
+            $relations['batches'] = function ($q) use ($storeIds): void {
                 $q->with('store')
                     ->where('current_quantity', '>', 0.0001)
+                    ->when(!empty($storeIds), fn ($bq) => $bq->whereIn('store_id', $storeIds))
                     ->orderBy('expiry_date', 'asc')
                     ->orderBy('id', 'asc');
             };
         }
 
-        $query = !empty($connection) ? Item::on($connection) : Item::query();
-
-        $query->with($relations)
-        ->where(function ($q) use ($rawSearch, $normalizedSearch) {
-            $q->where('name', 'like', "%{$rawSearch}%")
-              ->orWhereRaw("
-                    LOWER(
-                        REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(name, 'أ', 'ا'), 'إ', 'ا'), 'آ', 'ا'), 'ى', 'ي'), 'ة', 'ه')
-                    ) LIKE ?", ["%{$normalizedSearch}%"])
-              ->orWhereHas('barcodes', function ($bQ) use ($rawSearch) {
-                  $bQ->where('barcode', 'like', "%{$rawSearch}%");
-              });
-        })
-        ->orderByRaw("
-            CASE
-                WHEN name = ? THEN 1
-                WHEN name LIKE ? THEN 2
-                ELSE 3
-            END
-        ", [$rawSearch, "{$rawSearch}%"]);
+        $query = Item::query()
+            ->with($relations)
+            ->where(function ($q) use ($rawSearch, $normalizedSearch): void {
+                $q->where('name', 'like', "%{$rawSearch}%")
+                    ->orWhereRaw(
+                        "LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(name, 'أ', 'ا'), 'إ', 'ا'), 'آ', 'ا'), 'ى', 'ي'), 'ة', 'ه')) LIKE ?",
+                        ["%{$normalizedSearch}%"]
+                    )
+                    ->orWhereHas('barcodes', fn ($bQ) => $bQ->where('barcode', 'like', "%{$rawSearch}%"));
+            })
+            ->orderByRaw(
+                'CASE WHEN name = ? THEN 1 WHEN name LIKE ? THEN 2 ELSE 3 END',
+                [$rawSearch, "{$rawSearch}%"]
+            );
 
         $totalMatches = $query->count();
-        $items = $query->take($maxResults)->get();
+        $items        = $query->take($maxResults)->get();
 
-        // عند عدم وجود تطابق مباشر في قاعدة البيانات الواحدة، نستخدم محرك المطابقة الذكي (الاختصارات والصوتي والعربي/الإنجليزي)
-        if ($items->isEmpty() && empty($connection)) {
+        // مطابقة ذكية احتياطية عند عدم وجود تطابق مباشر
+        if ($items->isEmpty()) {
             $items = $this->matcher->searchItems($rawSearch, null, $maxResults, [
                 'baseUnit',
                 'units.unit',
-                'stocks.store',
+                'stocks' => function ($q) use ($storeIds): void {
+                    $q->with('store');
+                    if (!empty($storeIds)) {
+                        $q->whereIn('store_id', $storeIds);
+                    }
+                },
                 'prices',
             ]);
             if ($batchesEnabled && $items->isNotEmpty()) {
                 $items->load([
-                    'batches' => function ($q) {
+                    'batches' => function ($q) use ($storeIds): void {
                         $q->with('store')
                             ->where('current_quantity', '>', 0.0001)
+                            ->when(!empty($storeIds), fn ($bq) => $bq->whereIn('store_id', $storeIds))
                             ->orderBy('expiry_date', 'asc')
                             ->orderBy('id', 'asc');
                     },
@@ -213,30 +194,31 @@ class ItemStockQueryHandler implements QueryHandlerInterface
             $totalMatches = $items->count();
         }
 
-        $mappedItems = $items->map(function ($item) use ($batchesEnabled, $warningDays, $blockExpired, $today) {
+        $mappedItems = $items->map(function (Item $item) use ($batchesEnabled, $warningDays, $blockExpired, $today): array {
             $baseUnitName = $item->baseUnit->name ?? 'قطعة';
 
-            $storesStock = $item->stocks->map(function ($stock) use ($item) {
+            $storesStock = $item->stocks->map(function ($stock) use ($item): array {
                 $baseQty = (float) $stock->current_quantity;
+
                 return [
-                    'store_name' => $stock->store->name ?? 'المخزن الرئيسي',
+                    'store_name' => $stock->store->name ?? 'المخزن',
                     'base_qty'   => $baseQty,
                     'breakdown'  => $this->calculateUnitBreakdown($item, $baseQty),
                 ];
             });
 
             $totalBaseQty = (float) $storesStock->sum('base_qty');
-            $price = $this->resolveItemBasePrice($item);
+            $price        = $this->resolveItemBasePrice($item);
 
-            $usesBatches = $batchesEnabled && $item->usesBatchTracking();
-            $batchLines = [];
-            $extraBatchesCount = 0;
-            $sellableQty = $totalBaseQty;
-            $expiredQty = 0.0;
+            $usesBatches            = $batchesEnabled && $item->usesBatchTracking();
+            $batchLines             = [];
+            $extraBatchesCount      = 0;
+            $sellableQty            = $totalBaseQty;
+            $expiredQty             = 0.0;
             $hasMultipleBatchStores = false;
 
             if ($usesBatches && $item->relationLoaded('batches') && $item->batches->isNotEmpty()) {
-                $allBatches = $item->batches;
+                $allBatches             = $item->batches;
                 $hasMultipleBatchStores = $allBatches->pluck('store_id')->unique()->count() > 1;
 
                 $expiredQty = round((float) $allBatches
@@ -248,11 +230,12 @@ class ItemStockQueryHandler implements QueryHandlerInterface
                         if (!$b->is_active || (float) $b->current_quantity <= 0.0001) {
                             return false;
                         }
+
                         return !$blockExpired || !$b->isExpired($today);
                     })
                     ->sum('current_quantity'), 4);
 
-                $visibleBatches = $allBatches->take(5);
+                $visibleBatches    = $allBatches->take(5);
                 $extraBatchesCount = max(0, $allBatches->count() - $visibleBatches->count());
 
                 foreach ($visibleBatches as $batch) {
@@ -263,7 +246,7 @@ class ItemStockQueryHandler implements QueryHandlerInterface
                         'days_left'    => $batch->daysUntilExpiry($today),
                         'status'       => $batch->getExpiryStatus($warningDays, $today),
                         'is_active'    => (bool) $batch->is_active,
-                        'store_name'   => $batch->store?->name ?? 'المخزن الرئيسي',
+                        'store_name'   => $batch->store?->name ?? 'المخزن',
                         'breakdown'    => $this->calculateUnitBreakdown($item, (float) $batch->current_quantity),
                     ];
                 }
@@ -296,83 +279,80 @@ class ItemStockQueryHandler implements QueryHandlerInterface
     }
 
     /**
-     * استخراج سعر بيع الوحدة الأساسية للصنف بدقة لمنع العشوائية
+     * استخراج سعر بيع الوحدة الأساسية للصنف بدقة.
      */
     protected function resolveItemBasePrice(Item $item): ?float
     {
-        if (!$item->prices or$item->prices->isEmpty()) {
+        if (!$item->prices || $item->prices->isEmpty()) {
             return null;
         }
 
-        $baseUnitId =$item->base_unit_id;
+        $baseUnitId = $item->base_unit_id;
 
-        // 1. البحث عن سعر يطابق الوحدة الأساسية مباشرة
-        $basePriceRecord =$item->prices->first(function ($p) use ($baseUnitId) {
-            return (isset($p->unit_id) and (int)$p->unit_id === (int)$baseUnitId)
-                or (isset($p->item_unit_id) and (int)$p->item_unit_id === (int)$baseUnitId);
+        $basePriceRecord = $item->prices->first(function ($p) use ($baseUnitId): bool {
+            return (isset($p->unit_id) && (int) $p->unit_id === (int) $baseUnitId)
+                || (isset($p->item_unit_id) && (int) $p->item_unit_id === (int) $baseUnitId);
         });
 
-        // 2. إذا لم يتطابق، البحث عبر مصفوفة وحدات الصنف عن الوحدة ذات معامل التحويل 1
-        if (!$basePriceRecord and $item->units and$item->units->isNotEmpty()) {
-            $baseItemUnit =$item->units->first(function ($u) use ($baseUnitId) {
-                return (isset($u->unit_id) and (int)$u->unit_id === (int)$baseUnitId)
-                    or (isset($u->conversion_factor) and (float)$u->conversion_factor == 1.0);
+        if (!$basePriceRecord && $item->units && $item->units->isNotEmpty()) {
+            $baseItemUnit = $item->units->first(function ($u) use ($baseUnitId): bool {
+                return (isset($u->unit_id) && (int) $u->unit_id === (int) $baseUnitId)
+                    || (isset($u->conversion_factor) && (float) $u->conversion_factor == 1.0);
             });
 
             if ($baseItemUnit) {
-                $basePriceRecord =$item->prices->first(function ($p) use ($baseItemUnit) {
-                    return isset($p->item_unit_id) and (int)$p->item_unit_id === (int)$baseItemUnit->id;
-                });
+                $basePriceRecord = $item->prices->first(fn ($p): bool => isset($p->item_unit_id) && (int) $p->item_unit_id === (int) $baseItemUnit->id);
             }
         }
 
-        // 3. في حال عدم وجود تخصيص، نأخذ أول سعر بيع موجب مسجل
         if (!$basePriceRecord) {
-            $basePriceRecord =$item->prices->first(function ($p) {$val = (float) ($p->price ?? $p->selling_price ?? 0);
-                return $val > 0;
-            });
+            $basePriceRecord = $item->prices->first(fn ($p): bool => (float) ($p->price ?? $p->selling_price ?? 0) > 0);
         }
 
-        if ($basePriceRecord) {$val = (float) ($basePriceRecord->price ?? $basePriceRecord->selling_price ?? 0);
-            return $val > 0 ?$val : null;
+        if ($basePriceRecord) {
+            $val = (float) ($basePriceRecord->price ?? $basePriceRecord->selling_price ?? 0);
+
+            return $val > 0 ? $val : null;
         }
 
         return null;
     }
 
     /**
-     * تفكيك الكميات بناءً على مصفوفة الوحدات
+     * تفكيك الكميات بناءً على مصفوفة الوحدات بصيغة نظيفة.
      */
-    protected function calculateUnitBreakdown(Item $item, float$baseQty): string
+    protected function calculateUnitBreakdown(Item $item, float $baseQty): string
     {
-        $baseUnitName =$item->baseUnit->name ?? 'قطعة';
+        $baseUnitName = $item->baseUnit->name ?? 'قطعة';
 
-        if ($baseQty == 0) {
+        if (abs($baseQty) < 0.0001) {
             return "0 {$baseUnitName}";
         }
 
-        $units =$item->units
-            ->filter(fn($u) => (float)$u->conversion_factor > 1)
-            ->sortByDesc(fn($u) => (float)$u->conversion_factor);
+        $units = $item->units
+            ->filter(fn ($u): bool => (float) $u->conversion_factor > 1)
+            ->sortByDesc(fn ($u): float => (float) $u->conversion_factor);
 
         if ($units->isEmpty()) {
-            return "{$baseQty} {$baseUnitName}";
+            return $this->fmt->qty($baseQty) . " {$baseUnitName}";
         }
 
-        $remainingQty = abs($baseQty);$parts = [];
+        $remainingQty = abs($baseQty);
+        $parts        = [];
 
-        foreach ($units as$itemUnit) {
-            $factor = (float)$itemUnit->conversion_factor;
-            $unitName =$itemUnit->unit->name ?? 'وحدة';
+        foreach ($units as $itemUnit) {
+            $factor   = (float) $itemUnit->conversion_factor;
+            $unitName = $itemUnit->unit->name ?? 'وحدة';
 
-            if ($remainingQty >= $factor) {$unitQty = floor($remainingQty / $factor);
-                $remainingQty = fmod($remainingQty, $factor);$parts[] = "{$unitQty} {$unitName}";
+            if ($remainingQty >= $factor) {
+                $unitQty      = (int) floor($remainingQty / $factor);
+                $remainingQty = fmod($remainingQty, $factor);
+                $parts[]      = $this->fmt->qty($unitQty) . " {$unitName}";
             }
         }
 
-        if ($remainingQty > 0 or empty($parts)) {
-            $formattedRemaining = (float)$remainingQty;
-            $parts[] = "{$formattedRemaining} {$baseUnitName}";
+        if ($remainingQty > 0.0001 || empty($parts)) {
+            $parts[] = $this->fmt->qty($remainingQty) . " {$baseUnitName}";
         }
 
         $result = implode(' و ', $parts);
@@ -381,52 +361,6 @@ class ItemStockQueryHandler implements QueryHandlerInterface
     }
 
     /**
-     * تنسيق تقرير المخزون النهائي لرسائل الواتساب
-     */
-    protected function formatWhatsAppReport(string $search, Collection $results, string$targetBranch): string
-    {
-        $currency = config('app.currency', 'SDG');
-        $output = "📦 *تقرير توفر المخزون والأسعار*: _{$search}_\n";
-        $output .= "-----------------------------------\n";
-
-        $totalMoreItems = 0;
-
-        foreach ($results as$branchKey => $branchData) {$label = $this->getBranchLabel($branchKey);
-            $output .= "🏢 *الفرع*: {$label}\n";
-
-            foreach ($branchData['items'] as $item) {
-                $output .= "🔹 *{$item['name']}*\n";
-                if ($item['price'] !== null and $item['price'] > 0) {
-                    $output .= "  ├ السعر: *" . number_format($item['price'], 0) . " {$currency}* ({$item['base_unit_name']})\n";
-                }
-                $output .= "  ├ إجمالي المخزون: *{$item['total_breakdown']}*\n";
-
-                if ($item['stores']->count() > 1) {
-                    foreach ($item['stores'] as $store) {
-                        $output .= "  ├─ {$store['store_name']}: {$store['breakdown']}\n";
-                    }
-                }
-
-                $output .= $this->formatItemBatchesBlock($item);
-            }
-
-            if (!empty($branchData['has_more'])) {$totalMoreItems += ($branchData['total_count'] -$branchData['items']->count());
-            }
-
-            $output .= "\n";
-        }
-
-        if ($totalMoreItems > 0) {$output .= "-----------------------------------\n";
-            $output .= "💡 *ملاحظة*: توجد *{$totalMoreItems} أصناف أخرى* تطابق كلمة \"{$search}\".\n";
-            $output .= "يرجى تحديد اسم الصنف بدقة أكثر.\n";
-        }
-
-        return trim($output);
-    }
-
-    /**
-     * تنسيق تفاصيل تشغيلات (باتشات) الصنف مرتبة حسب FEFO عند تفعيل نظام الباتش في الضبط
-     *
      * @param  array<string, mixed>  $item
      */
     protected function formatItemBatchesBlock(array $item): string
@@ -435,51 +369,54 @@ class ItemStockQueryHandler implements QueryHandlerInterface
             return '';
         }
 
-        $block = '';
+        $lines       = [];
         $sellableQty = (float) ($item['sellable_qty'] ?? 0);
-        $totalQty = (float) ($item['total_base_qty'] ?? 0);
-        $expiredQty = (float) ($item['expired_qty'] ?? 0);
+        $totalQty    = (float) ($item['total_base_qty'] ?? 0);
+        $expiredQty  = (float) ($item['expired_qty'] ?? 0);
 
         if ($expiredQty > 0.0001 || abs($sellableQty - $totalQty) > 0.0001) {
-            $block .= "  ├ الصالح للبيع: *{$item['sellable_breakdown']}*";
+            $lines[] = 'الصالح للبيع: ' . $this->fmt->bold((string) $item['sellable_breakdown']);
             if ($expiredQty > 0.0001) {
-                $block .= " | 🔴 منتهي: {$item['expired_breakdown']}";
+                $lines[] = 'منتهي: ' . $item['expired_breakdown'] . ' 🔴';
             }
-            $block .= "\n";
         }
 
-        $block .= "  └ التشغيلات (FEFO):\n";
+        $lines[]   = $this->fmt->bold('التشغيلات (FEFO):');
         $showStore = !empty($item['has_multiple_batch_stores']);
 
-        foreach ($item['batches'] as $batch) {
+        foreach ($item['batches'] as $idx => $batch) {
             $badge = match (true) {
-                empty($batch['is_active'])           => '⛔ موقوف',
-                $batch['status'] === 'expired'       => '🔴 منتهي',
-                $batch['status'] === 'expiring_soon' => "⏳ ({$batch['days_left']} يوم)",
-                default                              => '✅',
+                empty($batch['is_active'])           => 'موقوف ⛔',
+                $batch['status'] === 'expired'       => 'منتهي 🔴',
+                $batch['status'] === 'expiring_soon' => "باقي {$batch['days_left']} يوم ⏳",
+                default                              => 'صالح ✅',
             };
-            $storeSuffix = $showStore ? " [{$batch['store_name']}]" : '';
-            $block .= "     • `{$batch['batch_number']}`: {$batch['breakdown']} · {$batch['expiry_date']} {$badge}{$storeSuffix}\n";
+
+            $num     = $idx + 1;
+            $meta    = "{$batch['expiry_date']} · {$badge}";
+            if ($showStore) {
+                $meta .= " · {$batch['store_name']}";
+            }
+
+            $lines[] = "{$num}. " . $this->fmt->code((string) $batch['batch_number']) . " — {$batch['breakdown']}";
+            $lines[] = "   {$meta}";
         }
 
         $extra = (int) ($item['extra_batches_count'] ?? 0);
         if ($extra > 0) {
-            $block .= "     • _(+{$extra} تشغيلات أخرى — أرسل: باتشات {$item['name']})_\n";
+            $lines[] = $this->fmt->italic("(+{$extra} تشغيلات أخرى) أرسل: ") . $this->fmt->code("باتشات {$item['name']}");
         }
 
-        return $block;
+        return implode("\n", $lines);
     }
 
-    /**
-     * تطبيع وتجريد النصوص العربية لتسهيل المطابقة
-     */
     protected function normalizeArabic(string $text): string
     {
-        $text = preg_replace('/[\x{064B}-\x{0652}\x{0640}]/u', '',$text);
-        $text = preg_replace('/[أإآ]/u', 'ا', $text);
-        $text = preg_replace('/ى/u', 'ي', $text);
-        $text = preg_replace('/ة/u', 'ه', $text);
+        $text = preg_replace('/[\x{064B}-\x{0652}\x{0640}]/u', '', $text);
+        $text = preg_replace('/[أإآ]/u', 'ا', (string) $text);
+        $text = preg_replace('/ى/u', 'ي', (string) $text);
+        $text = preg_replace('/ة/u', 'ه', (string) $text);
 
-        return trim(mb_strtolower($text));
+        return trim(mb_strtolower((string) $text, 'UTF-8'));
     }
 }
