@@ -86,9 +86,9 @@ class LowStockQueryHandler implements QueryHandlerInterface
                 $blocks[] = $this->fmt->numbered($index + 1, (string) $item->name, $details);
             }
 
-            return $this->fmt->joinSections([
+            return $this->fmt->card([
                 $this->fmt->header('⚠️', 'تقرير النواقص', $scopeLabel),
-                implode("\n", $blocks),
+                $this->fmt->itemList($blocks),
                 $this->fmt->italic('يوصى بطلب الشراء لتفادي نفاد المخزون.'),
             ]);
         } catch (Throwable $e) {

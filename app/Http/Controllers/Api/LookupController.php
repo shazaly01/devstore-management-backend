@@ -225,7 +225,7 @@ class LookupController extends Controller
      */
     public function costCenters(Request $request): JsonResponse
     {
-        $this->authorizeLookup($request, ['cost_center.view']);
+        $this->authorizeLookup($request, ['cost_center.view', 'dashboard.manager']);
 
         $scopedCostCenterId = $request->user()?->scopedCostCenterId();
 

@@ -118,12 +118,12 @@ class ItemPriceInquiryHandler implements QueryHandlerInterface
                 ]);
             }
 
-            $subtitle = $scope !== null ? "{$search} · {$scope}" : $search;
-            $sections = [$this->fmt->header('🔍', 'السعر والتوفر', $subtitle)];
+            $subtitle  = $scope !== null ? "{$search} · {$scope}" : $search;
+            $itemCards = [];
 
             foreach ($items as $item) {
                 $baseUnitName = $item->baseUnit?->name ?? 'وحدة';
-                $lines        = [$this->fmt->bold((string) $item->name)];
+                $lines        = ['▫️ ' . $this->fmt->bold((string) $item->name)];
 
                 // 1. أسعار البيع فقط (ممنوع إظهار سعر التكلفة)
                 $priceLines = $this->formatSellingPrices($item);
@@ -154,7 +154,7 @@ class ItemPriceInquiryHandler implements QueryHandlerInterface
                                 ? "باقي {$batch['days_left']} يوم ⏳"
                                 : 'صالح ✅';
                             $lines[] = "{$num}. " . $this->fmt->code((string) $batch['batch_number']) . ' — ' . $this->fmt->qty((float) $batch['qty']) . " {$baseUnitName}";
-                            $lines[] = "   {$batch['expiry_date']} · {$badge}";
+                            $lines[] = "{$batch['expiry_date']} · {$badge}";
                         }
                         if ($batchData['extra_count'] > 0) {
                             $lines[] = $this->fmt->italic("(+{$batchData['extra_count']} تشغيلات أخرى) أرسل: ") . $this->fmt->code("باتشات {$item->name}");
@@ -176,15 +176,18 @@ class ItemPriceInquiryHandler implements QueryHandlerInterface
                     }
                 }
 
-                $sections[] = implode("\n", $lines);
+                $itemCards[] = implode("\n", $lines);
             }
 
-            if ($totalMatches > 5) {
-                $more       = $totalMatches - 5;
-                $sections[] = $this->fmt->italic("توجد {$more} أصناف أخرى مطابقة — اكتب اسماً أكثر تحديداً.");
-            }
+            $footer = $totalMatches > 5
+                ? $this->fmt->italic('توجد ' . ($totalMatches - 5) . ' أصناف أخرى مطابقة — اكتب اسماً أكثر تحديداً.')
+                : null;
 
-            return $this->fmt->joinSections($sections);
+            return $this->fmt->card([
+                $this->fmt->header('🔍', 'السعر والتوفر', $subtitle),
+                $this->fmt->itemList($itemCards),
+                $footer,
+            ]);
         } catch (Throwable $e) {
             Log::error('ItemPriceInquiryHandler Error: ' . $e->getMessage());
 

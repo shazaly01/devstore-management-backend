@@ -6,6 +6,8 @@ class WhatsAppMessageFormatter
 {
     public const CURRENCY = 'ج.س';
     public const SAFE_MAX_LENGTH = 3500;
+    public const HEADER_DIVIDER = '━━━━━━━━━━━━';
+    public const ITEM_DIVIDER = '──────────';
 
     public function currency(): string
     {
@@ -13,7 +15,15 @@ class WhatsAppMessageFormatter
     }
 
     /**
-     * عنوان بارز مناسب لشاشة الهاتف مع سطر فرعي اختياري.
+     * فاصل أفقي قصير أنيق لا يلتف على شاشات الهواتف الصغيرة.
+     */
+    public function divider(bool $heavy = false): string
+    {
+        return $heavy ? self::HEADER_DIVIDER : self::ITEM_DIVIDER;
+    }
+
+    /**
+     * عنوان بارز مع سطر فرعي اختياري وفاصل عريض قصير أسفله.
      */
     public function header(string $emoji, string $title, ?string $subtitle = null): string
     {
@@ -23,6 +33,8 @@ class WhatsAppMessageFormatter
         if ($subtitle !== null && trim($subtitle) !== '') {
             $lines[] = $this->cleanText($subtitle);
         }
+
+        $lines[] = self::HEADER_DIVIDER;
 
         return implode("\n", $lines);
     }
@@ -124,18 +136,18 @@ class WhatsAppMessageFormatter
     }
 
     /**
-     * عنصر مرقم بسيط متوافق مع جميع الأرقام (يتجنب كسر إيموجي 10️⃣).
+     * عنصر مرقم واضح بدون مسافات بادئة متذبذبة على الهواتف المتمركزة أو العربية.
      *
      * @param  array<int, string>  $details
      */
     public function numbered(int $num, string $title, array $details = []): string
     {
-        $lines = ["{$num}. " . $this->bold($title)];
+        $lines = ['▫️ ' . $this->bold("{$num}. {$title}")];
 
         foreach ($details as $detail) {
             $trimmed = trim($detail);
             if ($trimmed !== '') {
-                $lines[] = "   {$trimmed}";
+                $lines[] = $trimmed;
             }
         }
 
@@ -143,7 +155,80 @@ class WhatsAppMessageFormatter
     }
 
     /**
-     * دمج أقسام الرسالة بسطور فارغة نظيفة بدون فواصل شرطات طويلة.
+     * فصل عناصر القائمة بفاصل رفيع قصير أنيق لا يلتف على شاشة الهاتف.
+     *
+     * @param  array<int, string|null>  $items
+     */
+    public function itemList(array $items): string
+    {
+        $clean = [];
+
+        foreach ($items as $item) {
+            if ($item === null) {
+                continue;
+            }
+
+            $trimmed = trim($item);
+            if ($trimmed !== '') {
+                $clean[] = $trimmed;
+            }
+        }
+
+        return implode("\n" . self::ITEM_DIVIDER . "\n", $clean);
+    }
+
+    /**
+     * تجميع بطاقة التقرير بفواصل عريضة قصيرة بين الأقسام الرئيسية دون تكرار الفاصل.
+     *
+     * @param  array<int, string|null>  $sections
+     */
+    public function card(array $sections): string
+    {
+        $clean = [];
+
+        foreach ($sections as $section) {
+            if ($section === null) {
+                continue;
+            }
+
+            $trimmed = trim($section);
+            if ($trimmed === '') {
+                continue;
+            }
+
+            // تجنب تكرار الفاصل العريض إذا كان القسم (مثل header) ينتهي به مسبقاً
+            if (str_ends_with($trimmed, self::HEADER_DIVIDER)) {
+                $trimmed = rtrim(mb_substr($trimmed, 0, mb_strlen($trimmed, 'UTF-8') - mb_strlen(self::HEADER_DIVIDER, 'UTF-8'), 'UTF-8'));
+            }
+
+            if ($trimmed !== '') {
+                $clean[] = $trimmed;
+            }
+        }
+
+        return implode("\n" . self::HEADER_DIVIDER . "\n", $clean);
+    }
+
+    /**
+     * تنسيق التاريخ بالعربية دون انقلاب AM/PM وإخفاء وقت منتصف الليل الفارغ.
+     */
+    public function formatDate(\Carbon\CarbonInterface|string $date): string
+    {
+        $carbon = $date instanceof \Carbon\CarbonInterface
+            ? $date
+            : \Carbon\Carbon::parse($date);
+
+        if ($carbon->format('H:i') === '00:00') {
+            return $carbon->format('Y/m/d');
+        }
+
+        $period = $carbon->format('A') === 'AM' ? 'ص' : 'م';
+
+        return $carbon->format('Y/m/d') . ' · ' . $carbon->format('h:i') . " {$period}";
+    }
+
+    /**
+     * دمج أقسام الرسالة مع احترام الفاصل العريض أسفل العنوان إن وُجد.
      *
      * @param  array<int, string|null>  $sections
      */
@@ -162,7 +247,18 @@ class WhatsAppMessageFormatter
             }
         }
 
-        return implode("\n\n", $clean);
+        if (empty($clean)) {
+            return '';
+        }
+
+        $out = $clean[0];
+        for ($i = 1, $count = count($clean); $i < $count; $i++) {
+            $prevEndsWithDivider = str_ends_with($clean[$i - 1], self::HEADER_DIVIDER)
+                || str_ends_with($clean[$i - 1], self::ITEM_DIVIDER);
+            $out .= ($prevEndsWithDivider ? "\n" : "\n\n") . $clean[$i];
+        }
+
+        return $out;
     }
 
     /**

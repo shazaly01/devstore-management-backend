@@ -157,7 +157,7 @@ class PartyBalanceQueryHandler implements QueryHandlerInterface
             "الحالة: {$status}",
         ];
 
-        return $this->fmt->joinSections([
+        return $this->fmt->card([
             $this->fmt->header('📄', 'رصيد العميل'),
             implode("\n", $lines),
             $scopedNote,
@@ -175,15 +175,15 @@ class PartyBalanceQueryHandler implements QueryHandlerInterface
                 $this->fmt->bold($this->fmt->money(abs($balance))) . " · {$status}",
             ];
             if (!empty($customer->phone)) {
-                $details[] = "الهاتف: {$customer->phone}";
+                $details[] = "📞 {$customer->phone}";
             }
 
             $blocks[] = $this->fmt->numbered($index + 1, (string) $customer->name, $details);
         }
 
-        return $this->fmt->joinSections([
+        return $this->fmt->card([
             $this->fmt->header('🔍', 'أكثر من عميل مطابق'),
-            implode("\n", $blocks),
+            $this->fmt->itemList($blocks),
             'أرسل الاسم كاملاً أو رقم الهاتف للتحديد.',
             $scopedNote,
         ]);
@@ -201,7 +201,7 @@ class PartyBalanceQueryHandler implements QueryHandlerInterface
             "الحالة: {$status}",
         ];
 
-        return $this->fmt->joinSections([
+        return $this->fmt->card([
             $this->fmt->header('📄', 'رصيد المورد'),
             implode("\n", $lines),
             $scopedNote,
@@ -231,9 +231,9 @@ class PartyBalanceQueryHandler implements QueryHandlerInterface
             ]);
         }
 
-        return $this->fmt->joinSections([
+        return $this->fmt->card([
             $this->fmt->header('🔍', 'أكثر من حساب مطابق'),
-            implode("\n", $blocks),
+            $this->fmt->itemList($blocks),
             'أرسل الاسم بدقة أو حدد (عميل / مورد).',
             $scopedNote,
         ]);

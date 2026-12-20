@@ -234,7 +234,7 @@ class CreateItemDraftWhatsAppHandler implements QueryHandlerInterface
             $lines[] = 'البيع: ' . $this->fmt->bold($this->fmt->money((float) ($draft['selling_price'] ?? 0)));
             $lines[] = "الحالة: {$statusLabel}";
 
-            return $this->fmt->joinSections([
+            return $this->fmt->card([
                 $this->fmt->header('✅', 'تم إضافة الصنف الجديد'),
                 implode("\n", $lines),
             ]);
@@ -287,7 +287,7 @@ class CreateItemDraftWhatsAppHandler implements QueryHandlerInterface
         }
         $actions .= "\nلتعديل التصنيف: " . $this->fmt->code('تصنيف [الاسم]');
 
-        return $this->fmt->joinSections([
+        return $this->fmt->card([
             $this->fmt->header('🆕', "معاينة صنف جديد{$sourceLabel}"),
             implode("\n", $lines),
             !empty($warnings) ? '🚨 ' . implode("\n🚨 ", $warnings) : null,

@@ -63,18 +63,25 @@ class TopCreditorsQueryHandler implements QueryHandlerInterface
             foreach ($suppliers as $index => $supplier) {
                 $balance    = (float) $supplier->current_balance;
                 $totalDebt += $balance;
-                $detail     = $this->fmt->bold($this->fmt->money($balance));
+                $details    = [$this->fmt->bold($this->fmt->money($balance))];
                 if (!empty($supplier->phone)) {
-                    $detail .= " · {$supplier->phone}";
+                    $details[] = "📞 {$supplier->phone}";
                 }
 
-                $listLines[] = $this->fmt->numbered($index + 1, (string) $supplier->name, [$detail]);
+                $listLines[] = $this->fmt->numbered($index + 1, (string) $supplier->name, $details);
             }
 
-            return $this->fmt->joinSections([
-                $this->fmt->header('📋', 'أعلى 10 موردين دائنين'),
-                implode("\n", $listLines),
-                'الإجمالي الموضح: ' . $this->fmt->bold($this->fmt->money($totalDebt)),
+            $count = $suppliers->count();
+            $title = match ($count) {
+                1       => 'مورد دائن واحد',
+                2       => 'موردان دائنان',
+                default => "أعلى {$count} موردين دائنين",
+            };
+
+            return $this->fmt->card([
+                $this->fmt->header('📋', $title),
+                $this->fmt->itemList($listLines),
+                '💰 ' . $this->fmt->bold('الإجمالي الموضح: ' . $this->fmt->money($totalDebt)),
                 $scopedWarning !== null ? $this->fmt->italic($scopedWarning) : null,
             ]);
         } catch (Throwable $e) {

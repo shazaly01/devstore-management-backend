@@ -170,7 +170,7 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
             return "⚠️ لم يُعثر على صيدلية مسندة للمندوب {$rep->name} تطابق: " . $this->fmt->bold($search);
         }
 
-        $sections = [$this->fmt->header('🏥', 'مديونية صيدلية', "مندوب: {$rep->name}")];
+        $customerCards = [];
 
         foreach ($customers as $customer) {
             /** @var Customer $customer */
@@ -178,9 +178,9 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
             $creditLimit = round((float) ($customer->credit_limit ?? 0), 2);
             $status      = $this->getCustomerBalanceStatus($balance);
 
-            $lines = [$this->fmt->bold((string) $customer->name)];
+            $lines = ['▫️ ' . $this->fmt->bold((string) $customer->name)];
             if (!empty($customer->phone)) {
-                $lines[] = "الهاتف: {$customer->phone}";
+                $lines[] = "📞 {$customer->phone}";
             }
             $lines[] = 'الرصيد: ' . $this->fmt->bold($this->fmt->money(abs($balance)));
             $lines[] = "الحالة: {$status}";
@@ -190,10 +190,13 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
                 $lines[]  = 'حد الائتمان: ' . $this->fmt->money($creditLimit) . $overNote;
             }
 
-            $sections[] = implode("\n", $lines);
+            $customerCards[] = implode("\n", $lines);
         }
 
-        return $this->fmt->joinSections($sections);
+        return $this->fmt->card([
+            $this->fmt->header('🏥', 'مديونية صيدلية', "مندوب: {$rep->name}"),
+            $this->fmt->itemList($customerCards),
+        ]);
     }
 
     /**
@@ -259,7 +262,10 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
                 ? $this->fmt->bold($this->fmt->money($balance))
                 : ($balance < -0.01 ? 'دائن: ' . $this->fmt->money(abs($balance)) : 'خالص (0)');
 
-            $details = ["{$icon} {$balanceText}" . (!empty($customer->phone) ? " · {$customer->phone}" : '')];
+            $details = ["{$icon} {$balanceText}"];
+            if (!empty($customer->phone)) {
+                $details[] = "📞 {$customer->phone}";
+            }
             if ($creditLimit > 0 && $balance > $creditLimit) {
                 $details[] = 'تجاوز الحد (' . $this->fmt->money($creditLimit, false) . ') ⚠️';
             }
@@ -277,10 +283,10 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
             $footer     = $this->fmt->italic("يوجد {$clearCount} صيدليات أخرى حسابها خالص.");
         }
 
-        return $this->fmt->joinSections([
+        return $this->fmt->card([
             implode("\n", $headerLines),
             implode("\n", $summaryLines),
-            implode("\n", $blocks),
+            $this->fmt->itemList($blocks),
             $footer,
         ]);
     }
@@ -308,9 +314,9 @@ class RepCustomersQueryHandler implements QueryHandlerInterface
             ]);
         }
 
-        return $this->fmt->joinSections([
+        return $this->fmt->card([
             $this->fmt->header('🏥', 'مديونيات المناديب'),
-            implode("\n", $blocks),
+            $this->fmt->itemList($blocks),
             "الإجمالي: {$grandCustomers} صيدلية · " . $this->fmt->bold($this->fmt->money($grandDebt)),
             'لتفاصيل مندوب: ' . $this->fmt->code('صيدليات المندوب [الاسم]'),
         ]);

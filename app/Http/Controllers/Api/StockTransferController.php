@@ -250,11 +250,18 @@ class StockTransferController extends Controller
     }
 
     /**
-     * قصر التعديل والحذف للمستخدم المقيّد على التحويلات الصادرة من نطاقه فقط
+     * قصر التعديل والحذف للمستخدم المقيّد على المسودات الصادرة من نطاقه فقط ومنعهما بعد تأكيد الاستلام
      */
     private function assertUserCanMutateTransfer(Request $request, StockTransfer $stockTransfer): void
     {
-        if (!$this->transferService->userOwnsTransferSource($request->user(), $stockTransfer)) {
+        $user = $request->user();
+        $scope = $this->transferService->resolveUserTransferScope($user);
+
+        if (!$scope['is_unscoped'] && $stockTransfer->isConfirmed()) {
+            abort(403, 'لا يمكن تعديل أو حذف سند تحويل بعد تأكيد استلامه؛ يرجى إنشاء تحويل عكسي أو سند تحويل جديد.');
+        }
+
+        if (!$this->transferService->userOwnsTransferSource($user, $stockTransfer)) {
             abort(403, 'عفواً، لا يمكنك تعديل أو حذف سند تحويل صادر من مخزن أو فرع آخر.');
         }
     }

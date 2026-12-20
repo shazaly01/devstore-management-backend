@@ -63,18 +63,25 @@ class TopDebtorsQueryHandler implements QueryHandlerInterface
             foreach ($customers as $index => $customer) {
                 $balance    = (float) $customer->current_balance;
                 $totalDebt += $balance;
-                $detail     = $this->fmt->bold($this->fmt->money($balance));
+                $details    = [$this->fmt->bold($this->fmt->money($balance))];
                 if (!empty($customer->phone)) {
-                    $detail .= " · {$customer->phone}";
+                    $details[] = "📞 {$customer->phone}";
                 }
 
-                $listLines[] = $this->fmt->numbered($index + 1, (string) $customer->name, [$detail]);
+                $listLines[] = $this->fmt->numbered($index + 1, (string) $customer->name, $details);
             }
 
-            return $this->fmt->joinSections([
-                $this->fmt->header('👥', 'أعلى 10 عملاء مدينين'),
-                implode("\n", $listLines),
-                'الإجمالي الموضح: ' . $this->fmt->bold($this->fmt->money($totalDebt)),
+            $count = $customers->count();
+            $title = match ($count) {
+                1       => 'عميل مدين واحد',
+                2       => 'عميلان مدينان',
+                default => "أعلى {$count} عملاء مدينين",
+            };
+
+            return $this->fmt->card([
+                $this->fmt->header('👥', $title),
+                $this->fmt->itemList($listLines),
+                '💰 ' . $this->fmt->bold('الإجمالي الموضح: ' . $this->fmt->money($totalDebt)),
                 $scopedWarning !== null ? $this->fmt->italic($scopedWarning) : null,
             ]);
         } catch (Throwable $e) {

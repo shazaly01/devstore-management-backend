@@ -60,7 +60,7 @@ class SalesQueryHandler implements QueryHandlerInterface
                     ? "{$periodConfig['title']} · {$scopeLabel}"
                     : $periodConfig['title'];
 
-                return $this->fmt->joinSections([
+                return $this->fmt->card([
                     $this->fmt->header('📊', 'تقرير المبيعات', $subtitle),
                     'لا توجد فواتير مبيعات مؤكدة في هذه الفترة.',
                     "جرّب: " . $this->fmt->code('مبيعات اليوم') . ' أو ' . $this->fmt->code('مبيعات هذا الشهر'),
@@ -107,7 +107,7 @@ class SalesQueryHandler implements QueryHandlerInterface
                 }
             }
 
-            return $this->fmt->joinSections($sections);
+            return $this->fmt->card($sections);
         } catch (Throwable $e) {
             Log::error('SalesQueryHandler Error: ' . $e->getMessage());
 

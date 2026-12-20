@@ -710,6 +710,28 @@ class StockTransferTest extends TestCase
         $this->assertEquals(10.0, (float) ItemStock::where('item_id', $product['item']->id)->where('store_id', $this->storeA->id)->value('current_quantity'));
         $this->assertEquals(15.0, (float) ItemStock::where('item_id', $product['item']->id)->where('store_id', $this->storeB->id)->value('current_quantity'));
 
+        // 2ب. بعد تأكيد الاستلام: لا يستطيع المرسل المقيّد تعديل السند أو حذفه حتى لو كان يملك صلاحيتي update و delete
+        Sanctum::actingAs($senderStoreUser, ['*']);
+        $senderViewConfirmed = $this->getJson("/api/stock-transfers/{$draftId}")->assertOk();
+        $this->assertFalse($senderViewConfirmed->json('data.can_edit'));
+        $this->assertFalse($senderViewConfirmed->json('data.can_delete'));
+        $this->assertFalse($senderViewConfirmed->json('data.can_confirm'));
+
+        $this->putJson("/api/stock-transfers/{$draftId}", [
+            'transfer_date' => '2026-12-20',
+            'from_store_id' => $this->storeA->id,
+            'to_store_id'   => $this->storeB->id,
+            'status'        => StockTransfer::STATUS_CONFIRMED,
+            'items'         => [
+                ['item_id' => $product['item']->id, 'item_unit_id' => $product['piece']->id, 'quantity' => 2],
+            ],
+        ])->assertForbidden();
+
+        $this->deleteJson("/api/stock-transfers/{$draftId}")->assertForbidden();
+
+        // 2ج. العودة لمستخدم مركز التكلفة (فرع ب) لبقية السيناريو
+        Sanctum::actingAs($receiverCcUser, ['*']);
+
         // 3. مستخدم مركز التكلفة (فرع ب) يستطيع التحويل المباشر بين مخزنين داخل نفس مركز تكلفته (storeB -> storeB2)
         $internalRes = $this->postJson('/api/stock-transfers', [
             'transfer_date' => '2026-12-20',
@@ -722,6 +744,8 @@ class StockTransferTest extends TestCase
         ])->assertCreated();
 
         $this->assertSame(StockTransfer::STATUS_CONFIRMED, $internalRes->json('data.status'));
+        $this->assertFalse($internalRes->json('data.can_edit'));
+        $this->assertFalse($internalRes->json('data.can_delete'));
         $this->assertEquals(11.0, (float) ItemStock::where('item_id', $product['item']->id)->where('store_id', $this->storeB->id)->value('current_quantity'));
         $this->assertEquals(4.0, (float) ItemStock::where('item_id', $product['item']->id)->where('store_id', $storeB2->id)->value('current_quantity'));
 

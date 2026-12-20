@@ -998,7 +998,9 @@ class StockTransferService
     }
 
     /**
-     * التحقق من حق المستخدم في تعديل السند (المرسل أو المدير غير المقيّد مع صلاحية Policy)
+     * التحقق من حق المستخدم في تعديل السند:
+     * - السند المؤكد مقفل نهائياً على المستخدمين المقيّدين بمخزن أو مركز تكلفة (يعالج الخطأ بتحويل عكسي أو جديد).
+     * - المدير غير المقيّد يحتفظ بإمكانية التعديل عبر صلاحية Policy.
      */
     public function userCanEditTransfer(?User $user, StockTransfer $transfer): bool
     {
@@ -1006,15 +1008,27 @@ class StockTransferService
             return false;
         }
 
+        $scope = $this->resolveUserTransferScope($user);
+        if (!$scope['is_unscoped'] && $transfer->isConfirmed()) {
+            return false;
+        }
+
         return $this->userOwnsTransferSource($user, $transfer);
     }
 
     /**
-     * التحقق من حق المستخدم في حذف السند (المرسل أو المدير غير المقيّد مع صلاحية Policy)
+     * التحقق من حق المستخدم في حذف السند:
+     * - السند المؤكد مقفل نهائياً على المستخدمين المقيّدين بمخزن أو مركز تكلفة.
+     * - المدير غير المقيّد يحتفظ بإمكانية الحذف عبر صلاحية Policy.
      */
     public function userCanDeleteTransfer(?User $user, StockTransfer $transfer): bool
     {
         if (!$user || !$user->can('delete', $transfer)) {
+            return false;
+        }
+
+        $scope = $this->resolveUserTransferScope($user);
+        if (!$scope['is_unscoped'] && $transfer->isConfirmed()) {
             return false;
         }
 

@@ -43,11 +43,12 @@ class StockTransferResource extends JsonResource
         $canConfirm = $user
             ? ($this->isDraft() && $user->can('confirm', $this->resource) && $isIncoming)
             : false;
+        $canMutateByState = $isUnscoped || $this->isDraft();
         $canEdit = $user
-            ? ($user->can('update', $this->resource) && $isOutgoing)
+            ? ($user->can('update', $this->resource) && $isOutgoing && $canMutateByState)
             : false;
         $canDelete = $user
-            ? ($user->can('delete', $this->resource) && $isOutgoing)
+            ? ($user->can('delete', $this->resource) && $isOutgoing && $canMutateByState)
             : false;
 
         return [

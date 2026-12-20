@@ -474,7 +474,6 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         $totalItemLines = count($itemSummaries);
         $isCompact      = !$forceFullSummary && $totalItemLines > 12;
         $displayLines   = $isCompact ? array_slice($itemSummaries, -5, 5, true) : $itemSummaries;
-        $itemGap        = count($displayLines) <= 6 ? "\n\n" : "\n";
 
         $hasFuzzyOrAlt = false;
         foreach ($itemSummaries as $checkLine) {
@@ -484,18 +483,20 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
             }
         }
 
-        $out = "🧾 *معاينة مسودة فاتورة مبيعات*\n";
-        $out .= "{$customer->name} · {$paymentLabel}\n";
+        $headerLines = [
+            $this->fmt->header('🧾', 'معاينة مسودة فاتورة مبيعات', "{$customer->name} · {$paymentLabel}"),
+        ];
         if (!empty($customerAlternatives)) {
-            $out .= 'مشابه: ' . implode('، ', $customerAlternatives) . "\n";
+            $headerLines[] = 'مشابه: ' . implode('، ', $customerAlternatives);
         }
         if ($transcript !== '' && ($hasFuzzyOrAlt || !empty($unmatchedItems))) {
-            $out .= '🗣️ ' . $this->fmt->italic($transcript) . "\n";
+            $headerLines[] = '🗣️ ' . $this->fmt->italic($transcript);
         }
 
+        $bodyLines = [];
         if ($isCompact) {
             $hiddenCount = $totalItemLines - count($displayLines);
-            $out .= "\n" . $this->fmt->italic("...{$hiddenCount} أصناف سابقة") . ' · أرسل ' . $this->fmt->code('ملخص') . " للكل\n";
+            $bodyLines[] = $this->fmt->italic("...{$hiddenCount} أصناف سابقة") . ' · أرسل ' . $this->fmt->code('ملخص') . ' للكل';
         }
 
         $blocks = [];
@@ -522,16 +523,17 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
             $blocks[] = $this->fmt->numbered($num, (string) $line['name'], $details);
         }
 
-        $out .= "\n" . implode($itemGap, $blocks) . "\n\n";
-        $out .= '💰 ' . $this->fmt->bold('الإجمالي: ' . number_format($subtotal, 0) . " {$currency}");
-        $out .= "\n" . $this->fmt->italic('يمكن للمحاسب تعديل المسودة قبل الاعتماد.');
+        $bodyLines[] = $this->fmt->itemList($blocks);
 
+        $totalSection = '💰 ' . $this->fmt->bold('الإجمالي: ' . number_format($subtotal, 0) . " {$currency}")
+            . "\n" . $this->fmt->italic('يمكن للمحاسب تعديل المسودة قبل الاعتماد.');
+
+        $alertLines = [];
         if (!empty($unmatchedItems)) {
-            $out .= "\n\n⚠️ *غير مطابقة*: " . implode('، ', $unmatchedItems);
+            $alertLines[] = '⚠️ *غير مطابقة*: ' . implode('، ', $unmatchedItems);
         }
-
         if ($creditWarning !== null) {
-            $out .= "\n\n🚨 *تنبيه ائتمان*: {$creditWarning}";
+            $alertLines[] = "🚨 *تنبيه ائتمان*: {$creditWarning}";
         }
 
         $aiMode        = strtolower(trim((string) config('services.whatsapp_ai.mode', 'deepseek')));
@@ -542,10 +544,15 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
             $hints[] = $this->fmt->code('مشتريات');
         }
 
-        $out .= "\n\n✅ *تأكيد*  |  ❎ *إلغاء*\n";
-        $out .= implode(' · ', $hints);
+        $actionSection = "✅ *تأكيد*  |  ❎ *إلغاء*\n" . implode(' · ', $hints);
 
-        return trim($out);
+        return $this->fmt->card([
+            implode("\n", $headerLines),
+            implode("\n", $bodyLines),
+            $totalSection,
+            !empty($alertLines) ? implode("\n", $alertLines) : null,
+            $actionSection,
+        ]);
     }
 
     protected function formatSuccessMessage(
@@ -563,10 +570,6 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
             'credit' => 'آجل',
         ];
         $paymentLabel = $paymentLabels[$paymentType] ?? $paymentType;
-        $itemGap      = count($itemSummaries) <= 6 ? "\n\n" : "\n";
-
-        $out = "✅ *تم إنشاء مسودة فاتورة مبيعات بنجاح*\n";
-        $out .= "#{$sale->invoice_number} · {$customer->name} · {$paymentLabel}\n";
 
         $blocks = [];
         foreach ($itemSummaries as $idx => $line) {
@@ -587,20 +590,22 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
             $blocks[] = $this->fmt->numbered($num, (string) $line['name'], $details);
         }
 
-        $out .= "\n" . implode($itemGap, $blocks) . "\n\n";
-        $out .= '💰 ' . $this->fmt->bold('الإجمالي: ' . number_format((float) $sale->grand_total, 0) . " {$currency}");
-
+        $alertLines = [];
         if (!empty($unmatchedItems)) {
-            $out .= "\n\n⚠️ *غير مطابقة*: " . implode('، ', $unmatchedItems);
+            $alertLines[] = '⚠️ *غير مطابقة*: ' . implode('، ', $unmatchedItems);
         }
-
         if ($creditWarning !== null) {
-            $out .= "\n\n🚨 *تنبيه ائتمان*: {$creditWarning}";
+            $alertLines[] = "🚨 *تنبيه ائتمان*: {$creditWarning}";
         }
 
-        $out .= "\n\n" . $this->fmt->italic('مسودة بانتظار اعتماد المحاسب — بدون خصم مخزون أو قيد مالي.');
-
-        return trim($out);
+        return $this->fmt->card([
+            $this->fmt->header('✅', 'تم إنشاء مسودة فاتورة مبيعات بنجاح', "{$customer->name} · {$paymentLabel}"),
+            'رقم المسودة: ' . $this->fmt->code((string) $sale->invoice_number),
+            $this->fmt->itemList($blocks),
+            '💰 ' . $this->fmt->bold('الإجمالي: ' . number_format((float) $sale->grand_total, 0) . " {$currency}"),
+            !empty($alertLines) ? implode("\n", $alertLines) : null,
+            $this->fmt->italic('مسودة بانتظار اعتماد المحاسب — بدون خصم مخزون أو قيد مالي.'),
+        ]);
     }
 
     /**

@@ -55,7 +55,7 @@ class ExpensesQueryHandler implements QueryHandlerInterface
             $data = $this->queryExpensesData($periodConfig['start_date'], $periodConfig['end_date'], $costCenterIds);
 
             if ($data['total_amount'] <= 0) {
-                return $this->fmt->joinSections([
+                return $this->fmt->card([
                     $this->fmt->header('💸', 'تقرير المصروفات', $subtitle),
                     'لا توجد سندات صرف أو مصروفات مسجلة في هذه الفترة.',
                 ]);
@@ -96,7 +96,7 @@ class ExpensesQueryHandler implements QueryHandlerInterface
                 $sections[] = implode("\n", $ccLines);
             }
 
-            return $this->fmt->joinSections($sections);
+            return $this->fmt->card($sections);
         } catch (Throwable $e) {
             Log::error('ExpensesQueryHandler Error: ' . $e->getMessage());
 

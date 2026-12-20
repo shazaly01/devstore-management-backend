@@ -93,7 +93,7 @@ class LiquidityQueryHandler implements QueryHandlerInterface
                 }
             }
 
-            return $this->fmt->joinSections([
+            return $this->fmt->card([
                 $this->fmt->header('💰', 'موقف السيولة النقدية'),
                 implode("\n", $treasuryLines),
                 implode("\n", $bankLines),

@@ -144,6 +144,6 @@ class HelpQueryHandler implements QueryHandlerInterface
 
         $sections[] = $this->fmt->italic('اكتب طلبك بصيغتك المعتادة وسأجيبك فوراً.');
 
-        return $this->fmt->joinSections($sections);
+        return $this->fmt->card($sections);
     }
 }

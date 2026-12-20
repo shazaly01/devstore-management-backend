@@ -141,7 +141,7 @@ class ItemBatchReportQueryHandler implements QueryHandlerInterface
             return '❌ لم يتم العثور على تشغيلة مطابقة للرقم: ' . $this->fmt->code($normalized);
         }
 
-        $sections = [$this->fmt->header('🏷️', 'تقرير التشغيلة', $normalized)];
+        $batchCards = [];
 
         foreach ($batches as $batch) {
             /** @var ItemBatch $batch */
@@ -152,7 +152,7 @@ class ItemBatchReportQueryHandler implements QueryHandlerInterface
             $badge      = $this->resolveBatchStatusBadge($batch, $warningDays, $today);
 
             $lines = [
-                $this->fmt->bold((string) $item->name),
+                '▫️ ' . $this->fmt->bold((string) $item->name),
                 'الباتش: ' . $this->fmt->code((string) $batch->batch_number),
                 'المتوفر: ' . $this->fmt->bold($breakdown),
                 "الصلاحية: {$expiryDate} · {$badge}",
@@ -169,10 +169,13 @@ class ItemBatchReportQueryHandler implements QueryHandlerInterface
                 $lines[]   = 'القيمة: ' . $this->fmt->bold($this->fmt->money($totalCost));
             }
 
-            $sections[] = implode("\n", $lines);
+            $batchCards[] = implode("\n", $lines);
         }
 
-        return $this->fmt->joinSections($sections);
+        return $this->fmt->card([
+            $this->fmt->header('🏷️', 'تقرير التشغيلة', $normalized),
+            $this->fmt->itemList($batchCards),
+        ]);
     }
 
     /**
@@ -299,11 +302,11 @@ class ItemBatchReportQueryHandler implements QueryHandlerInterface
 
                 $num     = $idx + 1;
                 $lines[] = "{$num}. " . $this->fmt->code((string) $batch->batch_number) . ' — ' . $this->fmt->bold($qtyText);
-                $lines[] = "   {$meta}";
+                $lines[] = $meta;
 
                 if ($canViewCosts && (float) $batch->unit_cost > 0) {
                     $lineCost = round((float) $batch->current_quantity * (float) $batch->unit_cost, 2);
-                    $lines[]  = '   تكلفة: ' . $this->fmt->money($lineCost);
+                    $lines[]  = 'تكلفة: ' . $this->fmt->money($lineCost);
                 }
             }
 
@@ -315,7 +318,10 @@ class ItemBatchReportQueryHandler implements QueryHandlerInterface
             $sections[] = implode("\n", $lines);
         }
 
-        return $this->fmt->joinSections($sections);
+        return $this->fmt->card([
+            $this->fmt->header('📦', 'تشغيلات الصنف', $subtitle),
+            $this->fmt->itemList(array_slice($sections, 1)),
+        ]);
     }
 
     /**
@@ -420,10 +426,10 @@ class ItemBatchReportQueryHandler implements QueryHandlerInterface
             $footer = "توجد {$remaining} تشغيلات أخرى.\nللتفاصيل أرسل: " . $this->fmt->code('باتشات [اسم الصنف]') . ' أو ' . $this->fmt->code('الباتشات المنتهية');
         }
 
-        return $this->fmt->joinSections([
+        return $this->fmt->card([
             $this->fmt->header($emoji, $title, $scopeLabel),
             implode("\n", $summaryLines),
-            implode("\n", $listLines),
+            $this->fmt->itemList($listLines),
             $footer,
         ]);
     }

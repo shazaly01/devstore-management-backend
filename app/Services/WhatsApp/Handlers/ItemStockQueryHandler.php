@@ -73,11 +73,11 @@ class ItemStockQueryHandler implements QueryHandlerInterface
                 ]);
             }
 
-            $subtitle = $scopeLabel !== null ? "{$search} · {$scopeLabel}" : $search;
-            $sections = [$this->fmt->header('📦', 'المخزون والأسعار', $subtitle)];
+            $subtitle  = $scopeLabel !== null ? "{$search} · {$scopeLabel}" : $search;
+            $itemCards = [];
 
             foreach ($results['items'] as $item) {
-                $lines = [$this->fmt->bold((string) $item['name'])];
+                $lines = ['▫️ ' . $this->fmt->bold((string) $item['name'])];
 
                 if ($item['price'] !== null && $item['price'] > 0) {
                     $lines[] = 'السعر: ' . $this->fmt->bold($this->fmt->money((float) $item['price'])) . " / {$item['base_unit_name']}";
@@ -96,17 +96,22 @@ class ItemStockQueryHandler implements QueryHandlerInterface
                     $lines[] = $batchBlock;
                 }
 
-                $sections[] = implode("\n", $lines);
+                $itemCards[] = implode("\n", $lines);
             }
 
+            $footer = null;
             if (!empty($results['has_more'])) {
                 $more = $results['total_count'] - $results['items']->count();
                 if ($more > 0) {
-                    $sections[] = $this->fmt->italic("توجد {$more} أصناف أخرى مطابقة — حدد الاسم بدقة أكثر.");
+                    $footer = $this->fmt->italic("توجد {$more} أصناف أخرى مطابقة — حدد الاسم بدقة أكثر.");
                 }
             }
 
-            return $this->fmt->joinSections($sections);
+            return $this->fmt->card([
+                $this->fmt->header('📦', 'المخزون والأسعار', $subtitle),
+                $this->fmt->itemList($itemCards),
+                $footer,
+            ]);
         } catch (Throwable $e) {
             Log::error('ItemStockQueryHandler Error: ' . $e->getMessage());
 
@@ -399,7 +404,7 @@ class ItemStockQueryHandler implements QueryHandlerInterface
             }
 
             $lines[] = "{$num}. " . $this->fmt->code((string) $batch['batch_number']) . " — {$batch['breakdown']}";
-            $lines[] = "   {$meta}";
+            $lines[] = $meta;
         }
 
         $extra = (int) ($item['extra_batches_count'] ?? 0);

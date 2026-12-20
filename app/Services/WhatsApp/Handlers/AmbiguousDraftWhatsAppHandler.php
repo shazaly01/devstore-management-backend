@@ -121,9 +121,9 @@ class AmbiguousDraftWhatsAppHandler implements QueryHandlerInterface
             ]);
         }
 
-        $itemCount      = count($rawItems);
-        $transcript     = trim((string) ($parsedIntent['transcript'] ?? ''));
-        $headerLines    = ['📦 ' . $this->fmt->bold("تم استخراج {$itemCount} صنف/أصناف")];
+        $itemCount   = count($rawItems);
+        $transcript  = trim((string) ($parsedIntent['transcript'] ?? ''));
+        $headerLines = [$this->fmt->header('📦', "تم استخراج {$itemCount} صنف/أصناف")];
         if ($transcript !== '') {
             $headerLines[] = '🗣️ ' . $this->fmt->italic($transcript);
         }
@@ -131,7 +131,7 @@ class AmbiguousDraftWhatsAppHandler implements QueryHandlerInterface
             $headerLines[] = "الاسم الظاهر: {$partySearch}";
         }
 
-        return $this->fmt->joinSections([
+        return $this->fmt->card([
             implode("\n", $headerLines),
             "هل هذه الفاتورة:\n1. *مبيعات* (لعميل)\n2. *مشتريات* (من مورد)",
             "أرسل النوع والطرف معاً مثل:\n• " . $this->fmt->code('مشتريات شركة النيل آجل') . "\n• " . $this->fmt->code('مبيعات صيدلية الأمل كاش') . "\nأو أرسل " . $this->fmt->code('1') . ' / ' . $this->fmt->code('2') . ' أو ' . $this->fmt->code('إلغاء'),

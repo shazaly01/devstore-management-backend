@@ -11,6 +11,7 @@ use App\Models\JournalEntryLine;
 use App\Models\Purchase;
 use App\Models\Sale;
 use App\Models\SaleItem;
+use App\Models\Store;
 use App\Models\Supplier;
 use App\Models\Treasury;
 use Carbon\Carbon;
@@ -42,19 +43,35 @@ class DashboardService
             ? min(3650, (int) $filters['expiry_days'])
             : 30;
 
+        // نطاق مراكز التكلفة والمخازن التابعة لها (null عند عرض كل المراكز للمدير غير المقيّد)
+        $costCenterIds = isset($filters['cost_center_ids']) && is_array($filters['cost_center_ids'])
+            ? array_values(array_unique(array_map('intval', $filters['cost_center_ids'])))
+            : null;
+
+        $costCenterStoreIds = array_key_exists('cost_center_store_ids', $filters) && is_array($filters['cost_center_store_ids'])
+            ? array_values(array_unique(array_map('intval', $filters['cost_center_store_ids'])))
+            : ($costCenterIds !== null
+                ? (empty($costCenterIds)
+                    ? []
+                    : Store::whereIn('cost_center_id', $costCenterIds)
+                        ->pluck('id')
+                        ->map(fn ($id) => (int) $id)
+                        ->all())
+                : null);
+
         // حساب الفترة السابقة المساوية في المدة للمقارنة ونسب النمو
         $daysCount = $fromDate->copy()->startOfDay()->diffInDays($toDate->copy()->startOfDay()) + 1;
         $prevToDate = $fromDate->copy()->subDay()->endOfDay();
         $prevFromDate = $prevToDate->copy()->subDays($daysCount - 1)->startOfDay();
 
         // 1. الأصناف الأكثر مبيعاً، تنبيهات حد الطلب، الأصناف قريبة الانتهاء، وأحجام الفواتير
-        $topSellingItems = $this->getTopSellingItems($fromDate, $toDate);
-        $reorderItems = $this->getReorderLevelItems();
-        $expiringItems = $this->getExpiringItems($expiryDays);
-        $operationalStats = $this->getOperationalStats($fromDate, $toDate);
+        $topSellingItems = $this->getTopSellingItems($fromDate, $toDate, $costCenterIds);
+        $reorderItems = $this->getReorderLevelItems($costCenterStoreIds);
+        $expiringItems = $this->getExpiringItems($expiryDays, $costCenterStoreIds);
+        $operationalStats = $this->getOperationalStats($fromDate, $toDate, $costCenterIds);
 
         // 2. بيانات الرسم البياني للمبيعات والمشتريات وطرق التحصيل خلال الفترة
-        $salesAnalytics = $this->buildSalesAndPurchasesAnalytics($fromDate, $toDate, $daysCount);
+        $salesAnalytics = $this->buildSalesAndPurchasesAnalytics($fromDate, $toDate, $daysCount, $costCenterIds);
 
         // 3. حساب صافي الأرباح المحاسبية (الفترة الحالية والسابقة والسلسلة الزمنية)
         $profitAnalytics = $this->buildProfitAnalytics(
@@ -63,18 +80,19 @@ class DashboardService
             $prevFromDate,
             $prevToDate,
             $salesAnalytics['bucket_keys'],
-            $salesAnalytics['is_monthly']
+            $salesAnalytics['is_monthly'],
+            $costCenterIds
         );
 
         // 4. إجماليات الفترة السابقة للمبيعات والمشتريات لحساب نسب النمو
-        $prevNetSales = $this->calculatePeriodNetSales($prevFromDate, $prevToDate);
-        $prevNetPurchases = $this->calculatePeriodNetPurchases($prevFromDate, $prevToDate);
+        $prevNetSales = $this->calculatePeriodNetSales($prevFromDate, $prevToDate, $costCenterIds);
+        $prevNetPurchases = $this->calculatePeriodNetPurchases($prevFromDate, $prevToDate, $costCenterIds);
 
-        // 5. السيولة المتاحة والأرصدة التراكمية اللحظية
-        $liquidityStats = $this->getLiquidityAndBalances();
+        // 5. السيولة المتاحة والأرصدة التراكمية اللحظية (أو صافي الحركة النقدية والذمم المسندة للمركز)
+        $liquidityStats = $this->getLiquidityAndBalances($fromDate, $toDate, $costCenterIds, $costCenterStoreIds);
 
         // 6. عدادات التنبيهات الإجرائية العاجلة
-        $alerts = $this->buildOperationalAlerts(count($reorderItems), count($expiringItems));
+        $alerts = $this->buildOperationalAlerts(count($reorderItems), count($expiringItems), $costCenterIds);
 
         return [
             'date_range' => [
@@ -128,7 +146,7 @@ class DashboardService
     /**
      * بناء السلاسل الزمنية للمبيعات والمرتجعات والمشتريات وتفصيل التحصيل خلال الفترة
      */
-    private function buildSalesAndPurchasesAnalytics(Carbon $from, Carbon $to, int $daysCount): array
+    private function buildSalesAndPurchasesAnalytics(Carbon $from, Carbon $to, int $daysCount, ?array $costCenterIds = null): array
     {
         $isMonthly = $daysCount > 62;
         $bucketKeys = [];
@@ -174,6 +192,7 @@ class DashboardService
 
         $sales = Sale::confirmed()
             ->whereBetween('invoice_date', [$from, $to])
+            ->when($costCenterIds !== null, fn ($q) => empty($costCenterIds) ? $q->whereRaw('1 = 0') : $q->whereIn('cost_center_id', $costCenterIds))
             ->select($selectColumns)
             ->get();
 
@@ -224,6 +243,7 @@ class DashboardService
         }
 
         $purchases = Purchase::whereBetween('invoice_date', [$from, $to])
+            ->when($costCenterIds !== null, fn ($q) => empty($costCenterIds) ? $q->whereRaw('1 = 0') : $q->whereIn('cost_center_id', $costCenterIds))
             ->select(['invoice_type', 'invoice_date', 'grand_total'])
             ->get();
 
@@ -277,7 +297,8 @@ class DashboardService
         Carbon $prevFrom,
         Carbon $prevTo,
         array $bucketKeys,
-        bool $isMonthly
+        bool $isMonthly,
+        ?array $costCenterIds = null
     ): array {
         $revenueCodes = [Account::CODE_INCOME, Account::CODE_SURPLUS_INCOME];
         $cogsCodes = [Account::CODE_COGS];
@@ -320,6 +341,7 @@ class DashboardService
             ->whereNotIn('journal_entries.type', [JournalEntry::TYPE_OPENING_BALANCE, JournalEntry::TYPE_CLOSING])
             ->whereIn('journal_entry_lines.account_id', $allTargetIds)
             ->whereBetween('journal_entries.entry_date', [$from->toDateString(), $to->toDateString()])
+            ->when($costCenterIds !== null, fn ($q) => empty($costCenterIds) ? $q->whereRaw('1 = 0') : $q->whereIn('journal_entry_lines.cost_center_id', $costCenterIds))
             ->select([
                 'journal_entry_lines.account_id',
                 'journal_entry_lines.debit',
@@ -365,6 +387,7 @@ class DashboardService
             ->whereNotIn('journal_entries.type', [JournalEntry::TYPE_OPENING_BALANCE, JournalEntry::TYPE_CLOSING])
             ->whereIn('journal_entry_lines.account_id', $allTargetIds)
             ->whereBetween('journal_entries.entry_date', [$prevFrom->toDateString(), $prevTo->toDateString()])
+            ->when($costCenterIds !== null, fn ($q) => empty($costCenterIds) ? $q->whereRaw('1 = 0') : $q->whereIn('journal_entry_lines.cost_center_id', $costCenterIds))
             ->select([
                 'journal_entry_lines.account_id',
                 'journal_entry_lines.debit',
@@ -417,10 +440,11 @@ class DashboardService
     /**
      * حساب صافي المبيعات لفترة محددة
      */
-    private function calculatePeriodNetSales(Carbon $from, Carbon $to): float
+    private function calculatePeriodNetSales(Carbon $from, Carbon $to, ?array $costCenterIds = null): float
     {
         $result = Sale::confirmed()
             ->whereBetween('invoice_date', [$from, $to])
+            ->when($costCenterIds !== null, fn ($q) => empty($costCenterIds) ? $q->whereRaw('1 = 0') : $q->whereIn('cost_center_id', $costCenterIds))
             ->selectRaw("SUM(CASE WHEN invoice_type = 'sale' THEN grand_total ELSE -grand_total END) as net_sales")
             ->first();
 
@@ -430,9 +454,10 @@ class DashboardService
     /**
      * حساب صافي المشتريات لفترة محددة
      */
-    private function calculatePeriodNetPurchases(Carbon $from, Carbon $to): float
+    private function calculatePeriodNetPurchases(Carbon $from, Carbon $to, ?array $costCenterIds = null): float
     {
         $result = Purchase::whereBetween('invoice_date', [$from, $to])
+            ->when($costCenterIds !== null, fn ($q) => empty($costCenterIds) ? $q->whereRaw('1 = 0') : $q->whereIn('cost_center_id', $costCenterIds))
             ->selectRaw("SUM(CASE WHEN invoice_type = 'purchase' THEN grand_total ELSE -grand_total END) as net_purchases")
             ->first();
 
@@ -441,16 +466,132 @@ class DashboardService
 
     /**
      * جلب السيولة اللحظية في الخزائن والبنوك وإجمالي ذمم العملاء والموردين وقيمة المخزون
+     * وعند التصفية بمركز تكلفة: يتحول مؤشر السيولة إلى صافي الحركة النقدية للمركز خلال الفترة (خزائن / بنوك)
+     * وتُحتسب ذمم العملاء والموردين وقيمة المخزون من قيود اليومية المسندة للمركز ومخازنه
      */
-    private function getLiquidityAndBalances(): array
-    {
-        $treasuriesBalance = (float) Treasury::where('is_active', true)->sum('current_balance');
-        $banksBalance = (float) Bank::where('is_active', true)->sum('current_balance');
-        $customersReceivables = (float) Customer::where('current_balance', '>', 0)->sum('current_balance');
-        $suppliersPayables = (float) Supplier::where('current_balance', '>', 0)->sum('current_balance');
-        $inventoryValue = (float) (Account::where('code', Account::CODE_INVENTORY)->value('current_balance') ?? 0.0);
+    private function getLiquidityAndBalances(
+        Carbon $from,
+        Carbon $to,
+        ?array $costCenterIds = null,
+        ?array $costCenterStoreIds = null
+    ): array {
+        if ($costCenterIds === null) {
+            $treasuriesBalance = (float) Treasury::where('is_active', true)->sum('current_balance');
+            $banksBalance = (float) Bank::where('is_active', true)->sum('current_balance');
+            $customersReceivables = (float) Customer::where('current_balance', '>', 0)->sum('current_balance');
+            $suppliersPayables = (float) Supplier::where('current_balance', '>', 0)->sum('current_balance');
+            $inventoryValue = (float) (Account::where('code', Account::CODE_INVENTORY)->value('current_balance') ?? 0.0);
+
+            return [
+                'mode'                  => 'actual_balance',
+                'value'                 => round($treasuriesBalance + $banksBalance, 2),
+                'treasuries_balance'    => round($treasuriesBalance, 2),
+                'banks_balance'         => round($banksBalance, 2),
+                'customers_receivables' => round($customersReceivables, 2),
+                'suppliers_payables'    => round($suppliersPayables, 2),
+                'inventory_value'       => round($inventoryValue, 2),
+            ];
+        }
+
+        if (empty($costCenterIds)) {
+            return [
+                'mode'                  => 'period_net_flow',
+                'value'                 => 0.0,
+                'treasuries_balance'    => 0.0,
+                'banks_balance'         => 0.0,
+                'customers_receivables' => 0.0,
+                'suppliers_payables'    => 0.0,
+                'inventory_value'       => 0.0,
+            ];
+        }
+
+        // 1. صافي الحركة النقدية للمركز خلال الفترة (باستبعاد القيود الافتتاحية والإقفال لتجنّب الأرصدة المضلّلة)
+        $treasuryAccountIds = $this->resolveAccountTreeIds([Account::CODE_TREASURY]);
+        $bankAccountIds = $this->resolveAccountTreeIds([Account::CODE_BANKS]);
+        $cashAccountIds = array_values(array_unique(array_merge($treasuryAccountIds, $bankAccountIds)));
+
+        $treasuriesBalance = 0.0;
+        $banksBalance = 0.0;
+
+        if (!empty($cashAccountIds)) {
+            $cashLines = JournalEntryLine::join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
+                ->whereNull('journal_entries.deleted_at')
+                ->whereNotIn('journal_entries.type', [JournalEntry::TYPE_OPENING_BALANCE, JournalEntry::TYPE_CLOSING])
+                ->whereIn('journal_entry_lines.account_id', $cashAccountIds)
+                ->whereBetween('journal_entries.entry_date', [$from->toDateString(), $to->toDateString()])
+                ->tap(fn ($q) => $this->applyCostCenterEntryScope($q, $costCenterIds))
+                ->groupBy('journal_entry_lines.account_id')
+                ->selectRaw('journal_entry_lines.account_id, COALESCE(SUM(journal_entry_lines.debit - journal_entry_lines.credit), 0) as net_flow')
+                ->get();
+
+            foreach ($cashLines as $row) {
+                $accId = (int) $row->account_id;
+                $netFlow = (float) $row->net_flow;
+                if (in_array($accId, $treasuryAccountIds, true)) {
+                    $treasuriesBalance += $netFlow;
+                } elseif (in_array($accId, $bankAccountIds, true)) {
+                    $banksBalance += $netFlow;
+                }
+            }
+        }
+
+        // 2. صافي مديونيات العملاء المسندة للمركز (تتطابق مع ملخص الدفتر المساعد للعملاء)
+        $customerMorphType = (new Customer())->getMorphClass();
+        $customersReceivables = (float) JournalEntryLine::join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
+            ->join('customers', 'journal_entry_lines.sub_ledger_id', '=', 'customers.id')
+            ->whereNull('journal_entries.deleted_at')
+            ->whereNull('customers.deleted_at')
+            ->where(function ($q) use ($customerMorphType) {
+                $q->where('journal_entry_lines.sub_ledger_type', $customerMorphType)
+                  ->orWhere('journal_entry_lines.sub_ledger_type', Customer::class);
+            })
+            ->whereNotNull('journal_entry_lines.sub_ledger_id')
+            ->tap(fn ($q) => $this->applyCostCenterEntryScope($q, $costCenterIds))
+            ->groupBy('journal_entry_lines.sub_ledger_id')
+            ->selectRaw('COALESCE(SUM(journal_entry_lines.debit - journal_entry_lines.credit), 0) as balance')
+            ->get()
+            ->sum(fn ($row) => max(0.0, (float) $row->balance));
+
+        // 3. صافي مستحقات الموردين المسندة للمركز (طبيعة دائنة)
+        $supplierMorphType = (new Supplier())->getMorphClass();
+        $suppliersPayables = (float) JournalEntryLine::join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
+            ->join('suppliers', 'journal_entry_lines.sub_ledger_id', '=', 'suppliers.id')
+            ->whereNull('journal_entries.deleted_at')
+            ->whereNull('suppliers.deleted_at')
+            ->where(function ($q) use ($supplierMorphType) {
+                $q->where('journal_entry_lines.sub_ledger_type', $supplierMorphType)
+                  ->orWhere('journal_entry_lines.sub_ledger_type', Supplier::class);
+            })
+            ->whereNotNull('journal_entry_lines.sub_ledger_id')
+            ->tap(fn ($q) => $this->applyCostCenterEntryScope($q, $costCenterIds))
+            ->groupBy('journal_entry_lines.sub_ledger_id')
+            ->selectRaw('COALESCE(SUM(journal_entry_lines.credit - journal_entry_lines.debit), 0) as balance')
+            ->get()
+            ->sum(fn ($row) => max(0.0, (float) $row->balance));
+
+        // 4. قيمة المخزون الدفترية للمخازن التابعة للمركز فقط
+        $inventoryValue = 0.0;
+        if (!empty($costCenterStoreIds)) {
+            $inventoryAccountIds = $this->resolveAccountTreeIds([Account::CODE_INVENTORY]);
+            if (!empty($inventoryAccountIds)) {
+                $storeMorphType = (new Store())->getMorphClass();
+                $inventoryTotals = JournalEntryLine::join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
+                    ->whereNull('journal_entries.deleted_at')
+                    ->whereIn('journal_entry_lines.account_id', $inventoryAccountIds)
+                    ->where(function ($q) use ($storeMorphType) {
+                        $q->where('journal_entry_lines.sub_ledger_type', $storeMorphType)
+                          ->orWhere('journal_entry_lines.sub_ledger_type', Store::class);
+                    })
+                    ->whereIn('journal_entry_lines.sub_ledger_id', $costCenterStoreIds)
+                    ->selectRaw('COALESCE(SUM(journal_entry_lines.debit - journal_entry_lines.credit), 0) as balance')
+                    ->first();
+
+                $inventoryValue = (float) ($inventoryTotals->balance ?? 0.0);
+            }
+        }
 
         return [
+            'mode'                  => 'period_net_flow',
             'value'                 => round($treasuriesBalance + $banksBalance, 2),
             'treasuries_balance'    => round($treasuriesBalance, 2),
             'banks_balance'         => round($banksBalance, 2),
@@ -461,15 +602,73 @@ class DashboardService
     }
 
     /**
+     * تقييد سطور دفتر اليومية بمركز التكلفة مباشرة أو عبر انتماء القيد نفسه لمركز التكلفة
+     * لضمان التقاط سطور الخزائن والبنوك والعملاء والموردين التي تحمل cost_center_id = NULL
+     *
+     * @param  array<int, int>  $costCenterIds
+     */
+    private function applyCostCenterEntryScope($query, array $costCenterIds): void
+    {
+        if (empty($costCenterIds)) {
+            $query->whereRaw('1 = 0');
+            return;
+        }
+
+        $query->where(function ($outer) use ($costCenterIds) {
+            $outer->whereIn('journal_entry_lines.cost_center_id', $costCenterIds)
+                ->orWhere(function ($nullLine) use ($costCenterIds) {
+                    $nullLine->whereNull('journal_entry_lines.cost_center_id')
+                        ->whereExists(function ($sub) use ($costCenterIds) {
+                            $sub->select(DB::raw(1))
+                                ->from('journal_entry_lines as cc_lines')
+                                ->whereColumn('cc_lines.journal_entry_id', 'journal_entry_lines.journal_entry_id')
+                                ->whereNull('cc_lines.deleted_at')
+                                ->whereIn('cc_lines.cost_center_id', $costCenterIds);
+                        });
+                });
+        });
+    }
+
+    /**
      * تجميع عدادات التنبيهات الإجرائية العاجلة للمدير
      */
-    private function buildOperationalAlerts(int $reorderCount, int $expiringSoonCount): array
+    private function buildOperationalAlerts(int $reorderCount, int $expiringSoonCount, ?array $costCenterIds = null): array
     {
         $overCreditCustomersCount = 0;
         if (Schema::hasColumn('customers', 'credit_limit')) {
-            $overCreditCustomersCount = Customer::where('credit_limit', '>', 0)
-                ->whereColumn('current_balance', '>', 'credit_limit')
-                ->count();
+            if ($costCenterIds === null) {
+                $overCreditCustomersCount = Customer::where('credit_limit', '>', 0)
+                    ->whereColumn('current_balance', '>', 'credit_limit')
+                    ->count();
+            } elseif (!empty($costCenterIds)) {
+                $customerMorphType = (new Customer())->getMorphClass();
+                // عملاء تعاملوا مع المركز وتجاوز رصيدهم الموحّد حد الائتمان (حماية ائتمانية بدون كشف أرصدة الفروع الأخرى)
+                $overCreditCustomersCount = Customer::where('credit_limit', '>', 0)
+                    ->whereColumn('current_balance', '>', 'credit_limit')
+                    ->where(function ($q) use ($costCenterIds, $customerMorphType) {
+                        $q->whereExists(function ($sub) use ($costCenterIds) {
+                            $sub->select(DB::raw(1))
+                                ->from('sales')
+                                ->whereColumn('sales.customer_id', 'customers.id')
+                                ->whereNull('sales.deleted_at')
+                                ->where('sales.status', Sale::STATUS_CONFIRMED)
+                                ->whereIn('sales.cost_center_id', $costCenterIds);
+                        })->orWhereExists(function ($sub) use ($costCenterIds, $customerMorphType) {
+                            $sub->select(DB::raw(1))
+                                ->from('journal_entry_lines')
+                                ->join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
+                                ->whereColumn('journal_entry_lines.sub_ledger_id', 'customers.id')
+                                ->where(function ($typeQuery) use ($customerMorphType) {
+                                    $typeQuery->where('journal_entry_lines.sub_ledger_type', $customerMorphType)
+                                        ->orWhere('journal_entry_lines.sub_ledger_type', Customer::class);
+                                })
+                                ->whereNull('journal_entry_lines.deleted_at')
+                                ->whereNull('journal_entries.deleted_at');
+                            $this->applyCostCenterEntryScope($sub, $costCenterIds);
+                        });
+                    })
+                    ->count();
+            }
         }
 
         return [
@@ -497,7 +696,7 @@ class DashboardService
     /**
      * جلب الأصناف الأكثر مبيعاً خلال الفترة (حسب صافي الكمية بالوحدة الأساسية وإجمالي المبيعات)
      */
-    private function getTopSellingItems(Carbon $from, Carbon $to): array
+    private function getTopSellingItems(Carbon $from, Carbon $to, ?array $costCenterIds = null): array
     {
         return SaleItem::join('sales', 'sale_items.sale_id', '=', 'sales.id')
             ->join('items', 'sale_items.item_id', '=', 'items.id')
@@ -507,6 +706,7 @@ class DashboardService
             ->where('sales.status', Sale::STATUS_CONFIRMED)
             ->whereNull('items.deleted_at')
             ->whereBetween('sales.invoice_date', [$from, $to])
+            ->when($costCenterIds !== null, fn ($q) => empty($costCenterIds) ? $q->whereRaw('1 = 0') : $q->whereIn('sales.cost_center_id', $costCenterIds))
             ->select([
                 'sale_items.item_id',
                 'items.name as item_name',
@@ -540,9 +740,13 @@ class DashboardService
     /**
      * جلب الأصناف التي قاربت صلاحيتها على الانتهاء (أو المنتهية بالفعل) خلال عدد الأيام المحدد
      */
-    private function getExpiringItems(int $expiryDays): array
+    private function getExpiringItems(int $expiryDays, ?array $costCenterStoreIds = null): array
     {
         if (!Schema::hasColumn('items', 'expiry_date')) {
+            return [];
+        }
+
+        if ($costCenterStoreIds !== null && empty($costCenterStoreIds)) {
             return [];
         }
 
@@ -557,6 +761,7 @@ class DashboardService
             ->whereNotNull('items.expiry_date')
             ->where('item_stocks.current_quantity', '>', 0)
             ->whereDate('items.expiry_date', '<=', $thresholdDate)
+            ->when($costCenterStoreIds !== null, fn ($q) => $q->whereIn('item_stocks.store_id', $costCenterStoreIds))
             ->orderBy('items.expiry_date', 'asc')
             ->select([
                 'items.id as item_id',
@@ -588,14 +793,19 @@ class DashboardService
     /**
      * جلب الأصناف التي تجاوزت حد الطلب الفعلي المكون مسبقاً
      */
-    private function getReorderLevelItems(): array
+    private function getReorderLevelItems(?array $costCenterStoreIds = null): array
     {
+        if ($costCenterStoreIds !== null && empty($costCenterStoreIds)) {
+            return [];
+        }
+
         return ItemStock::join('items', 'item_stocks.item_id', '=', 'items.id')
             ->join('stores', 'item_stocks.store_id', '=', 'stores.id')
             ->whereNull('items.deleted_at')
             ->where('items.is_active', true)
             ->where('item_stocks.reorder_level', '>', 0.00)
             ->whereRaw('item_stocks.current_quantity <= item_stocks.reorder_level')
+            ->when($costCenterStoreIds !== null, fn ($q) => $q->whereIn('item_stocks.store_id', $costCenterStoreIds))
             ->orderBy('item_stocks.current_quantity')
             ->select([
                 'items.id as item_id',
@@ -620,12 +830,13 @@ class DashboardService
     /**
      * جلب مؤشرات أحجام فواتير المبيعات والمرتجعات خلال الفترة
      */
-    private function getOperationalStats(Carbon $from, Carbon $to): array
+    private function getOperationalStats(Carbon $from, Carbon $to, ?array $costCenterIds = null): array
     {
         $invoiceCounts = DB::table('sales')
             ->whereNull('deleted_at')
             ->where('status', Sale::STATUS_CONFIRMED)
             ->whereBetween('invoice_date', [$from, $to])
+            ->when($costCenterIds !== null, fn ($q) => empty($costCenterIds) ? $q->whereRaw('1 = 0') : $q->whereIn('cost_center_id', $costCenterIds))
             ->select([
                 DB::raw("COUNT(CASE WHEN invoice_type = 'sale' THEN 1 END) as total_sales_invoices"),
                 DB::raw("COUNT(CASE WHEN invoice_type = 'return' THEN 1 END) as total_return_invoices"),

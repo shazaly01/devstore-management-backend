@@ -204,12 +204,12 @@ class RepStatementQueryHandler implements QueryHandlerInterface
         $perfLines[] = 'إجمالي العمولات: ' . $this->fmt->bold($this->fmt->money((float) $summary['earned_commission']));
         $perfLines[] = 'المصروف/السلف: ' . $this->fmt->money((float) $summary['net_paid_out']);
 
-        return $this->fmt->joinSections([
+        return $this->fmt->card([
             implode("\n", $headerLines),
             implode("\n", $ratesLines),
             implode("\n", $perfLines),
             $this->formatBalanceFooter((float) $summary['current_balance']),
-            'للحركات: ' . $this->fmt->code('كشف حسابي') . ' · للشهر الماضي: ' . $this->fmt->code('عمولاتي الشهر الماضي'),
+            'للحركات: ' . $this->fmt->code('كشف حسابي') . "\nللشهر الماضي: " . $this->fmt->code('عمولاتي الشهر الماضي'),
         ]);
     }
 
@@ -254,7 +254,7 @@ class RepStatementQueryHandler implements QueryHandlerInterface
         }
 
         $visible   = $timeline->take(10);
-        $moveLines = [$this->fmt->bold('آخر الحركات:')];
+        $moveCards = [];
 
         foreach ($visible as $idx => $entry) {
             $shortDate = strlen((string) $entry['date']) >= 10
@@ -263,11 +263,13 @@ class RepStatementQueryHandler implements QueryHandlerInterface
             $delta     = (float) $entry['delta'];
             $icon      = $delta >= 0 ? '🟢' : '🔴';
             $dirLabel  = $delta >= 0 ? 'له' : 'عليه';
-            $ref       = !empty($entry['reference']) ? " #{$entry['reference']}" : '';
+            $ref       = !empty($entry['reference']) ? ' · ' . $this->fmt->code((string) $entry['reference']) : '';
             $party     = !empty($entry['party']) && $entry['party'] !== '-' ? " · {$entry['party']}" : '';
 
-            $moveLines[] = ($idx + 1) . ". {$entry['label']}{$ref}";
-            $moveLines[] = "   {$icon} {$dirLabel}: " . $this->fmt->bold($this->fmt->money(abs($delta))) . " · {$shortDate}{$party}";
+            $moveCards[] = $this->fmt->numbered($idx + 1, "{$entry['label']}", [
+                "{$icon} {$dirLabel}: " . $this->fmt->bold($this->fmt->money(abs($delta))),
+                "{$shortDate}{$ref}{$party}",
+            ]);
         }
 
         $remaining = $timeline->count() - $visible->count();
@@ -275,10 +277,10 @@ class RepStatementQueryHandler implements QueryHandlerInterface
             ? $this->fmt->italic("توجد {$remaining} حركات أقدم ضمن هذه الفترة في النظام.")
             : null;
 
-        return $this->fmt->joinSections([
+        return $this->fmt->card([
             implode("\n", $headerLines),
             implode("\n", $summaryLines),
-            implode("\n", $moveLines),
+            $this->fmt->itemList($moveCards),
             $footer,
         ]);
     }
@@ -327,9 +329,9 @@ class RepStatementQueryHandler implements QueryHandlerInterface
             'صافي الأرصدة: ' . $this->fmt->bold($this->fmt->money($totalBalance)),
         ]);
 
-        return $this->fmt->joinSections([
+        return $this->fmt->card([
             $this->fmt->header('💼', 'أداء ومستحقات المناديب', $dateRange['title']),
-            implode("\n", $blocks),
+            $this->fmt->itemList($blocks),
             $totals,
             'لتفاصيل مندوب: ' . $this->fmt->code('كشف حساب المندوب [الاسم]'),
         ]);

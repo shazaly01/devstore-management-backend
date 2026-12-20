@@ -144,17 +144,18 @@ class LatestInvoiceQueryHandler implements QueryHandlerInterface
     {
         $customerName  = $sale->customer->name ?? $sale->customer_name_text ?? 'عميل نقدي';
         $customerPhone = $sale->customer->phone ?? null;
-        $invoiceDate   = $sale->invoice_date
-            ? Carbon::parse($sale->invoice_date)->format('Y/m/d h:i A')
-            : Carbon::parse($sale->created_at)->format('Y/m/d h:i A');
+        $invoiceDate   = $this->fmt->formatDate($sale->invoice_date ?: $sale->created_at);
         $paymentLabel  = $this->paymentTypeLabels[$sale->payment_type] ?? (string) $sale->payment_type;
 
         $metaLines = [
-            "رقم الفاتورة: #{$sale->invoice_number}",
-            "العميل: {$customerName}" . ($customerPhone ? " · {$customerPhone}" : ''),
-            "التاريخ: {$invoiceDate}",
-            "الدفع: {$paymentLabel}",
+            'رقم الفاتورة: ' . $this->fmt->code((string) $sale->invoice_number),
+            "العميل: {$customerName}",
         ];
+        if (!empty($customerPhone)) {
+            $metaLines[] = "📞 {$customerPhone}";
+        }
+        $metaLines[] = "التاريخ: {$invoiceDate}";
+        $metaLines[] = "الدفع: {$paymentLabel}";
 
         if ($this->costCenters->hasCostCenters() && $sale->costCenter !== null) {
             $metaLines[] = "المركز: {$sale->costCenter->name}";
@@ -180,14 +181,14 @@ class LatestInvoiceQueryHandler implements QueryHandlerInterface
         if ((float) $sale->tax_amount > 0) {
             $totalLines[] = 'الضريبة: ' . $this->fmt->money((float) $sale->tax_amount);
         }
-        $totalLines[] = 'الصافي: ' . $this->fmt->bold($this->fmt->money((float) $sale->grand_total));
+        $totalLines[] = '💰 ' . $this->fmt->bold('الصافي: ' . $this->fmt->money((float) $sale->grand_total));
 
         $notes = !empty($sale->notes) ? 'ملاحظات: ' . $this->fmt->italic((string) $sale->notes) : null;
 
-        return $this->fmt->joinSections([
+        return $this->fmt->card([
             $this->fmt->header('🧾', 'آخر فاتورة مبيعات'),
             implode("\n", $metaLines),
-            !empty($itemLines) ? implode("\n", $itemLines) : null,
+            !empty($itemLines) ? $this->fmt->itemList($itemLines) : null,
             implode("\n", $totalLines),
             $notes,
         ]);
