@@ -395,7 +395,8 @@ class CostCenterTest extends ApiTestCase
             'cost_center_id' => $branchA->id,
         ]);
         $branchAUser->givePermissionTo([
-            'voucher.view', 'voucher.create', 'voucher.update', 'voucher.delete',
+            'payment_voucher.view', 'payment_voucher.create', 'payment_voucher.update', 'payment_voucher.delete',
+            'receipt_voucher.view', 'receipt_voucher.create', 'receipt_voucher.update', 'receipt_voucher.delete',
             'journal_entry.view', 'journal_entry.create',
         ]);
         Sanctum::actingAs($branchAUser);

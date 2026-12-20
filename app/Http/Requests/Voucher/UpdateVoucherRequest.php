@@ -14,12 +14,18 @@ use App\Models\User;
 class UpdateVoucherRequest extends FormRequest
 {
     /**
-     * التحقق من صلاحية المستخدم لتعديل هذا السند المالي المحدد
+     * التحقق من صلاحية المستخدم لتعديل هذا السند المالي المحدد (ومنع تغيير نوعه لنوع غير مصرح به)
      */
     public function authorize(): bool
     {
         $voucher = $this->route('voucher');
-        return $this->user()->can('update', $voucher);
+        $targetType = $this->input('voucher_type');
+
+        if ($targetType !== null && !in_array($targetType, ['payment', 'receipt'], true)) {
+            return $this->user()->can('update', $voucher);
+        }
+
+        return $this->user()->can('update', [$voucher, $targetType]);
     }
 
     /**

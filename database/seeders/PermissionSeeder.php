@@ -84,8 +84,9 @@ class PermissionSeeder extends Seeder
             'pricing.rollback',              // صلاحية التراجع عن دفعات الأسعار
             'pricing.manage-exchange-rates', // صلاحية تسجيل أسعار الصرف اليومية
 
-            // إدارة سندات القبض والصرف
-            'voucher.view', 'voucher.create', 'voucher.update', 'voucher.delete',
+            // إدارة سندات الصرف والقبض (مفصولة الصلاحيات)
+            'payment_voucher.view', 'payment_voucher.create', 'payment_voucher.update', 'payment_voucher.delete',
+            'receipt_voucher.view', 'receipt_voucher.create', 'receipt_voucher.update', 'receipt_voucher.delete',
 
             // إدارة التسويات الجردية المخزنية
             'stock_adjustment.view', 'stock_adjustment.create', 'stock_adjustment.update', 'stock_adjustment.delete',

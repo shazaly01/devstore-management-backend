@@ -31,6 +31,30 @@ class VoucherController extends Controller
     {
         $filters = $request->all();
         $user = $request->user();
+
+        $canViewPayment = $user?->can('payment_voucher.view') ?? false;
+        $canViewReceipt = $user?->can('receipt_voucher.view') ?? false;
+        $requestedType = $filters['voucher_type'] ?? null;
+
+        if ($requestedType === 'payment' && !$canViewPayment) {
+            abort(403, 'عفواً، لا تملك صلاحية استعراض سندات الصرف.');
+        }
+
+        if ($requestedType === 'receipt' && !$canViewReceipt) {
+            abort(403, 'عفواً، لا تملك صلاحية استعراض سندات القبض.');
+        }
+
+        if (!$requestedType) {
+            $allowedTypes = [];
+            if ($canViewPayment) {
+                $allowedTypes[] = 'payment';
+            }
+            if ($canViewReceipt) {
+                $allowedTypes[] = 'receipt';
+            }
+            $filters['allowed_voucher_types'] = $allowedTypes;
+        }
+
         if ($user?->scopedCostCenterId()) {
             $filters['cost_center_id'] = $user->scopedCostCenterId();
         }

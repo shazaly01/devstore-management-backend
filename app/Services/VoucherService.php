@@ -42,6 +42,12 @@ class VoucherService
         }
 
         return Voucher::with($relations)
+            ->when(array_key_exists('allowed_voucher_types', $filters), function ($query) use ($filters) {
+                $allowed = $filters['allowed_voucher_types'];
+                return empty($allowed)
+                    ? $query->whereRaw('1 = 0')
+                    : $query->whereIn('voucher_type', $allowed);
+            })
             ->when($filters['voucher_type'] ?? null, function ($query, $voucherType) {
                 return $query->where('voucher_type', $voucherType);
             })

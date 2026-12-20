@@ -14,11 +14,17 @@ use App\Models\User;
 class StoreVoucherRequest extends FormRequest
 {
     /**
-     * التحقق من صلاحية المستخدم لإنشاء السند المالي
+     * التحقق من صلاحية المستخدم لإنشاء السند المالي حسب نوعه (صرف أو قبض)
      */
     public function authorize(): bool
     {
-        return $this->user()->can('create', \App\Models\Voucher::class);
+        $voucherType = $this->input('voucher_type');
+
+        if ($voucherType !== null && !in_array($voucherType, ['payment', 'receipt'], true)) {
+            return $this->user()->can('create', \App\Models\Voucher::class);
+        }
+
+        return $this->user()->can('create', [\App\Models\Voucher::class, $voucherType]);
     }
 
     /**
