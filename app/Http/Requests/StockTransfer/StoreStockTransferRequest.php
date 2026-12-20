@@ -35,16 +35,20 @@ class StoreStockTransferRequest extends FormRequest
     }
 
     /**
-     * فرض مخزن الإرسال للمستخدم المقيّد بمخزن (مع السماح له بالتحويل إلى أي مخزن وجهة آخر)
+     * تثبيت تاريخ التحويل على تاريخ اليوم، وفرض مخزن الإرسال للمستخدم المقيّد بمخزن
      */
     protected function prepareForValidation(): void
     {
+        $overrides = [
+            'transfer_date' => now()->toDateString(),
+        ];
+
         $user = $this->user();
         if ($user && $user->scopedStoreId()) {
-            $this->merge([
-                'from_store_id' => $user->scopedStoreId(),
-            ]);
+            $overrides['from_store_id'] = $user->scopedStoreId();
         }
+
+        $this->merge($overrides);
     }
 
     /**

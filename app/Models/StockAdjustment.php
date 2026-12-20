@@ -12,20 +12,37 @@ class StockAdjustment extends Model
 {
     use HasFactory, SoftDeletes;
 
+    public const STATUS_DRAFT = 'draft';
+    public const STATUS_CONFIRMED = 'confirmed';
+
     protected $fillable = [
         'adjustment_sequence',
         'adjustment_number',
         'store_id',
         'adjustment_date',
+        'status',
         'notes',
         'user_id',
+        'confirmed_by',
+        'confirmed_at',
         'journal_entry_id',
     ];
 
     protected $casts = [
         'adjustment_sequence' => 'integer',
         'adjustment_date'     => 'datetime',
+        'confirmed_at'        => 'datetime',
     ];
+
+    public function isDraft(): bool
+    {
+        return ($this->status ?? self::STATUS_CONFIRMED) === self::STATUS_DRAFT;
+    }
+
+    public function isConfirmed(): bool
+    {
+        return ($this->status ?? self::STATUS_CONFIRMED) === self::STATUS_CONFIRMED;
+    }
 
     /**
      * بوت مدمج لتوليد الأرقام والمتسلسلات المحمية تلقائياً عند الإنشاء
@@ -41,6 +58,9 @@ class StockAdjustment extends Model
 
             $adjustment->adjustment_sequence = $nextSequence;
             $adjustment->adjustment_number = 'ADJ-' . str_pad($nextSequence, 4, '0', STR_PAD_LEFT);
+            if (empty($adjustment->status)) {
+                $adjustment->status = self::STATUS_CONFIRMED;
+            }
         });
     }
 
@@ -66,6 +86,14 @@ class StockAdjustment extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
+    }
+
+    /**
+     * المستخدم الذي اعتمد ورحّل مستند التسوية الجردية
+     */
+    public function confirmedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'confirmed_by');
     }
 
     /**

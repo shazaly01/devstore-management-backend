@@ -88,14 +88,14 @@ class PermissionSeeder extends Seeder
             'payment_voucher.view', 'payment_voucher.create', 'payment_voucher.draft', 'payment_voucher.confirm', 'payment_voucher.update', 'payment_voucher.delete',
             'receipt_voucher.view', 'receipt_voucher.create', 'receipt_voucher.draft', 'receipt_voucher.confirm', 'receipt_voucher.update', 'receipt_voucher.delete',
 
-            // إدارة التسويات الجردية المخزنية
-            'stock_adjustment.view', 'stock_adjustment.create', 'stock_adjustment.update', 'stock_adjustment.delete',
+            // إدارة التسويات الجردية المخزنية (مع فصل صلاحية المسودة والاعتماد)
+            'stock_adjustment.view', 'stock_adjustment.create', 'stock_adjustment.draft', 'stock_adjustment.confirm', 'stock_adjustment.update', 'stock_adjustment.delete',
 
             // إدارة التحويلات بين المخازن (مع فصل صلاحية المسودة والاعتماد)
             'stock_transfer.view', 'stock_transfer.create', 'stock_transfer.draft', 'stock_transfer.confirm', 'stock_transfer.update', 'stock_transfer.delete',
 
-            // بضاعة أول المدة (الأرصدة الافتتاحية للمخزن)
-            'opening_stock.view', 'opening_stock.create', 'opening_stock.update', 'opening_stock.delete',
+            // بضاعة أول المدة (الأرصدة الافتتاحية للمخزن مع فصل صلاحية المسودة والاعتماد)
+            'opening_stock.view', 'opening_stock.create', 'opening_stock.draft', 'opening_stock.confirm', 'opening_stock.update', 'opening_stock.delete',
 
             // إدارة القيود اليومية المركبة
             'journal_entry.view', 'journal_entry.create', 'journal_entry.update', 'journal_entry.delete',

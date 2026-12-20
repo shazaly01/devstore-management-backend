@@ -40,7 +40,17 @@ class ItemController extends Controller
             'store_id.required' => 'عفواً، يجب تحديد المخزن أولاً قبل البدء بالبحث عن الأصناف.'
         ]);
 
-        $filters = $request->only(['search', 'item_type', 'category_id', 'is_active', 'all']);
+        $filters = $request->only([
+            'search',
+            'item_type',
+            'category_id',
+            'is_active',
+            'all',
+            'stockable_only',
+            'uncounted_only',
+            'draft_type',
+            'draft_id',
+        ]);
         $filters['for_sale'] = $request->boolean('for_sale');
         $filters['include_zero_batches'] = $request->boolean('include_zero_batches');
 

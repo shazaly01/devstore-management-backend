@@ -42,6 +42,7 @@ class OpeningStockRequest extends FormRequest
         return [
             'store_id'              => ['required', 'integer', 'exists:stores,id'],
             'opening_date'          => ['required', 'date'],
+            'status'                => ['nullable', 'string', 'in:draft,confirmed'],
             'notes'                 => ['nullable', 'string', 'max:1000'],
 
             // التحقق من شبكة الأصناف الممررة بناءً على البنية العالمية الجديدة

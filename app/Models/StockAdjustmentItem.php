@@ -18,21 +18,25 @@ class StockAdjustmentItem extends Model
         'batch_number',
         'expiry_date',
         'book_quantity',
+        'snapshot_book_quantity',
         'physical_quantity',
         'quantity_difference',
         'unit_cost',
+        'counted_at',
     ];
 
     protected $casts = [
-        'stock_adjustment_id' => 'integer',
-        'item_id'             => 'integer',
-        'item_unit_id'        => 'integer',
-        'item_batch_id'       => 'integer',
-        'expiry_date'         => 'date',
-        'book_quantity'       => 'float',
-        'physical_quantity'   => 'float',
-        'quantity_difference' => 'float',
-        'unit_cost'           => 'float',
+        'stock_adjustment_id'    => 'integer',
+        'item_id'                => 'integer',
+        'item_unit_id'           => 'integer',
+        'item_batch_id'          => 'integer',
+        'expiry_date'            => 'date',
+        'book_quantity'          => 'float',
+        'snapshot_book_quantity' => 'float',
+        'physical_quantity'      => 'float',
+        'quantity_difference'    => 'float',
+        'unit_cost'              => 'float',
+        'counted_at'             => 'datetime',
     ];
 
     /**

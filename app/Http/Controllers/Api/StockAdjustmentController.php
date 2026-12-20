@@ -3,8 +3,10 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\StockAdjustment\ConfirmStockAdjustmentRequest;
 use App\Http\Requests\StockAdjustment\StoreStockAdjustmentRequest;
 use App\Http\Requests\StockAdjustment\UpdateStockAdjustmentRequest;
+use App\Http\Requests\StockAdjustment\UpsertStockAdjustmentDraftItemRequest;
 use App\Http\Resources\Api\StockAdjustmentResource;
 use App\Models\Setting;
 use App\Models\StockAdjustment;
@@ -32,7 +34,7 @@ class StockAdjustmentController extends Controller
      */
     public function index(Request $request): AnonymousResourceCollection
     {
-        $relations = ['store', 'user', 'journalEntry', 'items.item', 'items.itemUnit.unit'];
+        $relations = ['store', 'user', 'confirmedBy', 'journalEntry', 'items.item.stocks', 'items.item.units.unit', 'items.itemUnit.unit'];
         if (Setting::get('inventory_enable_batches', false)) {
             $relations[] = 'items.batch';
         }
@@ -43,26 +45,37 @@ class StockAdjustmentController extends Controller
         // شحن الأصناف ومصفوفة وحداتها الجديدة مسبقاً لحماية الخادم من استعلامات N+1 داخل الـ Resource
         $adjustments = StockAdjustment::with($relations)
             ->when($effectiveStoreId, fn ($q) => $q->where('store_id', $effectiveStoreId))
+            ->when($request->filled('status'), fn ($q) => $q->where('status', $request->string('status')->toString()))
             ->latest('adjustment_date')
-            ->paginate(15);
+            ->latest('id')
+            ->paginate((int) $request->get('per_page', 15));
 
         return StockAdjustmentResource::collection($adjustments);
     }
 
     /**
-     * تنظيم وحفظ مستند تسوية جردية جديد وتوليد حركاته الكمية وقيوده المالية فوراً
+     * تنظيم وحفظ مستند تسوية جردية جديد (مسودة أو مؤكد وتوليد حركاته وقيوده فوراً)
      */
     public function store(StoreStockAdjustmentRequest $request): JsonResponse
     {
+        $validated = $request->validated();
+        $isDraft = ($validated['status'] ?? StockAdjustment::STATUS_CONFIRMED) === StockAdjustment::STATUS_DRAFT;
+
+        $this->authorize($isDraft ? 'createDraft' : 'createConfirmed', StockAdjustment::class);
+
         try {
             $adjustment = $this->adjustmentService->createAdjustment(
-                $request->validated(),
+                $validated,
                 $request->user()->id
             );
 
+            $message = $isDraft
+                ? 'تم حفظ مسودة الجرد بنجاح دون التأثير على المخزون أو القيود.'
+                : 'تم تسجيل مستند التسوية الجردية وتحديث الكميات اللحظية والقيود بنجاح.';
+
             return response()->json([
                 'success' => true,
-                'message' => 'تم تسجيل مستند التسوية الجردية وتحديث الكميات اللحظية والقيود بنجاح.',
+                'message' => $message,
                 'data'    => new StockAdjustmentResource($adjustment)
             ], 201);
 
@@ -90,7 +103,7 @@ class StockAdjustmentController extends Controller
     {
         $this->assertUserCanAccessAdjustment($request, $stockAdjustment);
 
-        $relations = ['items.item', 'items.itemUnit.unit', 'store', 'user', 'journalEntry'];
+        $relations = ['items.item.stocks', 'items.item.units.unit', 'items.itemUnit.unit', 'store', 'user', 'confirmedBy', 'journalEntry'];
         if (Setting::get('inventory_enable_batches', false)) {
             $relations[] = 'items.batch';
         }
@@ -110,10 +123,15 @@ class StockAdjustmentController extends Controller
     {
         $this->assertUserCanAccessAdjustment($request, $stockAdjustment);
 
+        $validated = $request->validated();
+        if ($stockAdjustment->isDraft() && ($validated['status'] ?? null) === StockAdjustment::STATUS_CONFIRMED) {
+            $this->authorize('confirm', $stockAdjustment);
+        }
+
         try {
             $updatedAdjustment = $this->adjustmentService->updateAdjustment(
                 $stockAdjustment,
-                $request->validated(),
+                $validated,
                 $request->user()->id
             );
 
@@ -169,6 +187,150 @@ class StockAdjustmentController extends Controller
                 'success' => false,
                 'message' => 'فشلت عملية حذف مستند التسوية: ' . $e->getMessage()
             ], 500);
+        }
+    }
+
+    /**
+     * جلب مسودة التسوية الجردية المفتوحة للمخزن أو إنشاء واحدة جديدة لجلسة الجرد السريع
+     */
+    public function activeDraft(Request $request): JsonResponse
+    {
+        $this->authorize('createDraft', StockAdjustment::class);
+
+        $scopedStoreId = $request->user()?->scopedStoreId();
+        if ($scopedStoreId) {
+            $request->merge(['store_id' => $scopedStoreId]);
+        }
+
+        $validated = $request->validate([
+            'store_id' => ['required', 'integer', 'exists:stores,id'],
+        ]);
+
+        $draft = $this->adjustmentService->getOrCreateActiveDraft(
+            (int) $validated['store_id'],
+            (int) $request->user()->id
+        );
+
+        return response()->json([
+            'success' => true,
+            'data'    => new StockAdjustmentResource($draft),
+        ]);
+    }
+
+    /**
+     * حفظ أو تحديث أو جمع عدّ صنف واحد داخل مسودة التسوية الجردية مع لقطة الرصيد الدفتري
+     */
+    public function upsertDraftItem(UpsertStockAdjustmentDraftItemRequest $request, StockAdjustment $stockAdjustment): JsonResponse
+    {
+        $this->authorize('update', $stockAdjustment);
+        $this->assertUserCanAccessAdjustment($request, $stockAdjustment);
+
+        try {
+            $updated = $this->adjustmentService->upsertDraftItem(
+                $stockAdjustment,
+                $request->validated(),
+                (int) $request->user()->id
+            );
+
+            return response()->json([
+                'success' => true,
+                'message' => 'تم حفظ عدّ الصنف في مسودة الجرد بنجاح.',
+                'data'    => new StockAdjustmentResource($updated),
+            ]);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
+    }
+
+    /**
+     * حذف سطر صنف محدد من مسودة التسوية الجردية
+     */
+    public function removeDraftItem(Request $request, StockAdjustment $stockAdjustment, int $line): JsonResponse
+    {
+        $this->authorize('update', $stockAdjustment);
+        $this->assertUserCanAccessAdjustment($request, $stockAdjustment);
+
+        try {
+            $updated = $this->adjustmentService->removeDraftItem($stockAdjustment, $line);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'تم حذف السطر من مسودة الجرد.',
+                'data'    => new StockAdjustmentResource($updated),
+            ]);
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
+    }
+
+    /**
+     * تقرير مراجعة المسودة قبل الاعتماد (الأصناف المتحركة أثناء الجرد + غير المجرودة ذات الرصيد)
+     */
+    public function review(Request $request, StockAdjustment $stockAdjustment): JsonResponse
+    {
+        $this->authorize('view', $stockAdjustment);
+        $this->assertUserCanAccessAdjustment($request, $stockAdjustment);
+
+        $review = $this->adjustmentService->getDraftReviewSummary($stockAdjustment);
+
+        return response()->json([
+            'success' => true,
+            'data'    => [
+                'adjustment'           => new StockAdjustmentResource($stockAdjustment),
+                'summary'              => $review['summary'],
+                'moved_items'          => $review['moved_items'],
+                'uncounted_with_stock' => $review['uncounted_with_stock'],
+            ],
+        ]);
+    }
+
+    /**
+     * اعتماد وترحيل مسودة التسوية الجردية وتوليد الحركات والقيد المالي الواحد
+     */
+    public function confirm(ConfirmStockAdjustmentRequest $request, StockAdjustment $stockAdjustment): JsonResponse
+    {
+        $this->authorize('confirm', $stockAdjustment);
+        $this->assertUserCanAccessAdjustment($request, $stockAdjustment);
+
+        try {
+            $confirmed = $this->adjustmentService->confirmAdjustment(
+                $stockAdjustment,
+                $request->validated(),
+                (int) $request->user()->id
+            );
+
+            return response()->json([
+                'success' => true,
+                'message' => 'تم اعتماد وترحيل مستند التسوية الجردية وتحديث المخزون وتوليد القيد بنجاح.',
+                'data'    => new StockAdjustmentResource($confirmed),
+            ]);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
         }
     }
 

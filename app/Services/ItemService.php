@@ -385,6 +385,41 @@ class ItemService
         ->when(isset($filters['is_active']), function ($query) use ($filters) {
             $query->where('is_active', $filters['is_active']);
         })
+        ->when(filter_var($filters['stockable_only'] ?? false, FILTER_VALIDATE_BOOLEAN), function ($query) {
+            $query->where('item_type', '!=', 'service')
+                ->where(function ($q) {
+                    $q->where('is_composite', false)->orWhereNull('is_composite');
+                });
+        })
+        ->when(
+            filter_var($filters['uncounted_only'] ?? false, FILTER_VALIDATE_BOOLEAN)
+            && !empty($filters['draft_type'])
+            && !empty($filters['draft_id']),
+            function ($query) use ($filters, $storeId) {
+                $draftId = (int) $filters['draft_id'];
+                if ($filters['draft_type'] === 'opening_stock') {
+                    $query->whereNotIn('id', function ($sub) use ($draftId, $storeId) {
+                        $sub->select('opening_stock_items.item_id')
+                            ->from('opening_stock_items')
+                            ->join('opening_stocks', 'opening_stocks.id', '=', 'opening_stock_items.opening_stock_id')
+                            ->where('opening_stocks.id', $draftId)
+                            ->where('opening_stocks.status', 'draft')
+                            ->whereNull('opening_stocks.deleted_at')
+                            ->when($storeId, fn ($sq) => $sq->where('opening_stocks.store_id', $storeId));
+                    });
+                } elseif ($filters['draft_type'] === 'stock_adjustment') {
+                    $query->whereNotIn('id', function ($sub) use ($draftId, $storeId) {
+                        $sub->select('stock_adjustment_items.item_id')
+                            ->from('stock_adjustment_items')
+                            ->join('stock_adjustments', 'stock_adjustments.id', '=', 'stock_adjustment_items.stock_adjustment_id')
+                            ->where('stock_adjustments.id', $draftId)
+                            ->where('stock_adjustments.status', 'draft')
+                            ->whereNull('stock_adjustments.deleted_at')
+                            ->when($storeId, fn ($sq) => $sq->where('stock_adjustments.store_id', $storeId));
+                    });
+                }
+            }
+        )
         ->latest();
 
         return (isset($filters['all']) || request()->has('all')) ? $query->get() : $query->paginate(15);

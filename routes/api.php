@@ -276,12 +276,29 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::apiResource('material-consumptions', MaterialConsumptionController::class);
 
-    Route::apiResource('opening-stocks', OpeningStockController::class);
+    // مسارات بضاعة أول المدة (مع مسارات مسودات الجرد السريع والاعتماد)
+    Route::post('opening-stocks/active-draft', [OpeningStockController::class, 'activeDraft'])->name('opening-stocks.active-draft');
+    Route::post('opening-stocks/{opening_stock}/draft-items', [OpeningStockController::class, 'upsertDraftItem'])->name('opening-stocks.draft-items.upsert');
+    Route::delete('opening-stocks/{opening_stock}/draft-items/{line}', [OpeningStockController::class, 'removeDraftItem'])->name('opening-stocks.draft-items.remove');
+    Route::post('opening-stocks/{opening_stock}/confirm', [OpeningStockController::class, 'confirm'])->name('opening-stocks.confirm');
+    Route::apiResource('opening-stocks', OpeningStockController::class)->parameters([
+        'opening-stocks' => 'opening_stock'
+    ]);
 
     Route::post('vouchers/{voucher}/confirm', [\App\Http\Controllers\Api\VoucherController::class, 'confirm'])->name('vouchers.confirm');
     Route::apiResource('vouchers', \App\Http\Controllers\Api\VoucherController::class);
 
-    // موديول التسويات الجردية المستقل لإدارة كميات المستودعات وفروقات جرد الأصناف
+    // موديول التسويات الجردية المستقل لإدارة كميات المستودعات وفروقات جرد الأصناف (مع مسارات الجرد السريع والاعتماد)
+    Route::post('stock-adjustments/active-draft', [\App\Http\Controllers\Api\StockAdjustmentController::class, 'activeDraft'])
+        ->name('stock-adjustments.active-draft');
+    Route::post('stock-adjustments/{stock_adjustment}/draft-items', [\App\Http\Controllers\Api\StockAdjustmentController::class, 'upsertDraftItem'])
+        ->name('stock-adjustments.draft-items.upsert');
+    Route::delete('stock-adjustments/{stock_adjustment}/draft-items/{line}', [\App\Http\Controllers\Api\StockAdjustmentController::class, 'removeDraftItem'])
+        ->name('stock-adjustments.draft-items.remove');
+    Route::get('stock-adjustments/{stock_adjustment}/review', [\App\Http\Controllers\Api\StockAdjustmentController::class, 'review'])
+        ->name('stock-adjustments.review');
+    Route::post('stock-adjustments/{stock_adjustment}/confirm', [\App\Http\Controllers\Api\StockAdjustmentController::class, 'confirm'])
+        ->name('stock-adjustments.confirm');
     Route::apiResource('stock-adjustments', \App\Http\Controllers\Api\StockAdjustmentController::class)->parameters([
         'stock-adjustments' => 'stock_adjustment'
     ]);

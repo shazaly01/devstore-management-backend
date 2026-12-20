@@ -735,5 +735,33 @@ class StockTransferTest extends TestCase
                 ['item_id' => $product['item']->id, 'item_unit_id' => $product['piece']->id, 'quantity' => 2],
             ],
         ])->assertStatus(422)->assertJsonValidationErrors(['status']);
+
+        // 5. تثبيت التاريخ على السيرفر ومنع تغييره عند الإنشاء أو التعديل
+        Sanctum::actingAs($this->superAdmin, ['*']);
+        $dateLockedRes = $this->postJson('/api/stock-transfers', [
+            'transfer_date' => '2020-01-01',
+            'from_store_id' => $this->storeA->id,
+            'to_store_id'   => $this->storeB->id,
+            'status'        => StockTransfer::STATUS_DRAFT,
+            'items'         => [
+                ['item_id' => $product['item']->id, 'item_unit_id' => $product['piece']->id, 'quantity' => 1],
+            ],
+        ])->assertCreated();
+
+        $today = now()->toDateString();
+        $dateLockedId = $dateLockedRes->json('data.id');
+        $this->assertSame($today, $dateLockedRes->json('data.transfer_date'));
+
+        $updatedDateRes = $this->putJson("/api/stock-transfers/{$dateLockedId}", [
+            'transfer_date' => '2019-05-05',
+            'from_store_id' => $this->storeA->id,
+            'to_store_id'   => $this->storeB->id,
+            'status'        => StockTransfer::STATUS_DRAFT,
+            'items'         => [
+                ['item_id' => $product['item']->id, 'item_unit_id' => $product['piece']->id, 'quantity' => 2],
+            ],
+        ])->assertOk();
+
+        $this->assertSame($today, $updatedDateRes->json('data.transfer_date'));
     }
 }

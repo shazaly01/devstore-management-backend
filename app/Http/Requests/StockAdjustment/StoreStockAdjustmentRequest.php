@@ -42,6 +42,7 @@ class StoreStockAdjustmentRequest extends FormRequest
         return [
             'store_id'                  => ['required', 'exists:stores,id'],
             'adjustment_date'           => ['required', 'date'],
+            'status'                    => ['nullable', 'string', 'in:draft,confirmed'],
             'notes'                     => ['nullable', 'string', 'max:1000'],
 
             'items'                     => ['required', 'array', 'min:1'],

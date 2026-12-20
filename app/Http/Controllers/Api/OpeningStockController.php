@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\OpeningStock;
 use App\Models\Setting;
 use App\Http\Requests\OpeningStock\OpeningStockRequest;
+use App\Http\Requests\OpeningStock\UpsertOpeningStockDraftItemRequest;
 use App\Http\Resources\Api\OpeningStockResource;
 use App\Services\OpeningStockService;
 use Illuminate\Http\JsonResponse;
@@ -33,7 +34,7 @@ class OpeningStockController extends Controller
     {
         $this->authorize('viewAny', OpeningStock::class);
 
-        $relations = ['store', 'user', 'journalEntry', 'items.item.units.unit', 'items.itemUnit.unit'];
+        $relations = ['store', 'user', 'confirmedBy', 'journalEntry', 'items.item.units.unit', 'items.itemUnit.unit'];
         if (Setting::get('inventory_enable_batches', false)) {
             $relations[] = 'items.batch';
         }
@@ -44,6 +45,7 @@ class OpeningStockController extends Controller
         // شحن الأصناف ومصفوفة وحداتها الجديدة مسبقاً لحماية الخادم من استعلامات N+1
         $openingStocks = OpeningStock::with($relations)
             ->when($effectiveStoreId, fn ($q) => $q->where('store_id', $effectiveStoreId))
+            ->when($request->filled('status'), fn ($q) => $q->where('status', $request->string('status')->toString()))
             ->when($request->filled('search'), function ($q) use ($request) {
                 $search = trim((string) $request->input('search'));
                 $q->where(function ($sub) use ($search) {
@@ -59,22 +61,29 @@ class OpeningStockController extends Controller
     }
 
     /**
-     * حفظ ومأسسة مستند بضاعة أول مدة جديد وتوليد قيده المالي فوراً عبر الخدمة
+     * حفظ ومأسسة مستند بضاعة أول مدة جديد (مسودة أو مؤكد وتوليد قيده المالي فوراً عبر الخدمة)
      */
     public function store(OpeningStockRequest $request): JsonResponse
     {
-        $this->authorize('create', OpeningStock::class);
+        $validated = $request->validated();
+        $isDraft = ($validated['status'] ?? OpeningStock::STATUS_CONFIRMED) === OpeningStock::STATUS_DRAFT;
+
+        $this->authorize($isDraft ? 'createDraft' : 'createConfirmed', OpeningStock::class);
 
         try {
             $openingStock = $this->openingStockService->createOpeningStock(
-                $request->validated(),
+                $validated,
                 Auth::id()
             );
+
+            $message = $isDraft
+                ? 'تم حفظ مسودة بضاعة أول المدة بنجاح دون التأثير على المخزون أو القيود.'
+                : 'تم حفظ مستند بضاعة أول المدة، وحقن الكميات بالمخازن وتوليد القيد التأسيسي بنجاح.';
 
             return (new OpeningStockResource($openingStock))
                 ->additional([
                     'success' => true,
-                    'message' => 'تم حفظ مستند بضاعة أول المدة، وحقن الكميات بالمخازن وتوليد القيد التأسيسي بنجاح.'
+                    'message' => $message,
                 ])
                 ->response()
                 ->setStatusCode(201);
@@ -102,7 +111,7 @@ class OpeningStockController extends Controller
         $this->authorize('view', $openingStock);
         $this->assertUserCanAccessOpeningStock($request, $openingStock);
 
-        $relations = ['items.item.units.unit', 'items.itemUnit.unit', 'store', 'user', 'journalEntry'];
+        $relations = ['items.item.units.unit', 'items.item.stocks', 'items.itemUnit.unit', 'store', 'user', 'confirmedBy', 'journalEntry'];
         if (Setting::get('inventory_enable_batches', false)) {
             $relations[] = 'items.batch';
         }
@@ -122,10 +131,15 @@ class OpeningStockController extends Controller
         $this->authorize('update', $openingStock);
         $this->assertUserCanAccessOpeningStock($request, $openingStock);
 
+        $validated = $request->validated();
+        if ($openingStock->isDraft() && ($validated['status'] ?? null) === OpeningStock::STATUS_CONFIRMED) {
+            $this->authorize('confirm', $openingStock);
+        }
+
         try {
             $updatedStock = $this->openingStockService->updateOpeningStock(
                 $openingStock,
-                $request->validated(),
+                $validated,
                 Auth::id()
             );
 
@@ -166,6 +180,138 @@ class OpeningStockController extends Controller
                 'success' => true,
                 'message' => 'تم حذف مستند بضاعة أول المدة ناعماً وعكس كامل أثره المالي واللوجستي من الدفاتر والمخازن.'
             ]);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
+    }
+
+    /**
+     * جلب مسودة بضاعة أول المدة المفتوحة للمخزن أو إنشاء واحدة جديدة لجلسة الجرد السريع
+     */
+    public function activeDraft(Request $request): JsonResponse
+    {
+        $this->authorize('createDraft', OpeningStock::class);
+
+        $scopedStoreId = $request->user()?->scopedStoreId();
+        if ($scopedStoreId) {
+            $request->merge(['store_id' => $scopedStoreId]);
+        }
+
+        $validated = $request->validate([
+            'store_id' => ['required', 'integer', 'exists:stores,id'],
+        ]);
+
+        $draft = $this->openingStockService->getOrCreateActiveDraft(
+            (int) $validated['store_id'],
+            (int) $request->user()->id
+        );
+
+        return (new OpeningStockResource($draft))
+            ->additional(['success' => true])
+            ->response()
+            ->setStatusCode(200);
+    }
+
+    /**
+     * حفظ أو تحديث أو جمع صنف واحد داخل مسودة بضاعة أول المدة لحظياً
+     */
+    public function upsertDraftItem(UpsertOpeningStockDraftItemRequest $request, OpeningStock $openingStock): JsonResponse
+    {
+        $this->authorize('update', $openingStock);
+        $this->assertUserCanAccessOpeningStock($request, $openingStock);
+
+        try {
+            $result = $this->openingStockService->upsertDraftItem(
+                $openingStock,
+                $request->validated(),
+                (int) $request->user()->id
+            );
+
+            return (new OpeningStockResource($result['opening_stock']))
+                ->additional([
+                    'success'  => true,
+                    'message'  => 'تم حفظ الصنف في مسودة بضاعة أول المدة بنجاح.',
+                    'warnings' => $result['warnings'],
+                ])
+                ->response();
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
+    }
+
+    /**
+     * حذف سطر صنف محدد من مسودة بضاعة أول المدة
+     */
+    public function removeDraftItem(Request $request, OpeningStock $openingStock, int $line): JsonResponse
+    {
+        $this->authorize('update', $openingStock);
+        $this->assertUserCanAccessOpeningStock($request, $openingStock);
+
+        try {
+            $updated = $this->openingStockService->removeDraftItem($openingStock, $line);
+
+            return (new OpeningStockResource($updated))
+                ->additional([
+                    'success' => true,
+                    'message' => 'تم حذف السطر من مسودة بضاعة أول المدة.',
+                ])
+                ->response();
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
+    }
+
+    /**
+     * اعتماد وترحيل مسودة بضاعة أول المدة وتوليد الحركات والقيد المالي الواحد
+     */
+    public function confirm(Request $request, OpeningStock $openingStock): JsonResponse
+    {
+        $this->authorize('confirm', $openingStock);
+        $this->assertUserCanAccessOpeningStock($request, $openingStock);
+
+        $options = $request->validate([
+            'opening_date' => ['nullable', 'date'],
+            'notes'        => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        try {
+            $confirmed = $this->openingStockService->confirmOpeningStock(
+                $openingStock,
+                (int) $request->user()->id,
+                $options
+            );
+
+            return (new OpeningStockResource($confirmed))
+                ->additional([
+                    'success' => true,
+                    'message' => 'تم اعتماد وترحيل مستند بضاعة أول المدة وتوليد القيد التأسيسي بنجاح.',
+                ])
+                ->response();
         } catch (ValidationException $e) {
             $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
 

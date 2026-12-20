@@ -36,16 +36,24 @@ class UpdateStockTransferRequest extends FormRequest
     }
 
     /**
-     * فرض مخزن الإرسال للمستخدم المقيّد بمخزن
+     * الإبقاء على تاريخ السند الأصلي لمنع تعديله، وفرض مخزن الإرسال للمستخدم المقيّد بمخزن
      */
     protected function prepareForValidation(): void
     {
+        /** @var StockTransfer|null $transfer */
+        $transfer = $this->route('stock_transfer');
+        $overrides = [
+            'transfer_date' => $transfer && $transfer->transfer_date
+                ? $transfer->transfer_date->toDateString()
+                : now()->toDateString(),
+        ];
+
         $user = $this->user();
         if ($user && $user->scopedStoreId()) {
-            $this->merge([
-                'from_store_id' => $user->scopedStoreId(),
-            ]);
+            $overrides['from_store_id'] = $user->scopedStoreId();
         }
+
+        $this->merge($overrides);
     }
 
     /**
