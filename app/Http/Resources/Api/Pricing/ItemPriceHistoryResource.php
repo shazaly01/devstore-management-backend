@@ -29,6 +29,8 @@ class ItemPriceHistoryResource extends JsonResource
             'new_price'                  => (float) $this->new_price,
             'old_cost'                   => $this->old_cost !== null ? (float) $this->old_cost : null,
             'new_cost'                   => $this->new_cost !== null ? (float) $this->new_cost : null,
+            'old_profit_margin'          => $this->old_profit_margin !== null ? (float) $this->old_profit_margin : null,
+            'new_profit_margin'          => $this->new_profit_margin !== null ? (float) $this->new_profit_margin : null,
             'currency_id'                => $this->currency_id ? (int) $this->currency_id : null,
             'currency_code'              => $this->currency ? (string) $this->currency->code : null,
             'exchange_rate'              => $this->exchange_rate !== null ? (float) $this->exchange_rate : null,

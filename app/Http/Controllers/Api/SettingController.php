@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Setting\SystemResetRequest;
 use App\Http\Requests\Setting\UpdateSettingsRequest;
 use App\Http\Requests\Setting\UploadCompanyLogoRequest;
 use App\Http\Resources\Api\SettingResource;
@@ -10,12 +11,16 @@ use App\Models\ItemBatch;
 use App\Models\ItemStock;
 use App\Models\Setting;
 use App\Services\CompanyLogoService;
+use App\Services\SystemResetService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
+use Throwable;
 
 class SettingController extends Controller
 {
@@ -120,6 +125,57 @@ class SettingController extends Controller
             'data' => SettingResource::collection($allSettings),
             'grouped' => SettingResource::collection($allSettings)->groupBy('group'),
         ]);
+    }
+
+    /**
+     * معاينة أعداد السجلات التي ستُحذف أو تُصفَّر قبل تنفيذ عملية تصفير النظام.
+     */
+    public function resetPreview(Request $request, SystemResetService $resetService): JsonResponse
+    {
+        Gate::authorize('reset', Setting::class);
+
+        $validated = $request->validate([
+            'mode' => ['required', 'string', Rule::in([
+                SystemResetService::MODE_TRANSACTIONS_ONLY,
+                SystemResetService::MODE_FULL,
+            ])],
+        ], [
+            'mode.required' => 'وضع التصفير مطلوب.',
+            'mode.in'       => 'وضع التصفير يجب أن يكون transactions_only أو full.',
+        ]);
+
+        return response()->json([
+            'data' => $resetService->preview($validated['mode'], $request->user()),
+        ]);
+    }
+
+    /**
+     * تنفيذ عملية تصفير النظام (جزئي أو كامل) بعد التحقق الثلاثي والنسخ الاحتياطي الإجباري.
+     */
+    public function reset(SystemResetRequest $request, SystemResetService $resetService): JsonResponse
+    {
+        Gate::authorize('reset', Setting::class);
+
+        try {
+            $result = $resetService->execute(
+                (string) $request->validated('mode'),
+                $request->user(),
+                $request->ip()
+            );
+
+            return response()->json([
+                'message' => 'تم تنفيذ عملية تصفير النظام بنجاح مع حفظ نسخة احتياطية كاملة.',
+                'data'    => $result,
+            ]);
+        } catch (ConflictHttpException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+            ], 409);
+        } catch (Throwable $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+            ], 500);
+        }
     }
 
     /**

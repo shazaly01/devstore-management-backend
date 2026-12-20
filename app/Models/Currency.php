@@ -44,11 +44,14 @@ class Currency extends Model
     }
 
     /**
-     * جلب أحدث سعر صرف مسجل لهذه العملة
+     * جلب أحدث سعر صرف مسجل لهذه العملة (مع حسم التعادل في نفس اليوم بأحدث سجل)
      */
     public function latestExchangeRate(): HasOne
     {
-        return $this->hasOne(ExchangeRate::class, 'currency_id')->latestOfMany('rate_date');
+        return $this->hasOne(ExchangeRate::class, 'currency_id')->ofMany([
+            'rate_date' => 'max',
+            'id'        => 'max',
+        ]);
     }
 
     /**

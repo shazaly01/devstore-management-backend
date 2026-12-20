@@ -115,7 +115,7 @@ class PermissionSeeder extends Seeder
 
             // النسخ الاحتياطي والإعدادات العامة
             'backup.view', 'backup.create', 'backup.delete', 'backup.download', 'backup.restore',
-            'setting.view', 'setting.update',
+            'setting.view', 'setting.update', 'setting.reset',
         ];
 
         // 3. إنبات وإنشاء الصلاحيات ذرياً في قاعدة البيانات مع تتبع المستجد منها فقط
@@ -132,9 +132,13 @@ class PermissionSeeder extends Seeder
         // أ. دور الـ Super Admin السيادي
         Role::firstOrCreate(['name' => 'Super Admin', 'guard_name' => $guardName]);
 
-        // ب. دور الـ Admin (يرث كافة الصلاحيات عند التأسيس، ويُمنح المستجد فقط عند إعادة التشغيل)
+        // ب. دور الـ Admin (يرث كافة الصلاحيات ما عدا الصلاحيات السيادية الحساسة، ويُمنح المستجد منها فقط عند إعادة التشغيل)
+        $restrictedPermissions = ['setting.reset'];
         $adminRole = Role::firstOrCreate(['name' => 'Admin', 'guard_name' => $guardName]);
-        $allPermissionNames = Permission::where('guard_name', $guardName)->pluck('name')->all();
+        $allPermissionNames = Permission::where('guard_name', $guardName)
+            ->whereNotIn('name', $restrictedPermissions)
+            ->pluck('name')
+            ->all();
         $this->applyRolePermissionsSafely($adminRole, $allPermissionNames, $newlyCreatedPermissions);
 
         // ج. دور مدخل البيانات (Data Entry)

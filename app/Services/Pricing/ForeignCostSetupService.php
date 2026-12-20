@@ -32,8 +32,11 @@ class ForeignCostSetupService
         if (!empty($filters['category_id'])) {
             $category = Category::find($filters['category_id']);
             if ($category) {
-                $categoryIds = Category::where('path', 'like', $category->path . '%')
-                    ->orWhere('id', $category->id)
+                $categoryIds = Category::query()
+                    ->where('id', $category->id)
+                    ->when(!empty($category->path), function ($q) use ($category) {
+                        $q->orWhere('path', 'like', $category->path . '%');
+                    })
                     ->pluck('id');
                 $query->whereIn('category_id', $categoryIds);
             }
@@ -41,9 +44,10 @@ class ForeignCostSetupService
 
         $exchangeRate = (float) ($filters['exchange_rate'] ?? 1.0);
         $method = $filters['method'] ?? 'from_cost_rate';
+        $onlyMissing = !empty($filters['only_missing']);
         $previewData = [];
 
-        $query->chunk(100, function ($items) use (&$previewData, $filters, $exchangeRate, $method) {
+        $query->chunk(100, function ($items) use (&$previewData, $filters, $exchangeRate, $method, $onlyMissing) {
             foreach ($items as $item) {
                 // تحديد الوحدة الأساسية للصنف
                 $baseUnit = $item->units->firstWhere('unit_id', $item->base_unit_id)
@@ -64,6 +68,15 @@ class ForeignCostSetupService
                 }
 
                 foreach ($item->units as $itemUnit) {
+                    $hasForeignCost = $item->purchase_currency_id
+                        && $itemUnit->foreign_cost !== null
+                        && (float) $itemUnit->foreign_cost > 0;
+
+                    // عند تفعيل خيار حصر الناقص فقط نتخطى الوحدات المؤصّلة مسبقاً لتجنب الكتابة فوقها بالخطأ
+                    if ($onlyMissing && $hasForeignCost) {
+                        continue;
+                    }
+
                     $currentPrice = (float) $itemUnit->price;
                     $currentCost  = (float) $itemUnit->cost;
                     $factor       = (float) ($itemUnit->conversion_factor ?: 1.0);
@@ -124,13 +137,18 @@ class ForeignCostSetupService
             // 1. استنتاج التكلفة الأجنبية من التكلفة المحلية وسعر الصرف
             'from_cost_rate' => $cost / $exchangeRate,
 
-            // 2. بالهندسة العكسية من سعر البيع وهامش الربح الفعلي (Margin)
+            // 2. بالهندسة العكسية من سعر البيع ونسبة الإضافة على التكلفة (Markup)
             'reverse_from_price_margin' => (function () use ($price, $exchangeRate, $filters, $itemProfitMargin) {
-                $margin = isset($filters['profit_margin']) && $filters['profit_margin'] !== ''
+                $margin = isset($filters['profit_margin']) && $filters['profit_margin'] !== '' && $filters['profit_margin'] !== null
                     ? (float) $filters['profit_margin']
                     : $itemProfitMargin;
 
-                $estimatedCost = $price * (1 - ($margin / 100));
+                $divisor = 1 + ($margin / 100);
+                if ($divisor <= 0) {
+                    return 0.0;
+                }
+
+                $estimatedCost = $price / $divisor;
                 return max(0.0, $estimatedCost / $exchangeRate);
             })(),
 

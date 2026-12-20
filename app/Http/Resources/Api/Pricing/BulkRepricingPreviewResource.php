@@ -26,13 +26,21 @@ class BulkRepricingPreviewResource extends JsonResource
             'current_cost'               => (float) $this['current_cost'],
             'expected_cost'              => isset($this['expected_cost']) ? (float) $this['expected_cost'] : (float) $this['current_cost'],
             'reference_foreign_cost'     => isset($this['reference_foreign_cost']) ? (float) $this['reference_foreign_cost'] : null,
+            'purchase_currency_id'       => isset($this['purchase_currency_id']) ? (int) $this['purchase_currency_id'] : null,
             'foreign_currency_code'      => isset($this['foreign_currency_code']) ? (string) $this['foreign_currency_code'] : null,
             'profit_margin'              => isset($this['profit_margin']) ? (float) $this['profit_margin'] : 0.0,
+            'item_profit_margin'         => isset($this['item_profit_margin']) ? (float) $this['item_profit_margin'] : 0.0,
+            'min_margin_percentage'      => isset($this['min_margin_percentage']) ? (float) $this['min_margin_percentage'] : 0.0,
             'suggested_price'            => (float) $this['suggested_price'],
             'current_margin_percentage'  => (float) $this['current_margin_percentage'],
             'expected_margin_percentage' => (float) $this['expected_margin_percentage'],
+            'is_negative_margin'         => (bool) ($this['is_negative_margin'] ?? false),
+            'is_below_min_margin'        => (bool) ($this['is_below_min_margin'] ?? false),
+            'price_changed'              => (bool) ($this['price_changed'] ?? (abs((float) $this['suggested_price'] - (float) $this['current_price']) > 0.009)),
+            'cost_changed'               => (bool) ($this['cost_changed'] ?? false),
             'pricing_policy'             => (string) ($this['pricing_policy'] ?? 'manual'),
             'rounding_rule'              => (string) ($this['rounding_rule'] ?? 'none'),
+            'item_rounding_rule'         => (string) ($this['item_rounding_rule'] ?? 'none'),
         ];
     }
 }

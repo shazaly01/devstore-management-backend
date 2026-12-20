@@ -22,14 +22,16 @@ class PreviewBulkRepriceRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'category_id'     => ['sometimes', 'nullable', 'integer', 'exists:categories,id'],
-            'criterion_type'  => ['required', 'string', 'in:exchange_rate,percentage,target_margin'],
-            'currency_id'     => ['required_if:criterion_type,exchange_rate', 'nullable', 'integer', 'exists:currencies,id'],
-            'exchange_rate'   => ['required_if:criterion_type,exchange_rate', 'nullable', 'numeric', 'gt:0'],
-            'percentage'      => ['required_if:criterion_type,percentage', 'nullable', 'numeric'],
-            'target_margin'   => ['required_if:criterion_type,target_margin', 'nullable', 'numeric', 'min:0'],
-            'profit_margin'   => ['sometimes', 'nullable', 'numeric', 'min:0'],
-            'rounding_rule'   => ['required', 'string', 'in:none,nearest_50,nearest_100,nearest_500,psychological_90,psychological_900'],
+            'category_id'          => ['sometimes', 'nullable', 'integer', 'exists:categories,id'],
+            'criterion_type'       => ['required', 'string', 'in:exchange_rate,percentage,target_margin'],
+            'currency_id'          => ['required_if:criterion_type,exchange_rate', 'nullable', 'integer', 'exists:currencies,id'],
+            'exchange_rate'        => ['required_if:criterion_type,exchange_rate', 'nullable', 'numeric', 'gt:0'],
+            'percentage'           => ['required_if:criterion_type,percentage', 'nullable', 'numeric'],
+            'target_margin'        => ['required_if:criterion_type,target_margin', 'nullable', 'numeric', 'min:0'],
+            'profit_margin'        => ['sometimes', 'nullable', 'numeric', 'min:0'],
+            'rounding_rule'        => ['required', 'string', 'in:none,item_default,nearest_50,nearest_100,nearest_500,psychological_90,psychological_900'],
+            'pricing_policy'       => ['sometimes', 'nullable', 'string', 'in:all,manual,auto_indexed,phased'],
+            'only_linked_currency' => ['sometimes', 'nullable', 'boolean'],
         ];
     }
 
@@ -47,8 +49,10 @@ class PreviewBulkRepriceRequest extends FormRequest
             'exchange_rate'  => 'سعر الصرف',
             'percentage'     => 'النسبة المئوية',
             'target_margin'  => 'هامش الربح المستهدف',
-            'profit_margin'  => 'هامش الربح',
-            'rounding_rule'  => 'قاعدة التقريب',
+            'profit_margin'        => 'هامش الربح',
+            'rounding_rule'        => 'قاعدة التقريب',
+            'pricing_policy'       => 'سياسة التسعير',
+            'only_linked_currency' => 'حصر الأصناف المرتبطة بالعملة',
         ];
     }
 
@@ -73,6 +77,7 @@ class PreviewBulkRepriceRequest extends FormRequest
             'profit_margin.min'         => 'لا يمكن أن يقل هامش الربح عن 0%.',
             'rounding_rule.required'    => 'قاعدة التقريب مطلوبة.',
             'rounding_rule.in'          => 'قاعدة التقريب المحددة غير صالحة.',
+            'pricing_policy.in'         => 'سياسة التسعير المحددة غير صالحة.',
         ];
     }
 }

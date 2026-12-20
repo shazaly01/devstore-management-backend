@@ -39,8 +39,12 @@ class PricingController extends Controller
     public function preview(PreviewBulkRepriceRequest $request): AnonymousResourceCollection
     {
         $this->authorize('bulkReprice', ItemPriceHistory::class);
-        $previewData = $this->bulkRepricingService->preview($request->validated());
-        return BulkRepricingPreviewResource::collection($previewData);
+        $previewResult = $this->bulkRepricingService->previewWithSummary($request->validated());
+
+        return BulkRepricingPreviewResource::collection($previewResult['items'])
+            ->additional([
+                'meta' => $previewResult['summary'],
+            ]);
     }
 
     /**
@@ -51,13 +55,21 @@ class PricingController extends Controller
         $this->authorize('bulkReprice', ItemPriceHistory::class);
         $result = $this->bulkRepricingService->apply($request->validated(), Auth::id());
 
+        if (($result['updated_count'] ?? 0) === 0) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'لم يتم تنفيذ أي تعديل لأن جميع الأسعار والتكاليف المختارة مطابقة للقيم الحالية.',
+            ], 422);
+        }
+
         return response()->json([
-            'status'        => 'success',
-            'message'       => 'تم تطبيق الأسعار الجديدة بنجاح وإنشاء دفعة التسعير في الأرشيف.',
-            'main_id'       => $result['main_id'],
-            'batch_code'    => $result['batch_code'],
-            'batch_id'      => $result['batch_id'],
-            'updated_count' => $result['updated_count'],
+            'status'                => 'success',
+            'message'               => 'تم تطبيق الأسعار الجديدة بنجاح وإنشاء دفعة التسعير في الأرشيف.',
+            'main_id'               => $result['main_id'],
+            'batch_code'            => $result['batch_code'],
+            'batch_id'              => $result['batch_id'],
+            'updated_count'         => $result['updated_count'],
+            'updated_margins_count' => $result['updated_margins_count'] ?? 0,
         ]);
     }
 

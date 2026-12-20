@@ -185,6 +185,7 @@ class RoleController extends Controller
             'trial_balance'         => 'ميزان المراجعة',
             'download'              => 'تحميل',
             'restore'               => 'استعادة',
+            'reset'                 => 'تصفير البيانات',
             'collect'               => 'تحصيل قسط',
         ];
 

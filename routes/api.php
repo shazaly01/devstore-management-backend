@@ -125,6 +125,10 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/', [SettingController::class, 'update'])->name('update');
         Route::post('/logo', [SettingController::class, 'uploadLogo'])->name('logo.upload');
         Route::delete('/logo', [SettingController::class, 'deleteLogo'])->name('logo.delete');
+        Route::get('/reset/preview', [SettingController::class, 'resetPreview'])->name('reset.preview');
+        Route::post('/reset', [SettingController::class, 'reset'])
+            ->middleware('throttle:5,1')
+            ->name('reset');
         Route::get('/{key}', [SettingController::class, 'show'])->name('show');
     });
 

@@ -27,7 +27,7 @@ class MarginRadarResource extends JsonResource
             'current_margin_percentage' => (float) $this['current_margin_percentage'],
             'min_margin_percentage'     => (float) $this['min_margin_percentage'],
             'margin_gap_percentage'     => (float) $this['margin_gap_percentage'], // مقدار التآكل أو العجز عن الحد الأدنى
-            'is_negative_margin'        => (bool) ($this['current_margin_percentage'] <= 0),
+            'is_negative_margin'        => (bool) ($this['is_negative_margin'] ?? ($this['current_margin_percentage'] <= 0)),
             'pricing_policy'            => (string) $this['pricing_policy'],
         ];
     }

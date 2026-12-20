@@ -2,6 +2,7 @@
 
 namespace App\Services\Pricing;
 
+use App\Models\Item;
 use App\Models\ItemPriceHistory;
 use App\Models\ItemPriceHistoryMain;
 use App\Models\ItemUnit;
@@ -64,6 +65,24 @@ class PriceRollbackService
                 throw new Exception("لا توجد سجلات تفصيلية مرتبطة بدفعة التسعير ({$mainBatch->batch_code}).");
             }
 
+            // منع التراجع غير المتسلسل إذا وجدت دفعة أحدث سارية تعدّل نفس الوحدات
+            $affectedUnitIds = $historyRecords->pluck('item_unit_id')->unique()->filter()->values()->all();
+            if (!empty($affectedUnitIds)) {
+                $newerBatch = ItemPriceHistoryMain::query()
+                    ->where('id', '>', $mainBatch->id)
+                    ->where('is_rolled_back', false)
+                    ->where('change_type', '!=', 'rollback')
+                    ->whereHas('details', function ($q) use ($affectedUnitIds) {
+                        $q->whereIn('item_unit_id', $affectedUnitIds);
+                    })
+                    ->latest('id')
+                    ->first();
+
+                if ($newerBatch) {
+                    throw new Exception("لا يمكن التراجع عن الدفعة ({$mainBatch->batch_code}) لوجود دفعة تسعير أحدث سارية ({$newerBatch->batch_code}) تعدّل نفس الأصناف. يرجى التراجع عن الدفعة الأحدث أولاً للحفاظ على سلامة الأسعار.");
+                }
+            }
+
             $rollbackUuid = (string) Str::uuid();
             $rollbackBatchCode = 'RBK-' . date('Ymd') . '-' . strtoupper(Str::random(5));
             $now = now();
@@ -104,6 +123,8 @@ class PriceRollbackService
                             'new_price'                  => $targetOldPrice,
                             'old_cost'                   => (float) $history->new_cost,
                             'new_cost'                   => (float) $history->old_cost,
+                            'old_profit_margin'          => null,
+                            'new_profit_margin'          => null,
                             'currency_id'                => $history->currency_id,
                             'exchange_rate'              => $history->exchange_rate,
                             'change_percentage'          => $currentPrice > 0
@@ -121,12 +142,23 @@ class PriceRollbackService
                         ]);
                     }
                 } else {
-                    $itemUnit = ItemUnit::find($history->item_unit_id);
+                    $itemUnit = ItemUnit::with('item')->find($history->item_unit_id);
 
                     if ($itemUnit) {
                         $currentPrice = (float) $itemUnit->price;
                         $targetOldPrice = (float) $history->old_price;
                         $targetOldCost = $history->old_cost !== null ? (float) $history->old_cost : (float) $itemUnit->cost;
+
+                        // استعادة هامش الربح السابق في بطاقة الصنف إن كان قد تغير ضمن هذه الدفعة
+                        $oldMarginForLog = null;
+                        $newMarginForLog = null;
+                        if ($history->old_profit_margin !== null && $itemUnit->item) {
+                            $oldMarginForLog = round((float) $itemUnit->item->profit_margin, 2);
+                            $newMarginForLog = round((float) $history->old_profit_margin, 2);
+                            Item::where('id', $itemUnit->item_id)->update([
+                                'profit_margin' => $newMarginForLog,
+                            ]);
+                        }
 
                         $rollbackHistories[] = [
                             'item_price_history_main_id' => $rollbackMain->id,
@@ -138,6 +170,8 @@ class PriceRollbackService
                             'new_price'                  => $targetOldPrice,
                             'old_cost'                   => (float) $itemUnit->cost,
                             'new_cost'                   => $targetOldCost,
+                            'old_profit_margin'          => $oldMarginForLog,
+                            'new_profit_margin'          => $newMarginForLog,
                             'currency_id'                => $history->currency_id,
                             'exchange_rate'              => $history->exchange_rate,
                             'change_percentage'          => $currentPrice > 0

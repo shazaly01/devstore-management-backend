@@ -33,4 +33,12 @@ class SettingPolicy
     {
         return $user->hasPermissionTo('setting.update');
     }
+
+    /**
+     * التحقق من صلاحية تصفير بيانات النظام (صلاحية سيادية خاصة).
+     */
+    public function reset(User $user): bool
+    {
+        return $user->hasPermissionTo('setting.reset');
+    }
 }

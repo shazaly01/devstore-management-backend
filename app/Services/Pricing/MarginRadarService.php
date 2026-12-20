@@ -22,12 +22,18 @@ class MarginRadarService
     {
         $query = Item::query()
             ->with(['category', 'units.unit', 'purchaseCurrency.latestExchangeRate'])
-            ->where('is_active', true);
+            ->where('is_active', true)
+            ->where('item_type', '!=', 'service');
 
         if (!empty($filters['category_id'])) {
             $category = Category::find($filters['category_id']);
             if ($category) {
-                $categoryIds = Category::where('path', 'like', $category->path . '%')->pluck('id');
+                $categoryIds = Category::query()
+                    ->where('id', $category->id)
+                    ->when(!empty($category->path), function ($q) use ($category) {
+                        $q->orWhere('path', 'like', $category->path . '%');
+                    })
+                    ->pluck('id');
                 $query->whereIn('category_id', $categoryIds);
             }
         }
@@ -73,13 +79,21 @@ class MarginRadarService
                         $replacementCost = round($foreignCost * $rateValue, 2);
                     }
 
+                    // تخطي الوحدات التي لا تملك أي تكلفة محلية أو استبدال لتجنب الإنذارات الكاذبة
+                    if ($currentCost <= 0 && $replacementCost <= 0) {
+                        continue;
+                    }
+
                     // احتساب الهامش الفعلي الحالي مقابل تكلفة الاستبدال
                     $currentMargin = $this->pricingEngine->calculateMarginPercentage($currentPrice, $currentCost);
                     $replacementMargin = $this->pricingEngine->calculateMarginPercentage($currentPrice, $replacementCost);
 
-                    $effectiveMargin = $replacementMargin;
-                    $isNegativeMargin = ($effectiveMargin <= 0) || ($currentMargin <= 0);
-                    $isAtRisk = ($effectiveMargin < $minMargin) || ($currentMargin < $minMargin) || $isNegativeMargin;
+                    $effectiveMargin = $replacementCost > 0 ? $replacementMargin : $currentMargin;
+                    $isNegativeMargin = ($replacementCost > 0 && $replacementMargin <= 0)
+                        || ($currentCost > 0 && $currentMargin <= 0);
+                    $isAtRisk = $isNegativeMargin
+                        || ($replacementCost > 0 && $replacementMargin < $minMargin)
+                        || ($currentCost > 0 && $currentMargin < $minMargin);
 
                     if ($isAtRisk) {
                         $marginGap = round($minMargin - $effectiveMargin, 2);
