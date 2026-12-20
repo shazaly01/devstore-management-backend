@@ -55,6 +55,7 @@ use App\Http\Controllers\Api\ImportController;
 
 // --- استيراد متحكم الترخيص وحالة النظام ---
 use App\Http\Controllers\Api\LicenseController;
+use App\Http\Controllers\Api\LookupController;
 use App\Http\Controllers\Api\SettingController;
 /*
 |--------------------------------------------------------------------------
@@ -93,6 +94,19 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // 1. لوحة التحكم (الإحصائيات)
     Route::get('/manager/dashboard/stats', [DashboardController::class, 'getStats']);
+
+    // 1ب. القوائم التشغيلية الخفيفة للشاشات اليومية (معزولة عن صلاحيات إدارة البيانات الأساسية)
+    Route::prefix('lookups')->name('lookups.')->group(function () {
+        Route::get('stores', [LookupController::class, 'stores'])->name('stores');
+        Route::get('items', [LookupController::class, 'items'])->name('items');
+        Route::post('items/refresh-stock', [LookupController::class, 'itemsRefreshStock'])->name('items.refresh_stock');
+        Route::get('customers', [LookupController::class, 'customers'])->name('customers');
+        Route::get('treasuries', [LookupController::class, 'treasuries'])->name('treasuries');
+        Route::get('banks', [LookupController::class, 'banks'])->name('banks');
+        Route::get('categories', [LookupController::class, 'categories'])->name('categories');
+        Route::get('cost-centers', [LookupController::class, 'costCenters'])->name('cost_centers');
+        Route::get('sales-representatives', [LookupController::class, 'salesRepresentatives'])->name('sales_representatives');
+    });
 
     // 2. إدارة النسخ الاحتياطي (نسخ، استعادة، وسحب آمن)
     Route::prefix('backups')->name('backups.')->group(function () {
