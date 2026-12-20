@@ -10,21 +10,33 @@ use App\Models\CostCenter;
 use App\Models\SalesRepresentative;
 use App\Models\Setting;
 use App\Models\User;
+use App\Models\Voucher;
 
 class StoreVoucherRequest extends FormRequest
 {
     /**
-     * التحقق من صلاحية المستخدم لإنشاء السند المالي حسب نوعه (صرف أو قبض)
+     * التحقق من صلاحية المستخدم لإنشاء السند المالي حسب نوعه وحالته (مسودة أم اعتماد مباشر)
      */
     public function authorize(): bool
     {
+        $user = $this->user();
         $voucherType = $this->input('voucher_type');
 
         if ($voucherType !== null && !in_array($voucherType, ['payment', 'receipt'], true)) {
-            return $this->user()->can('create', \App\Models\Voucher::class);
+            return $user->can('create', Voucher::class);
         }
 
-        return $this->user()->can('create', [\App\Models\Voucher::class, $voucherType]);
+        $requestedStatus = $this->input('status', Voucher::STATUS_CONFIRMED);
+
+        if ($requestedStatus === Voucher::STATUS_DRAFT) {
+            return $user->can('createDraft', [Voucher::class, $voucherType]);
+        }
+
+        if ($requestedStatus === Voucher::STATUS_CONFIRMED) {
+            return $user->can('createConfirmed', [Voucher::class, $voucherType]);
+        }
+
+        return $user->can('create', [Voucher::class, $voucherType]);
     }
 
     /**
@@ -124,6 +136,7 @@ class StoreVoucherRequest extends FormRequest
     {
         return [
             'voucher_type'    => ['required', Rule::in(['payment', 'receipt'])],
+            'status'          => ['nullable', Rule::in([Voucher::STATUS_DRAFT, Voucher::STATUS_CONFIRMED])],
             'account_id'              => ['required', 'exists:accounts,id'],
             'cost_center_id'          => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
             'sales_representative_id' => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
@@ -247,6 +260,7 @@ class StoreVoucherRequest extends FormRequest
     {
         return [
             'voucher_type'             => 'نوع السند المالي',
+            'status'                   => 'حالة السند المالي',
             'account_id'               => 'الحساب المستهدف الرئيسي',
             'cost_center_id'           => 'مركز التكلفة',
             'sales_representative_id'  => 'مندوب المبيعات',

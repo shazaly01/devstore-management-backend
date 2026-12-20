@@ -13,13 +13,14 @@ use App\Models\Setting;
 use App\Services\JournalEntryService;
 use App\Services\InstallmentService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Carbon\Carbon;
 use Exception;
 
 class VoucherService
 {
-    protected $journalService;
-    protected $installmentService;
+    protected JournalEntryService $journalService;
+    protected InstallmentService $installmentService;
 
     public function __construct(
         JournalEntryService $journalService,
@@ -34,7 +35,7 @@ class VoucherService
      */
     public function getPaginatedVouchers(array $filters = [], int $perPage = 15)
     {
-        $relations = ['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'subLedger', 'user', 'journalEntry'];
+        $relations = ['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'subLedger', 'user', 'confirmer', 'journalEntry'];
 
         if (Setting::get('sales_enable_installments', false)) {
             $relations[] = 'installmentPayments.installment';
@@ -50,6 +51,9 @@ class VoucherService
             })
             ->when($filters['voucher_type'] ?? null, function ($query, $voucherType) {
                 return $query->where('voucher_type', $voucherType);
+            })
+            ->when($filters['status'] ?? null, function ($query, $status) {
+                return $query->where('status', $status);
             })
             ->when($filters['payment_method'] ?? null, function ($query, $paymentMethod) {
                 return $query->where('payment_method', $paymentMethod);
@@ -83,61 +87,122 @@ class VoucherService
     }
 
     /**
-     * معالجة وحفظ سند مالي جديد (صرف أو قبض) وتوليد قيده المحاسبي فوراً مع الـ Sub-ledgers
+     * معالجة وحفظ سند مالي جديد (مسودة بدون أثر مالي أو مؤكد مع توليد قيده المحاسبي فوراً)
      */
     public function createVoucher(array $data, int $userId): Voucher
     {
         return DB::transaction(function () use ($data, $userId) {
             $skipAutoSettle = !empty($data['skip_auto_installment_settlement']);
-            $autoSettleInstallments = filter_var($data['auto_settle_installments'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            $autoSettleInstallments = ($data['voucher_type'] ?? null) === 'receipt'
+                && filter_var($data['auto_settle_installments'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            $status = $data['status'] ?? Voucher::STATUS_CONFIRMED;
+            $isDraft = $status === Voucher::STATUS_DRAFT;
 
-            unset($data['skip_auto_installment_settlement'], $data['auto_settle_installments']);
+            unset($data['skip_auto_installment_settlement']);
 
-            $voucherData = array_merge($data, ['user_id' => $userId]);
+            $voucherData = array_merge($data, [
+                'status'                   => $status,
+                'auto_settle_installments' => $autoSettleInstallments,
+                'user_id'                  => $userId,
+                'confirmed_by'             => $isDraft ? null : $userId,
+                'confirmed_at'             => $isDraft ? null : now(),
+            ]);
             $voucherData = array_merge($voucherData, $this->resolveSalesRepresentativeCommission($voucherData));
 
             // إنشاء السند المالي وتخزين قنوات الحسابات المساعدة
             $voucher = Voucher::create($voucherData);
 
-            // توليد القيد المحاسبي المزدوج المرتبط وعكس كود الـ ID الناتج في السند لتأمين الربط
-            $journalEntry = $this->generateJournalEntry($voucher);
-            $voucher->update(['journal_entry_id' => $journalEntry->id]);
+            // المسودة لا تولّد قيداً محاسبياً ولا تسوّي أقساطاً حتى يتم اعتمادها صراحةً
+            if (!$isDraft) {
+                $journalEntry = $this->generateJournalEntry($voucher);
+                $voucher->update(['journal_entry_id' => $journalEntry->id]);
 
-            // تسوية أقساط العميل المستحقة تلقائياً (FIFO) إذا طُلبت من شاشة سندات القبض العادية
-            if (!$skipAutoSettle && $autoSettleInstallments && $voucher->voucher_type === 'receipt') {
-                $this->installmentService->autoSettleFromReceiptVoucher($voucher);
+                if (!$skipAutoSettle && $autoSettleInstallments && $voucher->voucher_type === 'receipt') {
+                    $this->installmentService->autoSettleFromReceiptVoucher($voucher);
+                }
             }
 
-            $relations = ['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'user'];
-            if (Setting::get('sales_enable_installments', false)) {
-                $relations[] = 'installmentPayments.installment';
-                $relations[] = 'installmentPayments.sale';
-            }
-
-            return $voucher->load($relations);
+            return $voucher->load($this->defaultRelations());
         });
     }
 
     /**
-     * تعديل وتحديث سند مالي قائم بشكل آمن مع إزاحة القيد القديم وتحديث أرصدة الحسابات المساعدة والأقساط
+     * تعديل وتحديث سند مالي قائم (مسودة / ترقية مسودة إلى مؤكد / مؤكد مع إعادة موازنة القيد)
      */
-    public function updateVoucher(Voucher $voucher, array $data): Voucher
+    public function updateVoucher(Voucher $voucher, array $data, ?int $userId = null): Voucher
     {
-        return DB::transaction(function () use ($voucher, $data) {
-            $autoSettleInstallments = array_key_exists('auto_settle_installments', $data)
-                ? filter_var($data['auto_settle_installments'], FILTER_VALIDATE_BOOLEAN)
-                : null;
+        return DB::transaction(function () use ($voucher, $data, $userId) {
+            /** @var Voucher $lockedVoucher */
+            $lockedVoucher = Voucher::whereKey($voucher->id)->lockForUpdate()->firstOrFail();
+            $wasDraft = $lockedVoucher->isDraft();
 
-            unset($data['skip_auto_installment_settlement'], $data['auto_settle_installments']);
-
-            $hadInstallmentPayments = $voucher->installmentPayments()->exists();
-            if ($hadInstallmentPayments) {
-                $this->installmentService->reverseVoucherPayments($voucher);
+            $targetStatus = $data['status'] ?? $lockedVoucher->status ?? Voucher::STATUS_CONFIRMED;
+            if (!$wasDraft && $targetStatus === Voucher::STATUS_DRAFT) {
+                throw ValidationException::withMessages([
+                    'status' => 'لا يمكن إرجاع السند المؤكد والمرحّل إلى مسودة.',
+                ]);
             }
 
-            // حذف القيد المالي القديم المباشر لتفريغ الأرصدة التراكمية في الشجرة والحسابات الفرعية
-            if ($voucher->journal_entry_id) {
-                $oldEntry = JournalEntry::find($voucher->journal_entry_id);
+            $targetType = $data['voucher_type'] ?? $lockedVoucher->voucher_type;
+            $autoSettleInstallments = array_key_exists('auto_settle_installments', $data)
+                ? ($targetType === 'receipt' && filter_var($data['auto_settle_installments'], FILTER_VALIDATE_BOOLEAN))
+                : null;
+
+            unset($data['skip_auto_installment_settlement']);
+
+            $isNowDraft = $targetStatus === Voucher::STATUS_DRAFT;
+
+            // المسودة: تحديث البيانات فقط بدون إنشاء قيد أو تسوية أقساط
+            if ($wasDraft && $isNowDraft) {
+                $updateData = array_merge($data, [
+                    'status'       => Voucher::STATUS_DRAFT,
+                    'confirmed_by' => null,
+                    'confirmed_at' => null,
+                ]);
+                if ($autoSettleInstallments !== null) {
+                    $updateData['auto_settle_installments'] = $autoSettleInstallments;
+                } elseif ($targetType !== 'receipt') {
+                    $updateData['auto_settle_installments'] = false;
+                }
+                $updateData = array_merge($updateData, $this->resolveSalesRepresentativeCommission($updateData, $lockedVoucher));
+                $lockedVoucher->update($updateData);
+
+                return $lockedVoucher->load($this->defaultRelations());
+            }
+
+            // ترقية مسودة إلى مؤكد مع التعديل في خطوة واحدة
+            if ($wasDraft && !$isNowDraft) {
+                $effectiveAutoSettle = $autoSettleInstallments !== null
+                    ? $autoSettleInstallments
+                    : ($targetType === 'receipt' && (bool) $lockedVoucher->auto_settle_installments);
+
+                $updateData = array_merge($data, [
+                    'status'                   => Voucher::STATUS_CONFIRMED,
+                    'auto_settle_installments' => $effectiveAutoSettle,
+                    'confirmed_by'             => $userId ?? $lockedVoucher->user_id,
+                    'confirmed_at'             => now(),
+                ]);
+                $updateData = array_merge($updateData, $this->resolveSalesRepresentativeCommission($updateData, $lockedVoucher));
+                $lockedVoucher->update($updateData);
+
+                $newEntry = $this->generateJournalEntry($lockedVoucher);
+                $lockedVoucher->update(['journal_entry_id' => $newEntry->id]);
+
+                if ($lockedVoucher->voucher_type === 'receipt' && $effectiveAutoSettle) {
+                    $this->installmentService->autoSettleFromReceiptVoucher($lockedVoucher);
+                }
+
+                return $lockedVoucher->load($this->defaultRelations());
+            }
+
+            // السند المؤكد: عكس الأقساط والقيد القديم ثم إعادة البناء
+            $hadInstallmentPayments = $lockedVoucher->installmentPayments()->exists();
+            if ($hadInstallmentPayments) {
+                $this->installmentService->reverseVoucherPayments($lockedVoucher);
+            }
+
+            if ($lockedVoucher->journal_entry_id) {
+                $oldEntry = JournalEntry::find($lockedVoucher->journal_entry_id);
                 if ($oldEntry) {
                     $this->journalService->deleteEntry($oldEntry);
 
@@ -146,49 +211,100 @@ class VoucherService
                 }
             }
 
-            // تحديث بيانات السند بالحسابات المساعدة الجديدة
-            $data = array_merge($data, $this->resolveSalesRepresentativeCommission($data, $voucher));
-            $voucher->update($data);
+            $shouldAutoSettle = $lockedVoucher->voucher_type === 'receipt'
+                && ($autoSettleInstallments === true || ($autoSettleInstallments === null && $hadInstallmentPayments));
 
-            // إعادة بناء وتوليد القيد المالي الجديد بالقيم والأرصدة المحدثة
-            $newEntry = $this->generateJournalEntry($voucher);
-            $voucher->update(['journal_entry_id' => $newEntry->id]);
+            $updateData = array_merge($data, [
+                'status'                   => Voucher::STATUS_CONFIRMED,
+                'auto_settle_installments' => $shouldAutoSettle,
+            ]);
+            $updateData = array_merge($updateData, $this->resolveSalesRepresentativeCommission($updateData, $lockedVoucher));
+            $lockedVoucher->update($updateData);
 
-            // إعادة تسوية أقساط العميل تلقائياً إذا كان السند سند قبض ومرتبطاً بتسوية الأقساط
-            if ($voucher->voucher_type === 'receipt'
-                && ($autoSettleInstallments === true || ($autoSettleInstallments === null && $hadInstallmentPayments))) {
-                $this->installmentService->autoSettleFromReceiptVoucher($voucher);
+            $newEntry = $this->generateJournalEntry($lockedVoucher);
+            $lockedVoucher->update(['journal_entry_id' => $newEntry->id]);
+
+            if ($lockedVoucher->voucher_type === 'receipt' && $shouldAutoSettle) {
+                $this->installmentService->autoSettleFromReceiptVoucher($lockedVoucher);
             }
 
-            $relations = ['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'user'];
-            if (Setting::get('sales_enable_installments', false)) {
-                $relations[] = 'installmentPayments.installment';
-                $relations[] = 'installmentPayments.sale';
-            }
-
-            return $voucher->load($relations);
+            return $lockedVoucher->load($this->defaultRelations());
         });
     }
 
     /**
-     * حذف السند مالياً وعكس أثره وقيوده من دفاتر اليومية الجارية والأستاذ المساعد وجدول الأقساط بالكامل
+     * اعتماد وترحيل مسودة سند مالي إلى سند مؤكد مع توليد قيده اليومي وتسوية الأقساط إن طُلبت
+     */
+    public function confirmVoucher(Voucher $voucher, int $userId): Voucher
+    {
+        return DB::transaction(function () use ($voucher, $userId) {
+            /** @var Voucher $lockedVoucher */
+            $lockedVoucher = Voucher::whereKey($voucher->id)->lockForUpdate()->firstOrFail();
+
+            if (!$lockedVoucher->isDraft()) {
+                throw ValidationException::withMessages([
+                    'status' => 'هذا السند معتمد ومرحّل مسبقاً.',
+                ]);
+            }
+
+            $commissionData = $this->resolveSalesRepresentativeCommission([], $lockedVoucher);
+            $lockedVoucher->update(array_merge($commissionData, [
+                'status'       => Voucher::STATUS_CONFIRMED,
+                'confirmed_by' => $userId,
+                'confirmed_at' => now(),
+            ]));
+
+            $journalEntry = $this->generateJournalEntry($lockedVoucher);
+            $lockedVoucher->update(['journal_entry_id' => $journalEntry->id]);
+
+            if ($lockedVoucher->voucher_type === 'receipt' && $lockedVoucher->auto_settle_installments) {
+                $this->installmentService->autoSettleFromReceiptVoucher($lockedVoucher);
+            }
+
+            return $lockedVoucher->load($this->defaultRelations());
+        });
+    }
+
+    /**
+     * حذف السند مالياً وعكس أثره وقيوده (أو حذف المسودة مباشرة بدون عكس قيود)
      */
     public function deleteVoucher(Voucher $voucher): void
     {
         DB::transaction(function () use ($voucher) {
-            // عكس تسوية الأقساط المرتبطة بسند القبض قبل حذفه
-            $this->installmentService->reverseVoucherPayments($voucher);
+            /** @var Voucher $lockedVoucher */
+            $lockedVoucher = Voucher::whereKey($voucher->id)->lockForUpdate()->firstOrFail();
 
-            if ($voucher->journal_entry_id) {
-                $oldEntry = JournalEntry::find($voucher->journal_entry_id);
-                if ($oldEntry) {
-                    $this->journalService->deleteEntry($oldEntry);
+            if (!$lockedVoucher->isDraft()) {
+                // عكس تسوية الأقساط المرتبطة بسند القبض قبل حذفه
+                $this->installmentService->reverseVoucherPayments($lockedVoucher);
+
+                if ($lockedVoucher->journal_entry_id) {
+                    $oldEntry = JournalEntry::find($lockedVoucher->journal_entry_id);
+                    if ($oldEntry) {
+                        $this->journalService->deleteEntry($oldEntry);
+                    }
                 }
             }
 
             // الحذف الأرشيفي الآمن للمستند (Soft Delete)
-            $voucher->delete();
+            $lockedVoucher->delete();
         });
+    }
+
+    /**
+     * العلاقات القياسية المحملة مع السند المالي
+     *
+     * @return array<int, string>
+     */
+    private function defaultRelations(): array
+    {
+        $relations = ['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'subLedger', 'user', 'confirmer', 'journalEntry'];
+        if (Setting::get('sales_enable_installments', false)) {
+            $relations[] = 'installmentPayments.installment';
+            $relations[] = 'installmentPayments.sale';
+        }
+
+        return $relations;
     }
 
     /**

@@ -31,8 +31,9 @@ class SalesRepresentativeStatementService
     ): array {
         $repId = (int) $salesRepresentative->id;
 
-        // 1. سجل السدادات والسلف (سندات الصرف والقبض المباشرة على حساب المندوب)
+        // 1. سجل السدادات والسلف (سندات الصرف والقبض المؤكدة المباشرة على حساب المندوب)
         $settlementsQuery = Voucher::query()
+            ->confirmed()
             ->with(['treasury:id,name', 'bank:id,name', 'fundAccount:id,name'])
             ->where('sub_ledger_type', SalesRepresentative::class)
             ->where('sub_ledger_id', $repId);
@@ -101,8 +102,9 @@ class SalesRepresentativeStatementService
 
         $sales = $salesQuery->orderByDesc('invoice_date')->orderByDesc('id')->get();
 
-        // 3. سندات قبض العملاء المحصّلة عبر المندوب
+        // 3. سندات قبض العملاء المؤكدة والمحصّلة عبر المندوب
         $receiptsQuery = Voucher::query()
+            ->confirmed()
             ->with(['subLedger'])
             ->where('voucher_type', 'receipt')
             ->where('sub_ledger_type', Customer::class)
@@ -367,6 +369,7 @@ class SalesRepresentativeStatementService
 
         $voucherCollectionsQuery = DB::table('vouchers')
             ->whereNull('deleted_at')
+            ->where('status', Voucher::STATUS_CONFIRMED)
             ->where('voucher_type', 'receipt')
             ->where('sub_ledger_type', Customer::class)
             ->whereIn('sales_representative_id', $repIds);

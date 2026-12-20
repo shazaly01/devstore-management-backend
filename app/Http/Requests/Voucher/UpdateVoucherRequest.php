@@ -10,22 +10,36 @@ use App\Models\CostCenter;
 use App\Models\SalesRepresentative;
 use App\Models\Setting;
 use App\Models\User;
+use App\Models\Voucher;
 
 class UpdateVoucherRequest extends FormRequest
 {
     /**
-     * التحقق من صلاحية المستخدم لتعديل هذا السند المالي المحدد (ومنع تغيير نوعه لنوع غير مصرح به)
+     * التحقق من صلاحية المستخدم لتعديل السند المالي والتحقق من صلاحية الاعتماد عند تحويل المسودة إلى مؤكدة
      */
     public function authorize(): bool
     {
         $voucher = $this->route('voucher');
+        $user = $this->user();
         $targetType = $this->input('voucher_type');
 
-        if ($targetType !== null && !in_array($targetType, ['payment', 'receipt'], true)) {
-            return $this->user()->can('update', $voucher);
+        if (!$voucher) {
+            return false;
         }
 
-        return $this->user()->can('update', [$voucher, $targetType]);
+        $safeTargetType = ($targetType !== null && in_array($targetType, ['payment', 'receipt'], true))
+            ? $targetType
+            : null;
+
+        if (!$user->can('update', [$voucher, $safeTargetType])) {
+            return false;
+        }
+
+        if ($voucher->isDraft() && $this->input('status') === Voucher::STATUS_CONFIRMED) {
+            return $user->can('confirm', [$voucher, $safeTargetType]);
+        }
+
+        return true;
     }
 
     /**
@@ -123,8 +137,14 @@ class UpdateVoucherRequest extends FormRequest
      */
     public function rules(): array
     {
+        $voucher = $this->route('voucher');
+        $allowedStatuses = ($voucher && $voucher->isConfirmed())
+            ? [Voucher::STATUS_CONFIRMED]
+            : [Voucher::STATUS_DRAFT, Voucher::STATUS_CONFIRMED];
+
         return [
             'voucher_type'    => ['required', Rule::in(['payment', 'receipt'])],
+            'status'          => ['nullable', Rule::in($allowedStatuses)],
             'account_id'              => ['required', 'exists:accounts,id'],
             'cost_center_id'          => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
             'sales_representative_id' => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
@@ -252,6 +272,7 @@ class UpdateVoucherRequest extends FormRequest
     {
         return [
             'voucher_type'             => 'نوع السند المالي',
+            'status'                   => 'حالة السند المالي',
             'account_id'               => 'الحساب المستهدف الرئيسي',
             'cost_center_id'           => 'مركز التكلفة',
             'sales_representative_id'  => 'مندوب المبيعات',

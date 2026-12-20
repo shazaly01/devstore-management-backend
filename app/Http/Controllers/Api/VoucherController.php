@@ -82,9 +82,13 @@ class VoucherController extends Controller
                 $request->user()->id
             );
 
+            $message = $voucher->isDraft()
+                ? 'تم حفظ مسودة السند المالي بنجاح دون التأثير على الأرصدة أو القيود اليومية، بانتظار المراجعة والاعتماد.'
+                : 'تم حفظ السند المالي وتوليد القيود الحسابية المرتبطة به بنجاح.';
+
             return response()->json([
                 'success' => true,
-                'message' => 'تم حفظ السند المالي وتوليد القيود الحسابية المرتبطة به بنجاح.',
+                'message' => $message,
                 'data'    => new VoucherResource($voucher)
             ], 201);
 
@@ -113,7 +117,7 @@ class VoucherController extends Controller
         $this->assertUserCanAccessVoucher($request, $voucher);
 
         // ترطيب السند المفرد بالعلاقات التحليلية المساعدة للنقدية فوراً
-        $voucher->load(['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'user', 'journalEntry']);
+        $voucher->load(['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'subLedger', 'user', 'confirmer', 'journalEntry']);
 
         return response()->json([
             'success' => true,
@@ -129,11 +133,19 @@ class VoucherController extends Controller
         $this->assertUserCanAccessVoucher($request, $voucher);
 
         try {
-            $updatedVoucher = $this->voucherService->updateVoucher($voucher, $request->validated());
+            $updatedVoucher = $this->voucherService->updateVoucher(
+                $voucher,
+                $request->validated(),
+                $request->user()->id
+            );
+
+            $message = $updatedVoucher->isDraft()
+                ? 'تم تحديث مسودة السند المالي بنجاح.'
+                : 'تم تحديث السند المالي وإعادة موازنة وترحيل القيود المالية بنجاح.';
 
             return response()->json([
                 'success' => true,
-                'message' => 'تم تحديث السند المالي وإعادة موازنة وترحيل القيود المالية بنجاح.',
+                'message' => $message,
                 'data'    => new VoucherResource($updatedVoucher)
             ]);
 
@@ -162,11 +174,14 @@ class VoucherController extends Controller
         $this->assertUserCanAccessVoucher($request, $voucher);
 
         try {
+            $wasDraft = $voucher->isDraft();
             $this->voucherService->deleteVoucher($voucher);
 
             return response()->json([
                 'success' => true,
-                'message' => 'تم حذف السند المالي الموحد وعكس أثره المحاسبي من النظام بالكامل.'
+                'message' => $wasDraft
+                    ? 'تم حذف مسودة السند المالي بنجاح.'
+                    : 'تم حذف السند المالي الموحد وعكس أثره المحاسبي من النظام بالكامل.'
             ]);
 
         } catch (ValidationException $e) {
@@ -182,6 +197,38 @@ class VoucherController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'فشلت عملية حذف السند: ' . $e->getMessage()
+            ], 500);
+        }
+    }
+
+    /**
+     * اعتماد وترحيل مسودة سند مالي إلى سند مؤكد وتوليد قيده المحاسبي
+     */
+    public function confirm(Request $request, Voucher $voucher): JsonResponse
+    {
+        $this->authorize('confirm', $voucher);
+        $this->assertUserCanAccessVoucher($request, $voucher);
+
+        try {
+            $confirmedVoucher = $this->voucherService->confirmVoucher($voucher, $request->user()->id);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'تم اعتماد وترحيل السند المالي وتوليد القيد المحاسبي بنجاح.',
+                'data'    => new VoucherResource($confirmedVoucher),
+            ]);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'فشلت عملية اعتماد السند المالي: ' . $e->getMessage(),
             ], 500);
         }
     }

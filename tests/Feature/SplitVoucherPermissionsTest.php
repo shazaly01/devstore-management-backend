@@ -254,6 +254,58 @@ class SplitVoucherPermissionsTest extends TestCase
         $this->assertDatabaseHas('permissions', ['name' => 'receipt_voucher.view', 'guard_name' => 'api']);
     }
 
+    public function test_roles_permissions_matrix_groups_and_translates_all_seeded_permissions(): void
+    {
+        Sanctum::actingAs($this->superAdmin, ['*']);
+
+        $response = $this->getJson('/api/roles/permissions')->assertOk();
+        $modules  = collect($response->json('modules'))->keyBy('key');
+
+        $this->assertFalse($modules->has('other'), 'يجب ألا تسقط أي صلاحية معرّفة في صلاحيات إضافية.');
+
+        $this->assertSame(
+            ['dashboard', 'user', 'role', 'backup', 'setting'],
+            collect($modules->get('system')['groups'])->pluck('key')->all()
+        );
+        $this->assertSame(
+            ['sale', 'installment', 'customer', 'sales_representative', 'pricing'],
+            collect($modules->get('sales')['groups'])->pluck('key')->all()
+        );
+        $this->assertSame(
+            ['purchase', 'supplier'],
+            collect($modules->get('purchasing')['groups'])->pluck('key')->all()
+        );
+        $this->assertSame(
+            ['item', 'batch', 'category', 'unit', 'store', 'opening_stock', 'stock_adjustment', 'disassembly'],
+            collect($modules->get('inventory')['groups'])->pluck('key')->all()
+        );
+        $this->assertSame(
+            ['receipt_voucher', 'payment_voucher', 'treasury', 'bank', 'expense', 'journal_entry', 'account', 'cost_center', 'fiscal_year'],
+            collect($modules->get('accounting')['groups'])->pluck('key')->all()
+        );
+        $this->assertSame(
+            ['employee'],
+            collect($modules->get('hr')['groups'])->pluck('key')->all()
+        );
+        $this->assertSame(
+            ['report'],
+            collect($modules->get('reports')['groups'])->pluck('key')->all()
+        );
+
+        foreach ($modules as $module) {
+            foreach ($module['groups'] as $group) {
+                $this->assertNotSame($group['key'], $group['display_name'], "المجموعة {$group['key']} بلا ترجمة عربية.");
+                foreach ($group['permissions'] as $permission) {
+                    $this->assertNotSame($permission['action'], $permission['action_display'], "الإجراء {$permission['name']} بلا ترجمة عربية.");
+                }
+            }
+        }
+
+        $installmentGroup = collect($modules->get('sales')['groups'])->firstWhere('key', 'installment');
+        $collectPerm      = collect($installmentGroup['permissions'])->firstWhere('action', 'collect');
+        $this->assertSame('تحصيل قسط', $collectPerm['action_display']);
+    }
+
     private function paymentPayload(array $overrides = []): array
     {
         return array_merge([

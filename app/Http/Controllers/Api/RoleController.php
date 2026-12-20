@@ -95,11 +95,11 @@ class RoleController extends Controller
         $modulesConfig = [
             'system' => [
                 'display_name' => 'لوحة التحكم والنظام',
-                'groups'       => ['dashboard', 'user', 'role', 'company', 'setting', 'backup'],
+                'groups'       => ['dashboard', 'user', 'role', 'company', 'backup', 'setting'],
             ],
             'sales' => [
                 'display_name' => 'المبيعات والعملاء',
-                'groups'       => ['sale', 'customer', 'pricing'],
+                'groups'       => ['sale', 'installment', 'customer', 'sales_representative', 'pricing'],
             ],
             'purchasing' => [
                 'display_name' => 'المشتريات والموردون',
@@ -107,11 +107,11 @@ class RoleController extends Controller
             ],
             'inventory' => [
                 'display_name' => 'المخازن والأصناف',
-                'groups'       => ['store', 'category', 'unit', 'item', 'disassembly', 'opening_stock', 'stock_adjustment'],
+                'groups'       => ['item', 'batch', 'category', 'unit', 'store', 'opening_stock', 'stock_adjustment', 'disassembly'],
             ],
             'accounting' => [
-                'display_name' => 'الحسابات والمالية',
-                'groups'       => ['account', 'treasury', 'bank', 'voucher', 'expense', 'journal_entry'],
+                'display_name' => 'المالية والمحاسبة',
+                'groups'       => ['receipt_voucher', 'payment_voucher', 'treasury', 'bank', 'expense', 'journal_entry', 'account', 'cost_center', 'fiscal_year'],
             ],
             'hr' => [
                 'display_name' => 'الموارد البشرية',
@@ -134,23 +134,29 @@ class RoleController extends Controller
             'category'         => 'مجموعات الأصناف',
             'unit'             => 'وحدات القياس',
             'store'            => 'المخازن والمستودعات',
-            'item'             => 'دليل الأصناف والخدمات',
-            'disassembly'      => 'تفكيك وتجزئة الأصناف',
-            'customer'         => 'إدارة العملاء',
-            'supplier'         => 'إدارة الموردين',
-            'employee'         => 'إدارة الموظفين',
-            'account'          => 'شجرة الحسابات',
-            'treasury'         => 'الخزائن المالية',
-            'bank'             => 'الحسابات البنكية',
-            'expense'          => 'بنود المصروفات',
-            'purchase'         => 'فواتير المشتريات',
-            'sale'             => 'فواتير المبيعات',
-            'pricing'          => 'سياسات التسعير والعملات',
-            'voucher'          => 'سندات القبض والصرف',
-            'stock_adjustment' => 'التسويات الجردية',
-            'opening_stock'    => 'بضاعة أول المدة',
-            'journal_entry'    => 'القيود اليومية المركبة',
-            'report'           => 'قسم التقارير الموحد',
+            'item'                 => 'دليل الأصناف والخدمات',
+            'batch'                => 'تشغيلات ودفعات الأصناف',
+            'disassembly'          => 'تفكيك وتجزئة الأصناف',
+            'customer'             => 'إدارة العملاء',
+            'sales_representative' => 'إدارة المناديب',
+            'supplier'             => 'إدارة الموردين',
+            'employee'             => 'إدارة الموظفين',
+            'account'              => 'شجرة الحسابات',
+            'treasury'             => 'الخزائن المالية',
+            'bank'                 => 'الحسابات البنكية',
+            'expense'              => 'بنود المصروفات',
+            'purchase'             => 'فواتير المشتريات',
+            'sale'                 => 'فواتير المبيعات',
+            'installment'          => 'السدادات والأقساط',
+            'pricing'              => 'سياسات التسعير والعملات',
+            'receipt_voucher'      => 'سندات القبض',
+            'payment_voucher'      => 'سندات الصرف',
+            'stock_adjustment'     => 'التسويات الجردية',
+            'opening_stock'        => 'بضاعة أول المدة',
+            'journal_entry'        => 'القيود اليومية المركبة',
+            'cost_center'          => 'مراكز التكلفة',
+            'fiscal_year'          => 'السنوات المالية',
+            'report'               => 'قسم التقارير الموحد',
         ];
 
         // 3. قاموس ترجمة الإجراءات القياسية والخاصة والتقارير
@@ -160,7 +166,7 @@ class RoleController extends Controller
             'update'                => 'تعديل',
             'delete'                => 'حذف',
             'discount'              => 'منح خصم',
-            'draft'                 => 'فاتورة مبدئية',
+            'draft'                 => 'حفظ كمسودة',
             'confirm'               => 'اعتماد نهائي',
             'print'                 => 'طباعة',
             'approve'               => 'اعتماد',
@@ -179,6 +185,7 @@ class RoleController extends Controller
             'trial_balance'         => 'ميزان المراجعة',
             'download'              => 'تحميل',
             'restore'               => 'استعادة',
+            'collect'               => 'تحصيل قسط',
         ];
 
         // خريطة عكسية سريعة لمعرفة الموديول التابع له كل groupKey

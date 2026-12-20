@@ -151,8 +151,9 @@ class SalesRepresentativeController extends Controller
 
         $salesRepresentative->load('account')->loadCount('customers');
 
-        // 1. سجل السدادات والسلف (سندات الصرف والقبض المباشرة على حساب المندوب)
+        // 1. سجل السدادات والسلف (سندات الصرف والقبض المؤكدة المباشرة على حساب المندوب)
         $settlementsQuery = Voucher::query()
+            ->confirmed()
             ->with(['treasury:id,name', 'bank:id,name', 'fundAccount:id,name', 'user:id,full_name'])
             ->where('sub_ledger_type', SalesRepresentative::class)
             ->where('sub_ledger_id', $salesRepresentative->id);
@@ -229,8 +230,9 @@ class SalesRepresentativeController extends Controller
 
         $sales = $salesQuery->orderByDesc('invoice_date')->orderByDesc('id')->get();
 
-        // 3. مصادر العمولات: سندات قبض العملاء المحصّلة عبر المندوب
+        // 3. مصادر العمولات: سندات قبض العملاء المؤكدة والمحصّلة عبر المندوب
         $receiptsQuery = Voucher::query()
+            ->confirmed()
             ->with(['subLedger'])
             ->where('voucher_type', 'receipt')
             ->where('sub_ledger_type', Customer::class)

@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api;
 
+use App\Models\Voucher;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Str;
@@ -18,10 +19,14 @@ class VoucherResource extends JsonResource
             ? ($this->treasury->name ?? $this->fundAccount->name ?? null)
             : ($this->bank->name ?? $this->fundAccount->name ?? null);
 
+        $status = $this->status ?? Voucher::STATUS_CONFIRMED;
+
         return [
             'id'                 => $this->id,
             'voucher_type'       => $this->voucher_type,
             'voucher_type_lbl'   => $this->voucher_type === 'payment' ? 'سند صرف مالي' : 'سند قبض مالي',
+            'status'             => $status,
+            'status_lbl'         => $status === Voucher::STATUS_DRAFT ? 'مسودة' : 'مؤكد',
             'voucher_sequence'   => $this->voucher_sequence,
             'voucher_number'     => $this->voucher_number,
 
@@ -55,13 +60,17 @@ class VoucherResource extends JsonResource
             'bank_name'          => $this->bank->name ?? null,
 
             // البيانات المالية والزمنية الصافية
-            'amount'             => (float) $this->amount,
-            'voucher_date'       => $this->voucher_date ? $this->voucher_date->format('Y-m-d H:i:s') : null,
-            'notes'              => $this->notes,
+            'amount'                   => (float) $this->amount,
+            'voucher_date'             => $this->voucher_date ? $this->voucher_date->format('Y-m-d H:i:s') : null,
+            'notes'                    => $this->notes,
+            'auto_settle_installments' => (bool) ($this->auto_settle_installments ?? false),
 
-            // روابط منشئ السند وقيد اليومية الناتج
+            // روابط منشئ السند ومعتمد السند وقيد اليومية الناتج
             'user_id'            => $this->user_id,
             'user_name'          => $this->user->full_name ?? $this->user->name ?? null,
+            'confirmed_by'       => $this->confirmed_by,
+            'confirmed_by_name'  => $this->whenLoaded('confirmer', fn () => $this->confirmer?->full_name ?? $this->confirmer?->name),
+            'confirmed_at'       => $this->confirmed_at ? $this->confirmed_at->format('Y-m-d H:i:s') : null,
             'journal_entry_id'   => $this->journal_entry_id,
             'journal_entry_no'   => $this->journalEntry->entry_number ?? null,
 

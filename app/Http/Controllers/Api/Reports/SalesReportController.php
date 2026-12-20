@@ -323,6 +323,7 @@ class SalesReportController extends Controller
 
             $vouchersQuery = DB::table('vouchers')
                 ->whereNull('deleted_at')
+                ->where('status', 'confirmed')
                 ->where('voucher_type', 'receipt')
                 ->where('sub_ledger_type', Customer::class)
                 ->whereIn('sales_representative_id', $repIds);
@@ -350,6 +351,7 @@ class SalesReportController extends Controller
 
             $payoutsQuery = DB::table('vouchers')
                 ->whereNull('deleted_at')
+                ->where('status', 'confirmed')
                 ->whereIn('voucher_type', ['payment', 'receipt'])
                 ->where('sub_ledger_type', SalesRepresentative::class)
                 ->whereIn('sub_ledger_id', $repIds);

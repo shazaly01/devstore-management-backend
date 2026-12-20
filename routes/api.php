@@ -278,6 +278,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::apiResource('opening-stocks', OpeningStockController::class);
 
+    Route::post('vouchers/{voucher}/confirm', [\App\Http\Controllers\Api\VoucherController::class, 'confirm'])->name('vouchers.confirm');
     Route::apiResource('vouchers', \App\Http\Controllers\Api\VoucherController::class);
 
     // موديول التسويات الجردية المستقل لإدارة كميات المستودعات وفروقات جرد الأصناف

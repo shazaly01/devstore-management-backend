@@ -14,8 +14,13 @@ class Voucher extends Model
 {
     use HasFactory, SoftDeletes;
 
+    // حالات دورة حياة السند المالي (مسودة / مؤكد ومرحّل)
+    public const STATUS_DRAFT = 'draft';
+    public const STATUS_CONFIRMED = 'confirmed';
+
     protected $fillable = [
         'voucher_type',
+        'status',
         'voucher_sequence',
         'voucher_number',
         'account_id',
@@ -32,18 +37,25 @@ class Voucher extends Model
         'amount',
         'voucher_date',
         'notes',
+        'auto_settle_installments',
         'user_id',
+        'confirmed_by',
+        'confirmed_at',
         'journal_entry_id',
     ];
 
     protected $casts = [
-        'voucher_sequence'        => 'integer',
-        'cost_center_id'          => 'integer',
-        'sales_representative_id' => 'integer',
-        'commission_rate'         => 'float',
-        'commission_amount'       => 'float',
-        'amount'                  => 'float',
-        'voucher_date'            => 'datetime',
+        'status'                   => 'string',
+        'voucher_sequence'         => 'integer',
+        'cost_center_id'           => 'integer',
+        'sales_representative_id'  => 'integer',
+        'commission_rate'          => 'float',
+        'commission_amount'        => 'float',
+        'amount'                   => 'float',
+        'voucher_date'             => 'datetime',
+        'auto_settle_installments' => 'boolean',
+        'confirmed_by'             => 'integer',
+        'confirmed_at'             => 'datetime',
     ];
 
     /**
@@ -139,6 +151,34 @@ class Voucher extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
+    }
+
+    /**
+     * المستخدم الذي اعتمد ورحّل السند المالي
+     */
+    public function confirmer(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'confirmed_by');
+    }
+
+    public function isDraft(): bool
+    {
+        return $this->status === self::STATUS_DRAFT;
+    }
+
+    public function isConfirmed(): bool
+    {
+        return ($this->status ?? self::STATUS_CONFIRMED) === self::STATUS_CONFIRMED;
+    }
+
+    public function scopeConfirmed($query)
+    {
+        return $query->where($this->getTable() . '.status', self::STATUS_CONFIRMED);
+    }
+
+    public function scopeDraft($query)
+    {
+        return $query->where($this->getTable() . '.status', self::STATUS_DRAFT);
     }
 
     /**

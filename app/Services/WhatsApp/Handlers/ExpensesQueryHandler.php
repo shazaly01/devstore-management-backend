@@ -196,6 +196,7 @@ class ExpensesQueryHandler implements QueryHandlerInterface
 
         $rows = $query
             ->whereNull('vouchers.deleted_at')
+            ->where('vouchers.status', 'confirmed')
             ->where('vouchers.voucher_type', 'payment')
             ->where(function ($q) {
                 $q->where('vouchers.sub_ledger_type', 'like', '%Expense%')
