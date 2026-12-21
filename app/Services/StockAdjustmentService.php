@@ -220,7 +220,20 @@ class StockAdjustmentService
             $lines = $data['lines'] ?? [];
             $usesBatch = $item->usesBatchTracking();
             $unitsById = $item->units->keyBy('id');
-            $baseItemUnit = $this->resolveBaseItemUnit($item);
+            $storeModel = Store::find((int) $lockedDraft->store_id);
+            $unitPolicy = app(StoreUnitPolicyService::class);
+            $baseItemUnit = ($storeModel && $storeModel->wholesale_only)
+                ? ($unitPolicy->resolveWholesaleUnit($item) ?? $this->resolveBaseItemUnit($item))
+                : $this->resolveBaseItemUnit($item);
+
+            if ($storeModel && $storeModel->wholesale_only) {
+                foreach ($lines as $line) {
+                    $candidateUnit = $unitsById->get((int) ($line['item_unit_id'] ?? 0));
+                    if ($candidateUnit) {
+                        $unitPolicy->assertAllowedUnitForStore($storeModel, $item, $candidateUnit);
+                    }
+                }
+            }
 
             if ($usesBatch) {
                 $this->upsertBatchDraftLines($lockedDraft, $item, $lines, $unitsById, $baseItemUnit, $mode);
@@ -526,8 +539,10 @@ class StockAdjustmentService
         $itemIds = collect($items)->pluck('item_id')->unique()->toArray();
         $unitIds = collect($items)->pluck('item_unit_id')->unique()->toArray();
 
-        $itemsCollection = Item::with('baseUnit')->whereIn('id', $itemIds)->get()->keyBy('id');
+        $itemsCollection = Item::with(['baseUnit', 'units.unit'])->whereIn('id', $itemIds)->get()->keyBy('id');
         $itemUnitsCollection = ItemUnit::with('unit')->whereIn('id', $unitIds)->get()->keyBy('id');
+        $storeModel = Store::find((int) $adjustment->store_id);
+        $unitPolicy = app(StoreUnitPolicyService::class);
 
         foreach ($items as $itemData) {
             $item = $itemsCollection->get($itemData['item_id']);
@@ -539,6 +554,10 @@ class StockAdjustmentService
             $itemUnit = $itemUnitsCollection->get($itemData['item_unit_id']);
             if (!$itemUnit || $itemUnit->item_id !== $item->id) {
                 throw new Exception('خطأ لوجستي: وحدة الصنف المحددة غير متطابقة.');
+            }
+
+            if ($storeModel && $storeModel->wholesale_only) {
+                $unitPolicy->assertAllowedUnitForStore($storeModel, $item, $itemUnit);
             }
 
             $unitFactor = (float) ($itemUnit->conversion_factor > 0 ? $itemUnit->conversion_factor : 1.0);
@@ -891,6 +910,8 @@ class StockAdjustmentService
     private function findUncountedWithStock(int $storeId, array $countedItemIds, array $countedBatchIds): array
     {
         $results = [];
+        $storeModel = Store::find($storeId);
+        $unitPolicy = app(StoreUnitPolicyService::class);
 
         $stocks = ItemStock::with(['item.units.unit', 'item.baseUnit'])
             ->where('store_id', $storeId)
@@ -909,11 +930,15 @@ class StockAdjustmentService
                 continue;
             }
 
-            $baseUnit = $item->units->first(fn (ItemUnit $u) => (int) $u->unit_id === (int) $item->base_unit_id && abs((float) $u->conversion_factor - 1.0) < 0.0001)
-                ?? $item->units->sortBy('conversion_factor')->first();
+            $baseUnit = ($storeModel && $storeModel->wholesale_only)
+                ? ($unitPolicy->resolveWholesaleUnit($item) ?? $item->units->sortBy('conversion_factor')->first())
+                : ($item->units->first(fn (ItemUnit $u) => (int) $u->unit_id === (int) $item->base_unit_id && abs((float) $u->conversion_factor - 1.0) < 0.0001)
+                    ?? $item->units->sortBy('conversion_factor')->first());
             if (!$baseUnit) {
                 continue;
             }
+
+            $unitFactor = (float) ($baseUnit->conversion_factor > 0 ? $baseUnit->conversion_factor : 1.0);
 
             if ($item->usesBatchTracking()) {
                 $batches = ItemBatch::where('store_id', $storeId)
@@ -924,7 +949,7 @@ class StockAdjustmentService
                     ->get();
 
                 foreach ($batches as $batch) {
-                    $qty = (float) $batch->current_quantity;
+                    $qty = round((float) $batch->current_quantity / $unitFactor, 4);
                     $cost = (float) $baseUnit->cost;
                     $results[] = [
                         'item_id'           => $item->id,
@@ -944,7 +969,7 @@ class StockAdjustmentService
                     continue;
                 }
 
-                $qty = (float) $stock->current_quantity;
+                $qty = round((float) $stock->current_quantity / $unitFactor, 4);
                 $cost = (float) $baseUnit->cost;
                 $results[] = [
                     'item_id'           => $item->id,

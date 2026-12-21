@@ -11,6 +11,8 @@ use App\Models\ItemStock;
 use App\Models\ItemMovement;
 use App\Models\Setting;
 use App\Models\StockAdjustment;
+use App\Models\Store;
+use App\Services\StoreUnitPolicyService;
 use Carbon\Carbon;
 
 class InventoryReportController extends Controller
@@ -70,8 +72,9 @@ class InventoryReportController extends Controller
         }
 
         $stocks = $query->get();
+        $unitPolicy = app(StoreUnitPolicyService::class);
 
-        $reportData = $stocks->map(function ($stock) use ($batchesEnabled, $blockExpired, $warningDays, $today) {
+        $reportData = $stocks->map(function ($stock) use ($batchesEnabled, $blockExpired, $warningDays, $today, $unitPolicy) {
             $item = $stock->item;
             if (!$item) {
                 return null;
@@ -163,14 +166,25 @@ class InventoryReportController extends Controller
                 }
             }
 
+            $display = $unitPolicy->formatQuantityForStore($stock->store, $item, $baseQty);
+            $displayFactor = (float) ($display['factor'] > 0 ? $display['factor'] : 1.0);
+
             return [
                 'stock_id'                => $stock->id,
                 'store_id'                => (int) $stock->store_id,
                 'store_name'              => $stock->store->name ?? null,
+                'store_wholesale_only'    => (bool) ($stock->store?->wholesale_only ?? false),
                 'item_id'                 => $item->id,
                 'item_name'               => $item->name,
                 'uses_batch_tracking'     => $usesBatchTracking,
                 'current_quantity_base'   => $baseQty,
+                'display_quantity'        => $display['quantity'],
+                'display_unit_name'       => $display['unit_name'],
+                'display_factor'          => $displayFactor,
+                'display_is_fractional'   => $display['is_fractional'],
+                'display_label'           => $display['label'],
+                'display_unit_cost'       => round($effectiveUnitCost * $displayFactor, 4),
+                'display_unit_price'      => round($basePrice * $displayFactor, 2),
                 'sellable_quantity_base'  => $sellableQuantityBase,
                 'expired_quantity_base'   => $expiredQuantityBase,
                 'active_batches_count'    => $activeBatchesCount,
@@ -205,19 +219,30 @@ class InventoryReportController extends Controller
             ];
         })->filter()->values();
 
-        // احتساب الإجماليات العامة لكروت التقرير
+        // احتساب الإجماليات العامة لكروت التقرير مع مراعاة عدم خلط الكراتين مع القطع
         $totalItems = $reportData->count();
         $grandTotalQuantity = (float) $reportData->sum('current_quantity_base');
         $grandTotalCostValue = (float) $reportData->sum('total_cost_value');
         $grandTotalSaleValue = (float) $reportData->sum('total_sale_value');
+        $wholesaleCount = $reportData->where('store_wholesale_only', true)->count();
+        $allWholesale = $totalItems > 0 && $wholesaleCount === $totalItems;
+        $isMixedStores = $wholesaleCount > 0 && $wholesaleCount < $totalItems;
+        $quantityMode = $allWholesale ? 'wholesale' : ($isMixedStores ? 'mixed' : 'base');
+        $displayGrandTotalQuantity = $allWholesale
+            ? round((float) $reportData->sum('display_quantity'), 4)
+            : $grandTotalQuantity;
 
         return response()->json([
             'success' => true,
             'summary' => [
-                'total_items'             => $totalItems,
-                'grand_total_quantity'   => $grandTotalQuantity,
-                'grand_total_cost_value' => round($grandTotalCostValue, 2),
-                'grand_total_sale_value' => round($grandTotalSaleValue, 2),
+                'total_items'                  => $totalItems,
+                'grand_total_quantity'         => $grandTotalQuantity,
+                'display_grand_total_quantity' => $displayGrandTotalQuantity,
+                'all_wholesale'                => $allWholesale,
+                'is_mixed_stores'              => $isMixedStores,
+                'quantity_mode'                => $quantityMode,
+                'grand_total_cost_value'       => round($grandTotalCostValue, 2),
+                'grand_total_sale_value'       => round($grandTotalSaleValue, 2),
             ],
             'data'    => $reportData
         ]);
@@ -283,6 +308,11 @@ class InventoryReportController extends Controller
             ->orderBy('id', 'asc')
             ->get();
 
+        $itemModel = Item::with(['baseUnit', 'units.unit'])->find($itemId);
+        $storeModel = $storeId ? Store::find($storeId) : null;
+        $unitPolicy = app(StoreUnitPolicyService::class);
+        $isWholesaleView = (bool) ($storeModel?->wholesale_only && $itemModel);
+
         $runningBalance = $openingBalance;
         $reportLines = [];
 
@@ -290,27 +320,44 @@ class InventoryReportController extends Controller
             $baseQty = (float) $move->base_quantity;
             $runningBalance += $baseQty;
 
+            $displayRunning = $isWholesaleView
+                ? $unitPolicy->formatQuantityForStore($storeModel, $itemModel, $runningBalance)
+                : null;
+            $displayMove = $isWholesaleView
+                ? $unitPolicy->formatQuantityForStore($storeModel, $itemModel, $baseQty)
+                : null;
+
             $reportLines[] = [
-                'id'              => $move->id,
-                'date'            => $move->created_at->format('Y-m-d H:i:s'),
-                'movement_type'   => $move->movement_type,
-                'document_no'     => $move->document_no,
-                'store_name'      => $move->store->name ?? null,
-                'unit_name_used'  => $move->unit_name_used,
-                'item_batch_id'   => $move->item_batch_id,
-                'batch_number'    => $move->batch_number,
-                'expiry_date'     => $move->expiry_date ? Carbon::parse($move->expiry_date)->format('Y-m-d') : null,
-                'quantity'        => (float) $move->quantity,
-                'base_quantity'   => $baseQty,
-                'cost_price'      => (float) $move->cost_price,
-                'direction'       => $baseQty >= 0 ? 'in' : 'out',
-                'direction_lbl'   => $baseQty >= 0 ? 'وارد / حيازة' : 'صادر / منصرف',
-                'running_balance' => $runningBalance,
-                'notes'           => $move->notes
+                'id'                      => $move->id,
+                'date'                    => $move->created_at->format('Y-m-d H:i:s'),
+                'movement_type'           => $move->movement_type,
+                'document_no'             => $move->document_no,
+                'store_name'              => $move->store->name ?? null,
+                'unit_name_used'          => $move->unit_name_used,
+                'item_batch_id'           => $move->item_batch_id,
+                'batch_number'            => $move->batch_number,
+                'expiry_date'             => $move->expiry_date ? Carbon::parse($move->expiry_date)->format('Y-m-d') : null,
+                'quantity'                => (float) $move->quantity,
+                'base_quantity'           => $baseQty,
+                'display_quantity'        => $displayMove ? $displayMove['quantity'] : (float) $move->quantity,
+                'display_label'           => $displayMove ? $displayMove['label'] : null,
+                'cost_price'              => (float) $move->cost_price,
+                'direction'               => $baseQty >= 0 ? 'in' : 'out',
+                'direction_lbl'           => $baseQty >= 0 ? 'وارد / حيازة' : 'صادر / منصرف',
+                'running_balance'         => $runningBalance,
+                'display_running_balance' => $displayRunning ? $displayRunning['quantity'] : $runningBalance,
+                'display_running_label'   => $displayRunning ? $displayRunning['label'] : null,
+                'notes'                   => $move->notes
             ];
         }
 
-        $itemModel = Item::find($itemId);
+        $displayOpening = $isWholesaleView
+            ? $unitPolicy->formatQuantityForStore($storeModel, $itemModel, $openingBalance)
+            : null;
+        $displayClosing = $isWholesaleView
+            ? $unitPolicy->formatQuantityForStore($storeModel, $itemModel, $runningBalance)
+            : null;
+
         $filteredBatchInfo = null;
         if ($itemBatchId !== null) {
             $batchRecord = ItemBatch::where('item_id', $itemId)
@@ -329,12 +376,19 @@ class InventoryReportController extends Controller
         return response()->json([
             'success' => true,
             'meta'    => [
-                'item_id'             => $itemId,
-                'item_name'           => $itemModel->name ?? '',
-                'uses_batch_tracking' => $itemModel ? $itemModel->usesBatchTracking() : false,
-                'filtered_batch'      => $filteredBatchInfo,
-                'opening_balance'     => $openingBalance,
-                'closing_balance'     => $runningBalance,
+                'item_id'                 => $itemId,
+                'item_name'               => $itemModel->name ?? '',
+                'uses_batch_tracking'     => $itemModel ? $itemModel->usesBatchTracking() : false,
+                'filtered_batch'          => $filteredBatchInfo,
+                'opening_balance'         => $openingBalance,
+                'closing_balance'         => $runningBalance,
+                'store_wholesale_only'    => $isWholesaleView,
+                'display_unit_name'       => $displayClosing['unit_name'] ?? $itemModel?->baseUnit?->name,
+                'display_factor'          => $displayClosing['factor'] ?? 1.0,
+                'display_opening_balance' => $displayOpening['quantity'] ?? $openingBalance,
+                'display_opening_label'   => $displayOpening['label'] ?? null,
+                'display_closing_balance' => $displayClosing['quantity'] ?? $runningBalance,
+                'display_closing_label'   => $displayClosing['label'] ?? null,
             ],
             'data'    => $reportLines
         ]);
@@ -402,7 +456,8 @@ class InventoryReportController extends Controller
         $stocks = $query->get();
 
         $totalValuation = 0.00;
-        $itemsData = $stocks->map(function ($stock) use (&$totalValuation, $batchesEnabled) {
+        $unitPolicy = app(StoreUnitPolicyService::class);
+        $itemsData = $stocks->map(function ($stock) use (&$totalValuation, $batchesEnabled, $unitPolicy) {
             $item = $stock->item;
             if (!$item) {
                 return null;
@@ -429,15 +484,23 @@ class InventoryReportController extends Controller
             }
 
             $totalValuation += $lineValue;
+            $display = $unitPolicy->formatQuantityForStore($stock->store, $item, $qty);
+            $displayFactor = (float) ($display['factor'] > 0 ? $display['factor'] : 1.0);
 
             return [
-                'store_name'       => $stock->store->name ?? null,
-                'item_id'          => $item->id,
-                'item_name'        => $item->name,
-                'current_quantity' => $qty,
-                'unit_name'        => $item->baseUnit->name ?? null,
-                'unit_cost'        => $cost,
-                'total_value'      => round($lineValue, 2)
+                'store_name'           => $stock->store->name ?? null,
+                'store_wholesale_only' => (bool) ($stock->store?->wholesale_only ?? false),
+                'item_id'              => $item->id,
+                'item_name'            => $item->name,
+                'current_quantity'     => $qty,
+                'unit_name'            => $item->baseUnit->name ?? null,
+                'display_quantity'     => $display['quantity'],
+                'display_unit_name'    => $display['unit_name'],
+                'display_factor'       => $displayFactor,
+                'display_label'        => $display['label'],
+                'display_unit_cost'    => round($cost * $displayFactor, 4),
+                'unit_cost'            => $cost,
+                'total_value'          => round($lineValue, 2)
             ];
         })->filter()->values();
 

@@ -11,6 +11,7 @@ use App\Models\Store;
 use App\Models\Supplier;
 use App\Models\User;
 use App\Services\PurchaseService;
+use App\Services\StoreUnitPolicyService;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\PendingActionStoreService;
 use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
@@ -159,6 +160,7 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
         if (!$storeId) {
             return '⚠️ لا يوجد مخزن مسجل في النظام لإصدار مسودة المشتريات.';
         }
+        $storeModel = Store::find((int) $storeId);
 
         $costCenterId   = $this->resolveCostCenterId($user);
         $paymentType    = $this->resolvePaymentType($parsedIntent['payment_type'] ?? null);
@@ -210,7 +212,7 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
                 continue;
             }
 
-            $itemUnit = $this->resolveItemUnit($item, $requestedUnit);
+            $itemUnit = $this->resolveItemUnit($item, $requestedUnit, $storeModel);
             if (!$itemUnit) {
                 $unmatchedItems[] = "{$item->name} (لا توجد وحدة مسجلة)";
                 continue;
@@ -693,10 +695,29 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
         return ['match' => $topMatch, 'ambiguous' => count($scored) > 1, 'fuzzy' => true, 'alternatives' => $alternatives];
     }
 
-    protected function resolveItemUnit(Item $item, ?string $requestedUnit): ?ItemUnit
+    protected function resolveItemUnit(Item $item, ?string $requestedUnit, ?Store $store = null): ?ItemUnit
     {
         if ($item->units->isEmpty()) {
             return null;
+        }
+
+        if ($store && $store->wholesale_only && $item->item_type !== 'service') {
+            $allowedUnits = app(StoreUnitPolicyService::class)->resolveAllowedWholesaleUnits($item);
+
+            if (!empty($requestedUnit)) {
+                $normalizedUnit = $this->normalizeArabic($requestedUnit);
+                $matched        = $allowedUnits->first(function (ItemUnit $u) use ($normalizedUnit) {
+                    $name = $this->normalizeArabic((string) ($u->unit?->name ?? ''));
+
+                    return $name !== '' && ($name === $normalizedUnit || str_contains($name, $normalizedUnit) || str_contains($normalizedUnit, $name));
+                });
+
+                if ($matched) {
+                    return $matched;
+                }
+            }
+
+            return $allowedUnits->first() ?? $item->units->first();
         }
 
         if (!empty($requestedUnit)) {

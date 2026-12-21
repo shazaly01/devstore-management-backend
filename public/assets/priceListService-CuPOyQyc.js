@@ -1,0 +1,1 @@
+import{N as t}from"./index-m4ykUeQA.js";const r="/price-lists",i={get(e={}){return t.get(r,{params:e})},find(e){return t.get(`${r}/${e}`)},create(e){return t.post(r,e)},update(e,p){return t.put(`${r}/${e}`,p)},delete(e){return t.delete(`${r}/${e}`)}};export{i as p};

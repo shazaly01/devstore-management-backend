@@ -3,6 +3,8 @@
 namespace App\Http\Resources\Api;
 
 use App\Models\Setting;
+use App\Models\Store;
+use App\Services\StoreUnitPolicyService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -20,7 +22,9 @@ class ItemResource extends JsonResource
         $currentStoreId = $request->input('store_id');
         $minMargin = (float) $this->min_margin_percentage;
 
-        $currentStock = (float) ($this->stocks->where('store_id', $currentStoreId)->first()?->current_quantity ?? 0);
+        $currentStockRow = $this->stocks->where('store_id', $currentStoreId)->first();
+        $currentStock = (float) ($currentStockRow?->current_quantity ?? 0);
+        $reorderLevel = (float) ($currentStockRow?->reorder_level ?? 0);
         $usesBatchTracking = $this->usesBatchTracking();
 
         $sellableStock = $currentStock;
@@ -82,7 +86,9 @@ class ItemResource extends JsonResource
             'expired_stock'          => $expiredStock,
 
             // حقن حد الطلب الفعلي المخصص لهذا المخزن بالتحديد لإطلاقه في شاشات التنبيه
-            'reorder_level'          => (float) ($this->stocks->where('store_id', $currentStoreId)->first()?->reorder_level ?? 0),
+            'reorder_level'          => $reorderLevel,
+
+            ...$this->buildStoreDisplayFields($request, $currentStoreId, $currentStockRow?->relationLoaded('store') ? $currentStockRow->store : null, $currentStock, $sellableStock, $expiredStock, $reorderLevel),
 
             // قائمة التشغيلات المتاحة في المخزن الحالي مرتبة حسب FEFO عند تحميلها مسبقاً
             'batches'                => $this->when(
@@ -132,6 +138,52 @@ class ItemResource extends JsonResource
                     }),
                 ];
             }),
+        ];
+    }
+
+    /**
+     * حقول العرض الإضافية المتكيفة مع وضع المخزن (جملة فقط أو عادي) مع الحفاظ الكامل على المفاتيح القائمة
+     *
+     * @return array<string, mixed>
+     */
+    protected function buildStoreDisplayFields(
+        Request $request,
+        mixed $currentStoreId,
+        ?Store $loadedStore,
+        float $currentStock,
+        float $sellableStock,
+        float $expiredStock,
+        float $reorderLevel
+    ): array {
+        $store = $loadedStore;
+        if (!$store && $currentStoreId) {
+            $cacheKey = '_wholesale_store_' . (int) $currentStoreId;
+            if ($request->attributes->has($cacheKey)) {
+                $store = $request->attributes->get($cacheKey);
+            } else {
+                $store = Store::find((int) $currentStoreId);
+                $request->attributes->set($cacheKey, $store);
+            }
+        }
+
+        $policy = app(StoreUnitPolicyService::class);
+        $displayStock = $policy->formatQuantityForStore($store, $this->resource, $currentStock);
+        $displaySellable = $policy->formatQuantityForStore($store, $this->resource, $sellableStock);
+        $displayExpired = $policy->formatQuantityForStore($store, $this->resource, $expiredStock);
+        $displayReorder = $policy->formatQuantityForStore($store, $this->resource, $reorderLevel);
+
+        return [
+            'store_wholesale_only'   => (bool) ($store?->wholesale_only ?? false),
+            'display_item_unit_id'   => $displayStock['item_unit_id'],
+            'display_unit_id'        => $displayStock['unit_id'],
+            'display_unit_name'      => $displayStock['unit_name'],
+            'display_factor'         => $displayStock['factor'],
+            'display_stock'          => $displayStock['quantity'],
+            'display_sellable_stock' => $displaySellable['quantity'],
+            'display_expired_stock'  => $displayExpired['quantity'],
+            'display_reorder_level'  => $displayReorder['quantity'],
+            'display_is_fractional'  => $displayStock['is_fractional'],
+            'display_label'          => $displayStock['label'],
         ];
     }
 }

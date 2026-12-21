@@ -259,12 +259,22 @@ class PurchaseService
                 throw new Exception('لا يمكن تأكيد فاتورة لا تحتوي على أي أصناف.');
             }
 
-            // تدقيق سلامة الكميات وهوامش الربح قبل الاعتماد النهائي
+            // تدقيق سلامة الكميات وهوامش الربح ووحدة مخزن الجملة قبل الاعتماد النهائي
+            $storeModel = Store::find((int) $lockedPurchase->store_id);
+            $unitPolicy = app(StoreUnitPolicyService::class);
+
             foreach ($lockedPurchase->items as $index => $item) {
                 $rowNumber = $index + 1;
 
                 if ((float) $item->quantity <= 0) {
                     throw new Exception("السطر رقم ({$rowNumber}): لا يمكن اعتماد كمية صفر أو أقل.");
+                }
+
+                if ($storeModel && $storeModel->wholesale_only) {
+                    $itemUnit = ItemUnit::with(['unit', 'item.baseUnit', 'item.units.unit'])->find($item->item_unit_id);
+                    if ($itemUnit && $itemUnit->item) {
+                        $unitPolicy->assertAllowedUnitForStore($storeModel, $itemUnit->item, $itemUnit, "items.{$index}.item_unit_id");
+                    }
                 }
 
                 if (
@@ -436,9 +446,18 @@ class PurchaseService
 
                     $requiredBaseReturn = round((float) $purchaseItem->quantity * $unitFactor, 4);
                     if (((float) $batch->current_quantity + 0.0001) < $requiredBaseReturn) {
+                        $storeModel = Store::find((int) $purchase->store_id);
+                        $unitPolicy = app(StoreUnitPolicyService::class);
+                        $availLabel = ($storeModel && $storeModel->wholesale_only)
+                            ? $unitPolicy->formatErrorStockLabel($storeModel, $itemModel, (float) $batch->current_quantity)
+                            : (string) $batch->current_quantity;
+                        $reqLabel = ($storeModel && $storeModel->wholesale_only)
+                            ? $unitPolicy->formatErrorStockLabel($storeModel, $itemModel, $requiredBaseReturn)
+                            : (string) $requiredBaseReturn;
+
                         throw ValidationException::withMessages([
                             'items' => [
-                                "الرصيد المتوفر في التشغيلة [{$batch->batch_number}] للصنف [{$itemModel->name}] هو ({$batch->current_quantity}) بالوحدة الأساسية، ولا يكفي لإرجاع ({$requiredBaseReturn})."
+                                "الرصيد المتوفر في التشغيلة [{$batch->batch_number}] للصنف [{$itemModel->name}] هو ({$availLabel})، ولا يكفي لإرجاع ({$reqLabel})."
                             ],
                         ]);
                     }

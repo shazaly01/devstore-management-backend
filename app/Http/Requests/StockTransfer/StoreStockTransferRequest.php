@@ -9,8 +9,10 @@ use App\Models\Setting;
 use App\Models\StockTransfer;
 use App\Models\Store;
 use App\Services\StockTransferService;
+use App\Services\StoreUnitPolicyService;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Validation\Validator;
 
 class StoreStockTransferRequest extends FormRequest
@@ -139,11 +141,15 @@ class StoreStockTransferRequest extends FormRequest
                     ? collect($itemsInput)->pluck('item_batch_id')->filter()->unique()->all()
                     : [];
 
-                $itemsMap = Item::whereIn('id', $itemIds)->get()->keyBy('id');
-                $unitsMap = ItemUnit::whereIn('id', $unitIds)->get()->keyBy('id');
+                $itemsMap = Item::with(['baseUnit', 'units.unit'])->whereIn('id', $itemIds)->get()->keyBy('id');
+                $unitsMap = ItemUnit::with('unit')->whereIn('id', $unitIds)->get()->keyBy('id');
                 $batchesMap = !empty($batchIds)
                     ? ItemBatch::whereIn('id', $batchIds)->get()->keyBy('id')
                     : collect();
+
+                $fromStoreModel = $fromStoreId ? Store::find($fromStoreId) : null;
+                $toStoreModel = $toStoreId ? Store::find($toStoreId) : null;
+                $unitPolicy = app(StoreUnitPolicyService::class);
 
                 $seenKeys = [];
 
@@ -174,6 +180,32 @@ class StoreStockTransferRequest extends FormRequest
                             "items.{$index}.item_unit_id",
                             'وحدة القياس المحددة لا تتبع لهذا الصنف.'
                         );
+                    } elseif ($item && $itemUnit) {
+                        if ($fromStoreModel && $fromStoreModel->wholesale_only) {
+                            try {
+                                $unitPolicy->assertAllowedUnitForStore($fromStoreModel, $item, $itemUnit, "items.{$index}.item_unit_id");
+                            } catch (ValidationException $e) {
+                                foreach ($e->errors() as $key => $messages) {
+                                    foreach ($messages as $message) {
+                                        $validator->errors()->add($key, $message);
+                                    }
+                                }
+                            }
+                        }
+
+                        if ($toStoreModel && $toStoreModel->wholesale_only) {
+                            $factor = (float) ($itemUnit->conversion_factor > 0 ? $itemUnit->conversion_factor : 1.0);
+                            $baseQty = round((float) ($line['quantity'] ?? 0) * $factor, 4);
+                            try {
+                                $unitPolicy->assertTransferQtyFitsDestination($toStoreModel, $item, $baseQty, "items.{$index}.quantity");
+                            } catch (ValidationException $e) {
+                                foreach ($e->errors() as $key => $messages) {
+                                    foreach ($messages as $message) {
+                                        $validator->errors()->add($key, $message);
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     $usesBatches = $item && $item->usesBatchTracking();

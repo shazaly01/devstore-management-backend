@@ -213,13 +213,26 @@ class OpeningStockService
             $lines = $data['lines'] ?? [];
             $usesBatch = $item->usesBatchTracking();
             $unitsById = $item->units->keyBy('id');
-            $baseItemUnit = $this->resolveBaseItemUnit($item);
+            $storeModel = Store::find((int) $lockedDraft->store_id);
+            $unitPolicy = app(StoreUnitPolicyService::class);
+            $baseItemUnit = ($storeModel && $storeModel->wholesale_only)
+                ? ($unitPolicy->resolveWholesaleUnit($item) ?? $this->resolveBaseItemUnit($item))
+                : $this->resolveBaseItemUnit($item);
+
+            if ($storeModel && $storeModel->wholesale_only) {
+                foreach ($lines as $line) {
+                    $candidateUnit = $unitsById->get((int) ($line['item_unit_id'] ?? 0));
+                    if ($candidateUnit) {
+                        $unitPolicy->assertAllowedUnitForStore($storeModel, $item, $candidateUnit);
+                    }
+                }
+            }
 
             $warnings = [];
             $existingStockQty = (float) ($item->stocks->first()?->current_quantity ?? 0);
             if ($existingStockQty > 0.0001) {
-                $unitLabel = $item->baseUnit?->name ?? 'وحدة';
-                $warnings[] = "تنبيه: هذا الصنف لديه رصيد حالي ({$existingStockQty} {$unitLabel}) في هذا المخزن؛ بضاعة أول المدة ستُضاف فوقه.";
+                $qtyLabel = $unitPolicy->formatErrorStockLabel($storeModel, $item, $existingStockQty);
+                $warnings[] = "تنبيه: هذا الصنف لديه رصيد حالي ({$qtyLabel}) في هذا المخزن؛ بضاعة أول المدة ستُضاف فوقه.";
             }
 
             if ($usesBatch) {
@@ -366,9 +379,11 @@ class OpeningStockService
     ): OpeningStock {
         $totalValue = 0.00;
         $newlyTouchedBatchIds = [];
+        $storeModel = Store::find((int) $openingStock->store_id);
+        $unitPolicy = app(StoreUnitPolicyService::class);
 
         foreach ($items as $itemData) {
-            $item = Item::find($itemData['item_id']);
+            $item = Item::with(['baseUnit', 'units.unit'])->find($itemData['item_id']);
             if (!$item) {
                 throw new Exception('خطأ لوجستي: الصنف المحدد غير موجود في شجرة الأصناف.');
             }
@@ -378,6 +393,10 @@ class OpeningStockService
                 ->where('item_id', $item->id)
                 ->where('id', $itemData['item_unit_id'])
                 ->firstOrFail();
+
+            if ($storeModel && $storeModel->wholesale_only) {
+                $unitPolicy->assertAllowedUnitForStore($storeModel, $item, $itemUnit);
+            }
 
             $unitFactor = (float) $itemUnit->conversion_factor;
             $unitName = $itemUnit->unit ? $itemUnit->unit->name : 'حبة';

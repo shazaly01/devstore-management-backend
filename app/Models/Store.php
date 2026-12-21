@@ -17,11 +17,13 @@ class Store extends Model
         'account_id',
         'cost_center_id',
         'is_active',
+        'wholesale_only',
     ];
 
     protected $casts = [
         'cost_center_id' => 'integer',
         'is_active'      => 'boolean',
+        'wholesale_only' => 'boolean',
     ];
 
     /**

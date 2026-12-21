@@ -442,6 +442,8 @@ class SaleService
 
             $itemsPayload = [];
             $createdItemsMeta = [];
+            $storeModel = Store::find((int) $lockedSale->store_id);
+            $unitPolicy = app(StoreUnitPolicyService::class);
 
             foreach ($lockedSale->items as $index => $saleItem) {
                 $rowNumber = $index + 1;
@@ -449,10 +451,14 @@ class SaleService
                     throw new Exception("السطر رقم ({$rowNumber}): لا يمكن اعتماد كمية صفر أو أقل.");
                 }
 
-                $itemUnit = ItemUnit::with(['unit', 'item.baseUnit'])
+                $itemUnit = ItemUnit::with(['unit', 'item.baseUnit', 'item.units.unit'])
                     ->where('item_id', $saleItem->item_id)
                     ->where('id', $saleItem->item_unit_id)
                     ->firstOrFail();
+
+                if ($storeModel && $storeModel->wholesale_only && $itemUnit->item) {
+                    $unitPolicy->assertAllowedUnitForStore($storeModel, $itemUnit->item, $itemUnit, "items.{$index}.item_unit_id");
+                }
 
                 $itemsPayload[] = [
                     'item_id'      => $saleItem->item_id,
@@ -1550,12 +1556,14 @@ class SaleService
 
         $user = \App\Models\User::find($userId);
         $userStockControl = (bool) ($user && $user->stock_control);
+        $storeModel = Store::find($storeId);
+        $unitPolicy = app(StoreUnitPolicyService::class);
 
         $regularRequiredQuantities = [];
         $batchRequiredQuantities = [];
 
         foreach ($items as $itemData) {
-            $itemUnit = ItemUnit::with(['unit', 'item'])
+            $itemUnit = ItemUnit::with(['unit', 'item.baseUnit', 'item.units.unit'])
                 ->where('item_id', $itemData['item_id'])
                 ->where('id', $itemData['item_unit_id'])
                 ->firstOrFail();
@@ -1580,6 +1588,7 @@ class SaleService
                     if (!isset($regularRequiredQuantities[$childItem->id])) {
                         $regularRequiredQuantities[$childItem->id] = [
                             'name' => $childItem->name,
+                            'item' => $childItem,
                             'qty'  => 0.0,
                         ];
                     }
@@ -1592,6 +1601,7 @@ class SaleService
                 if (!isset($batchRequiredQuantities[$itemId])) {
                     $batchRequiredQuantities[$itemId] = [
                         'name' => $itemName,
+                        'item' => $itemUnit->item,
                         'qty'  => 0.0,
                     ];
                 }
@@ -1607,6 +1617,7 @@ class SaleService
                 if (!isset($regularRequiredQuantities[$itemId])) {
                     $regularRequiredQuantities[$itemId] = [
                         'name' => $itemName,
+                        'item' => $itemUnit->item,
                         'qty'  => 0.0,
                     ];
                 }
@@ -1621,9 +1632,16 @@ class SaleService
                 ->value('current_quantity') ?? 0.0);
 
             if ($currentStock < $demand['qty']) {
+                $availLabel = ($storeModel && $storeModel->wholesale_only && !empty($demand['item']))
+                    ? $unitPolicy->formatErrorStockLabel($storeModel, $demand['item'], $currentStock)
+                    : (string) $currentStock;
+                $reqLabel = ($storeModel && $storeModel->wholesale_only && !empty($demand['item']))
+                    ? $unitPolicy->formatErrorStockLabel($storeModel, $demand['item'], $demand['qty'])
+                    : (string) $demand['qty'];
+
                 throw new Exception(
                     "عفواً، لا يمكن إتمام عملية البيع لعدم توفر رصيد كافٍ في المخزن للصنف: [ {$demand['name']} ]. " .
-                    "الرصيد المتوفر حالياً: ({$currentStock})، والكمية المطلوبة: ({$demand['qty']})."
+                    "الرصيد المتوفر حالياً: ({$availLabel})، والكمية المطلوبة: ({$reqLabel})."
                 );
             }
         }
@@ -1651,10 +1669,17 @@ class SaleService
                 }
 
                 if (($usableTotal + 0.0001) < $demand['qty']) {
+                    $availLabel = ($storeModel && $storeModel->wholesale_only && !empty($demand['item']))
+                        ? $unitPolicy->formatErrorStockLabel($storeModel, $demand['item'], $usableTotal)
+                        : (string) $usableTotal;
+                    $reqLabel = ($storeModel && $storeModel->wholesale_only && !empty($demand['item']))
+                        ? $unitPolicy->formatErrorStockLabel($storeModel, $demand['item'], $demand['qty'])
+                        : (string) $demand['qty'];
+
                     throw ValidationException::withMessages([
                         'items' => [
                             "عفواً، لا يمكن إتمام عملية البيع لعدم توفر رصيد صالح كافٍ في التشغيلات للصنف: [ {$demand['name']} ]. " .
-                            "الرصيد الصالح المتوفر حالياً: ({$usableTotal})، والكمية المطلوبة: ({$demand['qty']})."
+                            "الرصيد الصالح المتوفر حالياً: ({$availLabel})، والكمية المطلوبة: ({$reqLabel})."
                         ],
                     ]);
                 }

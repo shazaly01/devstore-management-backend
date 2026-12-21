@@ -10,6 +10,7 @@ use App\Models\ItemBarcode;
 use App\Models\ItemUnitPrice;
 use App\Models\ItemComponent;
 use App\Models\Setting;
+use App\Models\Store;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -271,6 +272,7 @@ class ItemService
             'purchaseCurrency',
             'components.childItem',
             'stocks' => function ($q) use ($storeId) {
+                $q->with('store');
                 if ($storeId) {
                     $q->where('store_id', $storeId);
                 }
@@ -281,6 +283,7 @@ class ItemService
         // وفي شاشة التسوية الجردية (include_zero_batches) تُجلب التشغيلات الصفرية أيضاً لإتاحة التسوية بالزيادة
         if ($batchesEnabled) {
             $relations['batches'] = function ($q) use ($storeId, $forSale, $includeZeroBatches, $blockExpired, $today) {
+                $q->with(['store', 'item.baseUnit', 'item.units.unit']);
                 if ($storeId) {
                     $q->where('store_id', $storeId);
                 }
@@ -443,7 +446,16 @@ class ItemService
     public function updateReorderLevel(int $itemId, int $storeId, float $reorderLevel): ItemStock
     {
         return DB::transaction(function () use ($itemId, $storeId, $reorderLevel) {
-            Item::findOrFail($itemId);
+            $item = Item::with('units')->findOrFail($itemId);
+            $store = Store::find($storeId);
+
+            // تحويل حد الطلب إلى الوحدة الأساسية باستخدام أصغر وحدة جملة مسموحة عند تفعيل وضع الجملة
+            $baseReorderLevel = $reorderLevel;
+            if ($store && $store->wholesale_only) {
+                $wholesaleUnit = app(StoreUnitPolicyService::class)->resolveMinWholesaleUnit($item);
+                $factor = (float) ($wholesaleUnit && $wholesaleUnit->conversion_factor > 0 ? $wholesaleUnit->conversion_factor : 1.0);
+                $baseReorderLevel = round($reorderLevel * $factor, 4);
+            }
 
             $stock = ItemStock::where('item_id', $itemId)
                 ->where('store_id', $storeId)
@@ -451,13 +463,13 @@ class ItemService
 
             if ($stock) {
                 $stock->update([
-                    'reorder_level' => $reorderLevel,
+                    'reorder_level' => $baseReorderLevel,
                 ]);
             } else {
                 $stock = ItemStock::create([
                     'item_id'          => $itemId,
                     'store_id'         => $storeId,
-                    'reorder_level'    => $reorderLevel,
+                    'reorder_level'    => $baseReorderLevel,
                     'current_quantity' => 0.00,
                 ]);
             }

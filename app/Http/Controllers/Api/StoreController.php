@@ -57,6 +57,7 @@ class StoreController extends Controller
             'account_id'     => $parentAccount->id, // يصب في حساب المخزون الرئيسي مباشرة
             'cost_center_id' => $validatedData['cost_center_id'] ?? null,
             'is_active'      => true,
+            'wholesale_only' => (bool) ($validatedData['wholesale_only'] ?? false),
         ]);
 
         // [تعديل]: جلب علاقة الحساب فوراً بعد الحفظ لتضمينها في الـ Resource الراجع للاستجابة الفورية في الواجهة

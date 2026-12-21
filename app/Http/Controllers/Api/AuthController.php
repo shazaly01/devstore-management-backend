@@ -32,7 +32,7 @@ class AuthController extends Controller
         $user->load([
             'roles',
             'costCenter:id,code,name,is_active',
-            'store:id,name,is_active',
+            'store:id,name,is_active,wholesale_only',
             'treasury:id,name,is_active',
             'bank:id,name,is_active',
         ]);

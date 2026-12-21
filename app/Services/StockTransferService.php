@@ -365,8 +365,11 @@ class StockTransferService
         $itemIds = collect($items)->pluck('item_id')->unique()->all();
         $unitIds = collect($items)->pluck('item_unit_id')->unique()->all();
 
-        $itemsMap = Item::with(['baseUnit', 'units'])->whereIn('id', $itemIds)->get()->keyBy('id');
+        $itemsMap = Item::with(['baseUnit', 'units.unit'])->whereIn('id', $itemIds)->get()->keyBy('id');
         $unitsMap = ItemUnit::with('unit')->whereIn('id', $unitIds)->get()->keyBy('id');
+        $fromStore = Store::find((int) $transfer->from_store_id);
+        $toStore = Store::find((int) $transfer->to_store_id);
+        $unitPolicy = app(StoreUnitPolicyService::class);
 
         $draftTotal = 0.00;
 
@@ -391,6 +394,13 @@ class StockTransferService
             $quantity = (float) $line['quantity'];
             $unitFactor = (float) ($itemUnit->conversion_factor > 0 ? $itemUnit->conversion_factor : 1.0);
             $baseQuantity = round($quantity * $unitFactor, 4);
+
+            if ($fromStore && $fromStore->wholesale_only) {
+                $unitPolicy->assertAllowedUnitForStore($fromStore, $item, $itemUnit);
+            }
+            if ($toStore && $toStore->wholesale_only) {
+                $unitPolicy->assertTransferQtyFitsDestination($toStore, $item, $baseQuantity);
+            }
 
             $baseUnitCost = $this->resolveBaseUnitCost($item, $itemUnit);
 
@@ -451,9 +461,10 @@ class StockTransferService
         $touchedBatchIds = [];
         $totalTransferCost = 0.00;
         $refDate = Carbon::parse($transfer->transfer_date)->toDateString();
+        $unitPolicy = app(StoreUnitPolicyService::class);
 
         $transferItems = $transfer->items()
-            ->with(['item.baseUnit', 'item.units', 'itemUnit.unit'])
+            ->with(['item.baseUnit', 'item.units.unit', 'itemUnit.unit'])
             ->get();
 
         foreach ($transferItems as $transferItem) {
@@ -468,6 +479,13 @@ class StockTransferService
             $unitName = $itemUnit->unit?->name ?? 'حبة';
             $baseUnitName = $item->baseUnit?->name ?? $unitName;
             $fallbackBaseCost = $this->resolveBaseUnitCost($item, $itemUnit);
+
+            if ($fromStore->wholesale_only) {
+                $unitPolicy->assertAllowedUnitForStore($fromStore, $item, $itemUnit);
+            }
+            if ($toStore->wholesale_only) {
+                $unitPolicy->assertTransferQtyFitsDestination($toStore, $item, $baseQuantity);
+            }
 
             if ($item->usesBatchTracking()) {
                 // 1. الأصناف الخاضعة لنظام التشغيلات وتواريخ الصلاحية (يدوي أو FEFO)
@@ -596,9 +614,16 @@ class StockTransferService
 
                 $availableBase = $sourceStock ? (float) $sourceStock->current_quantity : 0.0000;
                 if (($availableBase + self::EPSILON) < $baseQuantity) {
+                    $availText = $fromStore->wholesale_only
+                        ? $unitPolicy->formatErrorStockLabel($fromStore, $item, $availableBase)
+                        : "{$availableBase} بالوحدة الأساسية";
+                    $reqText = $fromStore->wholesale_only
+                        ? $unitPolicy->formatErrorStockLabel($fromStore, $item, $baseQuantity)
+                        : "{$baseQuantity}";
+
                     throw ValidationException::withMessages([
                         'items' => [
-                            "عفواً، الرصيد المتوفر للصنف [{$item->name}] في المخزن المُرسل ({$fromStore->name}) هو ({$availableBase}) بالوحدة الأساسية فقط، والكمية المطلوبة للتحويل ({$baseQuantity})."
+                            "عفواً، الرصيد المتوفر للصنف [{$item->name}] في المخزن المُرسل ({$fromStore->name}) هو ({$availText}) فقط، والكمية المطلوبة للتحويل ({$reqText})."
                         ],
                     ]);
                 }

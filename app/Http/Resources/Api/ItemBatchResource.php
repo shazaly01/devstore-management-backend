@@ -3,6 +3,7 @@
 namespace App\Http\Resources\Api;
 
 use App\Models\Setting;
+use App\Services\StoreUnitPolicyService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -52,6 +53,7 @@ class ItemBatchResource extends JsonResource
             'expiry_status_lbl' => $statusLabels[$expiryStatus] ?? $expiryStatus,
 
             'current_quantity'  => $currentQty,
+            ...$this->buildBatchDisplayFields($currentQty),
             'unit_cost'         => (float) $this->unit_cost,
             'total_cost_value'  => round($currentQty * (float) $this->unit_cost, 2),
 
@@ -78,6 +80,33 @@ class ItemBatchResource extends JsonResource
                     })->values();
                 }
             ),
+        ];
+    }
+
+    /**
+     * حقول عرض كمية التشغيلة المتكيفة مع وضع المخزن (جملة فقط أو عادي)
+     *
+     * @return array<string, mixed>
+     */
+    protected function buildBatchDisplayFields(float $currentQty): array
+    {
+        if (!$this->relationLoaded('item') || !$this->item || !$this->relationLoaded('store') || !$this->store) {
+            return [];
+        }
+
+        $display = app(StoreUnitPolicyService::class)->formatQuantityForStore(
+            $this->store,
+            $this->item,
+            $currentQty
+        );
+
+        return [
+            'store_wholesale_only'  => (bool) $this->store->wholesale_only,
+            'display_quantity'      => $display['quantity'],
+            'display_unit_name'     => $display['unit_name'],
+            'display_factor'        => $display['factor'],
+            'display_is_fractional' => $display['is_fractional'],
+            'display_label'         => $display['label'],
         ];
     }
 }

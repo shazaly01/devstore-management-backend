@@ -8,6 +8,8 @@ use App\Models\Customer;
 use App\Models\Item;
 use App\Models\Sale;
 use App\Models\SalesRepresentative;
+use App\Models\Store;
+use App\Services\StoreUnitPolicyService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -164,7 +166,14 @@ class SalesReportController extends Controller
             ->orderBy('items.name')
             ->get();
 
-        $reportData = $rows->map(function ($row) {
+        $storeModel = $effectiveStoreId ? Store::find($effectiveStoreId) : null;
+        $isWholesaleStore = (bool) ($storeModel?->wholesale_only ?? false);
+        $unitPolicy = app(StoreUnitPolicyService::class);
+        $itemsById = $isWholesaleStore && $rows->isNotEmpty()
+            ? Item::with(['baseUnit', 'units.unit'])->whereIn('id', $rows->pluck('item_id')->all())->get()->keyBy('id')
+            : collect();
+
+        $reportData = $rows->map(function ($row) use ($isWholesaleStore, $storeModel, $itemsById, $unitPolicy) {
             $soldQty       = round((float) $row->sold_quantity, 4);
             $returnedQty   = round((float) $row->returned_quantity, 4);
             $netQty        = round($soldQty - $returnedQty, 4);
@@ -175,36 +184,53 @@ class SalesReportController extends Controller
             $returnsTotal  = round((float) $row->returns_total, 2);
             $netSales      = round($salesTotal - $returnsTotal, 2);
 
+            $itemModel = $isWholesaleStore ? $itemsById->get((int) $row->item_id) : null;
+            $displaySold = $itemModel ? $unitPolicy->formatQuantityForStore($storeModel, $itemModel, $soldQty) : null;
+            $displayReturned = $itemModel ? $unitPolicy->formatQuantityForStore($storeModel, $itemModel, $returnedQty) : null;
+            $displayNet = $itemModel ? $unitPolicy->formatQuantityForStore($storeModel, $itemModel, $netQty) : null;
+
             return [
-                'item_id'                => (int) $row->item_id,
-                'item_name'              => $row->item_name,
-                'item_type'              => $row->item_type,
-                'item_type_lbl'          => $row->item_type === 'service' ? 'خدمي' : 'مخزني',
-                'category_name'          => $row->category_name ?? 'بدون تصنيف',
-                'base_unit_name'         => $row->base_unit_name ?? 'وحدة',
-                'sales_invoices_count'   => (int) $row->sales_invoices_count,
-                'returns_invoices_count' => (int) $row->returns_invoices_count,
-                'sold_quantity'          => $soldQty,
-                'returned_quantity'      => $returnedQty,
-                'net_quantity'           => $netQty,
-                'sales_subtotal'         => $salesSubtotal,
-                'sales_discount'         => $salesDiscount,
-                'sales_total'            => $salesTotal,
-                'returns_total'          => $returnsTotal,
-                'net_sales'              => $netSales,
+                'item_id'                   => (int) $row->item_id,
+                'item_name'                 => $row->item_name,
+                'item_type'                 => $row->item_type,
+                'item_type_lbl'             => $row->item_type === 'service' ? 'خدمي' : 'مخزني',
+                'category_name'             => $row->category_name ?? 'بدون تصنيف',
+                'base_unit_name'            => $row->base_unit_name ?? 'وحدة',
+                'store_wholesale_only'      => $isWholesaleStore,
+                'display_unit_name'         => $displayNet['unit_name'] ?? ($row->base_unit_name ?? 'وحدة'),
+                'display_sold_quantity'     => $displaySold['quantity'] ?? $soldQty,
+                'display_returned_quantity' => $displayReturned['quantity'] ?? $returnedQty,
+                'display_net_quantity'      => $displayNet['quantity'] ?? $netQty,
+                'display_sold_label'        => $displaySold['label'] ?? null,
+                'display_returned_label'    => $displayReturned['label'] ?? null,
+                'display_net_label'         => $displayNet['label'] ?? null,
+                'sales_invoices_count'      => (int) $row->sales_invoices_count,
+                'returns_invoices_count'    => (int) $row->returns_invoices_count,
+                'sold_quantity'             => $soldQty,
+                'returned_quantity'         => $returnedQty,
+                'net_quantity'              => $netQty,
+                'sales_subtotal'            => $salesSubtotal,
+                'sales_discount'            => $salesDiscount,
+                'sales_total'               => $salesTotal,
+                'returns_total'             => $returnsTotal,
+                'net_sales'                 => $netSales,
             ];
         })->values();
 
         $summary = [
-            'total_items'             => $reportData->count(),
-            'total_sold_quantity'     => round((float) $reportData->sum('sold_quantity'), 4),
-            'total_returned_quantity' => round((float) $reportData->sum('returned_quantity'), 4),
-            'total_net_quantity'      => round((float) $reportData->sum('net_quantity'), 4),
-            'total_sales_subtotal'    => round((float) $reportData->sum('sales_subtotal'), 2),
-            'total_sales_discount'    => round((float) $reportData->sum('sales_discount'), 2),
-            'total_sales_amount'      => round((float) $reportData->sum('sales_total'), 2),
-            'total_returns_amount'    => round((float) $reportData->sum('returns_total'), 2),
-            'total_net_sales'         => round((float) $reportData->sum('net_sales'), 2),
+            'total_items'                   => $reportData->count(),
+            'quantity_mode'                 => $isWholesaleStore ? 'wholesale' : 'base',
+            'total_sold_quantity'           => round((float) $reportData->sum('sold_quantity'), 4),
+            'total_returned_quantity'       => round((float) $reportData->sum('returned_quantity'), 4),
+            'total_net_quantity'            => round((float) $reportData->sum('net_quantity'), 4),
+            'display_total_sold_quantity'   => round((float) $reportData->sum('display_sold_quantity'), 4),
+            'display_total_returned_quantity' => round((float) $reportData->sum('display_returned_quantity'), 4),
+            'display_total_net_quantity'    => round((float) $reportData->sum('display_net_quantity'), 4),
+            'total_sales_subtotal'          => round((float) $reportData->sum('sales_subtotal'), 2),
+            'total_sales_discount'          => round((float) $reportData->sum('sales_discount'), 2),
+            'total_sales_amount'            => round((float) $reportData->sum('sales_total'), 2),
+            'total_returns_amount'          => round((float) $reportData->sum('returns_total'), 2),
+            'total_net_sales'               => round((float) $reportData->sum('net_sales'), 2),
         ];
 
         return response()->json([

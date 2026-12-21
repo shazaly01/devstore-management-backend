@@ -17,8 +17,9 @@ class StoreResource extends JsonResource
         return [
             'id'         => $this->id,
             'name'       => $this->name,
-            'location'   => $this->location,
-            'is_active'  => (bool) $this->is_active,
+            'location'       => $this->location,
+            'is_active'      => (bool) $this->is_active,
+            'wholesale_only' => (bool) $this->wholesale_only,
 
             // جلب تفاصيل الحساب المالي المرتبط بالمخزن في شجرة الحسابات مباشرة
             'account_id'     => $this->account_id,

@@ -26,6 +26,7 @@ class StoreWarehouseRequest extends FormRequest
             'name'            => ['required', 'string', 'max:255'],
             'location'        => ['nullable', 'string', 'max:255'],
             'cost_center_id'  => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
+            'wholesale_only'  => ['nullable', 'boolean'],
         ];
     }
 

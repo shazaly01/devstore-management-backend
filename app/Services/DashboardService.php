@@ -799,7 +799,10 @@ class DashboardService
             return [];
         }
 
-        return ItemStock::join('items', 'item_stocks.item_id', '=', 'items.id')
+        $unitPolicy = app(StoreUnitPolicyService::class);
+
+        return ItemStock::with(['item.baseUnit', 'item.units.unit', 'store'])
+            ->join('items', 'item_stocks.item_id', '=', 'items.id')
             ->join('stores', 'item_stocks.store_id', '=', 'stores.id')
             ->whereNull('items.deleted_at')
             ->where('items.is_active', true)
@@ -808,20 +811,40 @@ class DashboardService
             ->when($costCenterStoreIds !== null, fn ($q) => $q->whereIn('item_stocks.store_id', $costCenterStoreIds))
             ->orderBy('item_stocks.current_quantity')
             ->select([
+                'item_stocks.id',
                 'items.id as item_id',
                 'items.name as item_name',
+                'item_stocks.store_id',
                 'stores.name as store_name',
+                'stores.wholesale_only as store_wholesale_only',
                 'item_stocks.current_quantity',
                 'item_stocks.reorder_level',
             ])
             ->get()
-            ->map(function ($stock) {
+            ->map(function ($stock) use ($unitPolicy) {
+                $isWholesale = (bool) $stock->store_wholesale_only;
+                $currentQty = (float) $stock->current_quantity;
+                $reorderQty = (float) $stock->reorder_level;
+
+                $displayCurrent = ($isWholesale && $stock->item && $stock->store)
+                    ? $unitPolicy->formatQuantityForStore($stock->store, $stock->item, $currentQty)
+                    : null;
+                $displayReorder = ($isWholesale && $stock->item && $stock->store)
+                    ? $unitPolicy->formatQuantityForStore($stock->store, $stock->item, $reorderQty)
+                    : null;
+
                 return [
-                    'item_id'          => $stock->item_id,
-                    'item_name'        => $stock->item_name,
-                    'store_name'       => $stock->store_name,
-                    'current_quantity' => (float) $stock->current_quantity,
-                    'reorder_level'    => (float) $stock->reorder_level,
+                    'item_id'                  => $stock->item_id,
+                    'item_name'                => $stock->item_name,
+                    'store_name'               => $stock->store_name,
+                    'store_wholesale_only'     => $isWholesale,
+                    'current_quantity'         => $currentQty,
+                    'reorder_level'            => $reorderQty,
+                    'display_unit_name'        => $displayCurrent['unit_name'] ?? $stock->item?->baseUnit?->name,
+                    'display_current_quantity' => $displayCurrent['quantity'] ?? $currentQty,
+                    'display_reorder_level'    => $displayReorder['quantity'] ?? $reorderQty,
+                    'display_current_label'    => $displayCurrent['label'] ?? null,
+                    'display_reorder_label'    => $displayReorder['label'] ?? null,
                 ];
             })
             ->toArray();

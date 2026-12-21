@@ -3,6 +3,8 @@
 namespace App\Http\Resources\Api\Lookup;
 
 use App\Models\Setting;
+use App\Models\Store;
+use App\Services\StoreUnitPolicyService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -19,7 +21,8 @@ class ItemLookupResource extends JsonResource
         $currentStoreId = $request->input('store_id');
         $minMargin = (float) $this->min_margin_percentage;
 
-        $currentStock = (float) ($this->stocks->where('store_id', $currentStoreId)->first()?->current_quantity ?? 0);
+        $currentStockRow = $this->stocks->where('store_id', $currentStoreId)->first();
+        $currentStock = (float) ($currentStockRow?->current_quantity ?? 0);
         $usesBatchTracking = $this->usesBatchTracking();
 
         $sellableStock = $currentStock;
@@ -102,6 +105,8 @@ class ItemLookupResource extends JsonResource
             'sellable_stock'      => $sellableStock,
             'expired_stock'       => $expiredStock,
 
+            ...$this->buildStoreDisplayFields($request, $currentStoreId, $currentStockRow?->relationLoaded('store') ? $currentStockRow->store : null, $currentStock, $sellableStock, $expiredStock),
+
             'batches'             => $this->when(
                 $usesBatchTracking && $this->relationLoaded('batches'),
                 fn () => $sanitizedBatches
@@ -143,6 +148,49 @@ class ItemLookupResource extends JsonResource
                     }),
                 ];
             }),
+        ];
+    }
+
+    /**
+     * حقول العرض الإضافية لعمليات البيع السريع والبحث المتكيفة مع وضع المخزن (جملة فقط أو عادي)
+     *
+     * @return array<string, mixed>
+     */
+    protected function buildStoreDisplayFields(
+        Request $request,
+        mixed $currentStoreId,
+        ?Store $loadedStore,
+        float $currentStock,
+        float $sellableStock,
+        float $expiredStock
+    ): array {
+        $store = $loadedStore;
+        if (!$store && $currentStoreId) {
+            $cacheKey = '_wholesale_store_' . (int) $currentStoreId;
+            if ($request->attributes->has($cacheKey)) {
+                $store = $request->attributes->get($cacheKey);
+            } else {
+                $store = Store::find((int) $currentStoreId);
+                $request->attributes->set($cacheKey, $store);
+            }
+        }
+
+        $policy = app(StoreUnitPolicyService::class);
+        $displayStock = $policy->formatQuantityForStore($store, $this->resource, $currentStock);
+        $displaySellable = $policy->formatQuantityForStore($store, $this->resource, $sellableStock);
+        $displayExpired = $policy->formatQuantityForStore($store, $this->resource, $expiredStock);
+
+        return [
+            'store_wholesale_only'   => (bool) ($store?->wholesale_only ?? false),
+            'display_item_unit_id'   => $displayStock['item_unit_id'],
+            'display_unit_id'        => $displayStock['unit_id'],
+            'display_unit_name'      => $displayStock['unit_name'],
+            'display_factor'         => $displayStock['factor'],
+            'display_stock'          => $displayStock['quantity'],
+            'display_sellable_stock' => $displaySellable['quantity'],
+            'display_expired_stock'  => $displayExpired['quantity'],
+            'display_is_fractional'  => $displayStock['is_fractional'],
+            'display_label'          => $displayStock['label'],
         ];
     }
 }

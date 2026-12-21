@@ -13,6 +13,7 @@ use App\Models\Setting;
 use App\Models\Store;
 use App\Models\User;
 use App\Services\SaleService;
+use App\Services\StoreUnitPolicyService;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\PendingActionStoreService;
 use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
@@ -165,6 +166,8 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         if (!$storeId) {
             return '⚠️ لا يوجد مخزن مسجل في النظام لإصدار مسودة الفاتورة.';
         }
+        $storeModel = Store::find((int) $storeId);
+        $unitPolicy = app(StoreUnitPolicyService::class);
 
         $costCenterId = $this->resolveCostCenterId($user);
         $paymentType = $this->resolvePaymentType($parsedIntent['payment_type'] ?? null);
@@ -206,10 +209,20 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                 $hasFuzzyOrAmbiguousItem = true;
             }
 
-            $itemUnit = $this->resolveItemUnit($item, $requestedUnit);
+            $itemUnit = $this->resolveItemUnit($item, $requestedUnit, $storeModel);
             if (!$itemUnit) {
                 $unmatchedItems[] = "{$item->name} (لا توجد وحدة مسجلة)";
                 continue;
+            }
+            if ($storeModel && $storeModel->wholesale_only && $requestedUnit) {
+                $minUnit = $unitPolicy->resolveMinWholesaleUnit($item);
+                if ($minUnit && (int) $itemUnit->id === (int) $minUnit->id) {
+                    $normalizedReq = $this->normalizeArabic($requestedUnit);
+                    $selectedName = $this->normalizeArabic((string) ($minUnit->unit?->name ?? ''));
+                    if ($normalizedReq !== '' && $selectedName !== '' && $normalizedReq !== $selectedName && !str_contains($selectedName, $normalizedReq) && !str_contains($normalizedReq, $selectedName)) {
+                        $warnings[] = "تم تحويل الصنف ({$item->name}) تلقائياً لوحدة ({$minUnit->unit?->name}) لأن المخزن يعمل بالجملة فقط.";
+                    }
+                }
             }
 
             $unitPrice = $this->resolveSellingPrice($itemUnit, $customer->price_list_id);
@@ -271,8 +284,18 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
 
             if ($hasShortage) {
                 $hasAnyShortage = true;
-                $warnings[] = "نقص رصيد للصنف ({$item->name}): المطلوب {$requiredBaseQty} والمتوفر {$stockInfo['available_base']}.";
+                $reqText = ($storeModel && $storeModel->wholesale_only)
+                    ? $unitPolicy->formatErrorStockLabel($storeModel, $item, $requiredBaseQty)
+                    : (string) $requiredBaseQty;
+                $availText = ($storeModel && $storeModel->wholesale_only)
+                    ? $unitPolicy->formatErrorStockLabel($storeModel, $item, $stockInfo['available_base'])
+                    : (string) $stockInfo['available_base'];
+                $warnings[] = "نقص رصيد للصنف ({$item->name}): المطلوب {$reqText} والمتوفر {$availText}.";
             }
+
+            $displayAvail = ($storeModel && $storeModel->wholesale_only)
+                ? $unitPolicy->formatQuantityForStore($storeModel, $item, $stockInfo['available_base'])
+                : null;
 
             $itemSummaries[] = [
                 'name'          => $item->name,
@@ -282,8 +305,8 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                 'unit_price'    => $row['unit_price'],
                 'line_total'    => $lineTotal,
                 'has_shortage'  => $hasShortage,
-                'available'     => $stockInfo['available_base'],
-                'base_unit'     => $item->baseUnit?->name ?? 'وحدة',
+                'available'     => $displayAvail ? $displayAvail['quantity'] : $stockInfo['available_base'],
+                'base_unit'     => $displayAvail ? $displayAvail['unit_name'] : ($item->baseUnit?->name ?? 'وحدة'),
                 'nearest_exp'   => $stockInfo['nearest_expiry'],
                 'alternatives'  => $row['alternatives'] ?? [],
                 'fuzzy'         => (bool) ($row['fuzzy'] ?? false),
@@ -757,10 +780,29 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         return trim((string) preg_replace('/[^\p{L}\p{N}]+/u', ' ', $normalized));
     }
 
-    protected function resolveItemUnit(Item $item, ?string $requestedUnit): ?ItemUnit
+    protected function resolveItemUnit(Item $item, ?string $requestedUnit, ?Store $store = null): ?ItemUnit
     {
         if ($item->units->isEmpty()) {
             return null;
+        }
+
+        if ($store && $store->wholesale_only && $item->item_type !== 'service') {
+            $allowedUnits = app(StoreUnitPolicyService::class)->resolveAllowedWholesaleUnits($item);
+
+            if (!empty($requestedUnit)) {
+                $normalizedUnit = $this->normalizeArabic($requestedUnit);
+                $matched = $allowedUnits->first(function (ItemUnit $u) use ($normalizedUnit) {
+                    $name = $this->normalizeArabic((string) ($u->unit?->name ?? ''));
+
+                    return $name !== '' && ($name === $normalizedUnit || str_contains($name, $normalizedUnit) || str_contains($normalizedUnit, $name));
+                });
+
+                if ($matched) {
+                    return $matched;
+                }
+            }
+
+            return $allowedUnits->first() ?? $item->units->first();
         }
 
         if (!empty($requestedUnit)) {

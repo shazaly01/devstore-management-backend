@@ -356,7 +356,7 @@ Route::middleware('auth:sanctum')->group(function () {
             'roles:id,name',
             'roles.permissions:id,name',
             'costCenter:id,code,name,is_active',
-            'store:id,name,is_active',
+            'store:id,name,is_active,wholesale_only',
             'treasury:id,name,is_active',
             'bank:id,name,is_active'
         );

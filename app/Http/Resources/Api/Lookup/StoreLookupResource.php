@@ -15,9 +15,10 @@ class StoreLookupResource extends JsonResource
     public function toArray(Request $request): array
     {
         return [
-            'id'        => $this->id,
-            'name'      => $this->name,
-            'is_active' => (bool) $this->is_active,
+            'id'             => $this->id,
+            'name'           => $this->name,
+            'is_active'      => (bool) $this->is_active,
+            'wholesale_only' => (bool) $this->wholesale_only,
         ];
     }
 }

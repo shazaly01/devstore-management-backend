@@ -1,1 +1,0 @@
-import{E as r}from"./index-vlU_dlad.js";const t="/vouchers",o={get(e=1,u={}){return r.get(t,{params:{page:e,...u}})},find(e){return r.get(`${t}/${e}`)},create(e){return r.post(t,e)},update(e,u){return r.put(`${t}/${e}`,u)},delete(e){return r.delete(`${t}/${e}`)}};export{o as v};

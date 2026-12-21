@@ -3,8 +3,10 @@
 namespace App\Http\Requests\Store;
 
 use App\Models\CostCenter;
+use App\Services\StoreUnitPolicyService;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Validation\Validator;
 
 class UpdateWarehouseRequest extends FormRequest
@@ -26,6 +28,7 @@ class UpdateWarehouseRequest extends FormRequest
             'name'           => ['required', 'string', 'max:255'],
             'location'       => ['nullable', 'string', 'max:255'],
             'cost_center_id' => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
+            'wholesale_only' => ['nullable', 'boolean'],
         ];
     }
 
@@ -36,6 +39,25 @@ class UpdateWarehouseRequest extends FormRequest
     {
         return [
             function (Validator $validator) {
+                $store = $this->route('store');
+
+                if (
+                    $store
+                    && $this->has('wholesale_only')
+                    && !$store->wholesale_only
+                    && filter_var($this->input('wholesale_only'), FILTER_VALIDATE_BOOLEAN)
+                ) {
+                    try {
+                        app(StoreUnitPolicyService::class)->assertStoreHasNoFractionalStock($store);
+                    } catch (ValidationException $e) {
+                        foreach ($e->errors() as $key => $messages) {
+                            foreach ($messages as $message) {
+                                $validator->errors()->add($key, $message);
+                            }
+                        }
+                    }
+                }
+
                 if (!$this->has('cost_center_id')) {
                     return;
                 }
@@ -45,7 +67,6 @@ class UpdateWarehouseRequest extends FormRequest
                     return;
                 }
 
-                $store = $this->route('store');
                 if ($store && (int) $store->cost_center_id === (int) $costCenterId) {
                     return;
                 }

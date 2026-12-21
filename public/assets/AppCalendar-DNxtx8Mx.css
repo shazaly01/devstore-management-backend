@@ -1,0 +1,1 @@
+.dark .scheme-dark-date::-webkit-calendar-picker-indicator{filter:invert(.8) sepia(1) saturate(5) hue-rotate(175deg);cursor:pointer}

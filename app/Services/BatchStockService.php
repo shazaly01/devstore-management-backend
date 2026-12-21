@@ -7,6 +7,7 @@ use App\Models\ItemBatch;
 use App\Models\ItemMovement;
 use App\Models\Sale;
 use App\Models\Setting;
+use App\Models\Store;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
@@ -210,7 +211,10 @@ class BatchStockService
             : Carbon::today()->toDateString();
 
         $blockExpired = (bool) Setting::get('inventory_block_expired_sale', true);
-        $itemName = Item::where('id', $itemId)->value('name') ?? "صنف رقم {$itemId}";
+        $itemModel = Item::with(['baseUnit', 'units.unit'])->find($itemId);
+        $itemName = $itemModel?->name ?? "صنف رقم {$itemId}";
+        $storeModel = Store::find($storeId);
+        $unitPolicy = app(StoreUnitPolicyService::class);
 
         // 1. حالة الاختيار اليدوي لتشغيلة محددة
         if ($preferredBatchId !== null) {
@@ -244,9 +248,16 @@ class BatchStockService
 
             $availableQty = (float) $batch->current_quantity;
             if (($availableQty + self::EPSILON) < $requiredBaseQty) {
+                $availLabel = ($storeModel && $storeModel->wholesale_only && $itemModel)
+                    ? $unitPolicy->formatErrorStockLabel($storeModel, $itemModel, $availableQty)
+                    : "{$availableQty} بالوحدة الأساسية";
+                $reqLabel = ($storeModel && $storeModel->wholesale_only && $itemModel)
+                    ? $unitPolicy->formatErrorStockLabel($storeModel, $itemModel, $requiredBaseQty)
+                    : "{$requiredBaseQty}";
+
                 throw ValidationException::withMessages([
                     'items' => [
-                        "الرصيد المتوفر في التشغيلة [{$batch->batch_number}] للصنف [{$itemName}] هو ({$availableQty}) بالوحدة الأساسية، والكمية المطلوبة ({$requiredBaseQty})."
+                        "الرصيد المتوفر في التشغيلة [{$batch->batch_number}] للصنف [{$itemName}] هو ({$availLabel})، والكمية المطلوبة ({$reqLabel})."
                     ],
                 ]);
             }
@@ -303,9 +314,16 @@ class BatchStockService
 
         if ($remaining > self::EPSILON) {
             $totalUsable = round($requiredBaseQty - $remaining, 4);
+            $availLabel = ($storeModel && $storeModel->wholesale_only && $itemModel)
+                ? $unitPolicy->formatErrorStockLabel($storeModel, $itemModel, $totalUsable)
+                : "{$totalUsable} بالوحدة الأساسية";
+            $reqLabel = ($storeModel && $storeModel->wholesale_only && $itemModel)
+                ? $unitPolicy->formatErrorStockLabel($storeModel, $itemModel, $requiredBaseQty)
+                : "{$requiredBaseQty}";
+
             throw ValidationException::withMessages([
                 'items' => [
-                    "عفواً، الرصيد الصالح المتوفر في التشغيلات للصنف [{$itemName}] هو ({$totalUsable}) بالوحدة الأساسية فقط، والكمية المطلوبة ({$requiredBaseQty})."
+                    "عفواً، الرصيد الصالح المتوفر في التشغيلات للصنف [{$itemName}] هو ({$availLabel}) فقط، والكمية المطلوبة ({$reqLabel})."
                 ],
             ]);
         }
@@ -331,7 +349,10 @@ class BatchStockService
             ? Carbon::parse($referenceDate)->toDateString()
             : Carbon::today()->toDateString();
 
-        $itemName = Item::where('id', $itemId)->value('name') ?? "صنف رقم {$itemId}";
+        $itemModel = Item::with(['baseUnit', 'units.unit'])->find($itemId);
+        $itemName = $itemModel?->name ?? "صنف رقم {$itemId}";
+        $fromStoreModel = Store::find($fromStoreId);
+        $unitPolicy = app(StoreUnitPolicyService::class);
 
         // 1. حالة الاختيار اليدوي لتشغيلة محددة (يشمل التشغيلات المنتهية أو الموقوفة لإتاحة نقلها لمخزن التوالف/المرتجعات)
         if ($preferredBatchId !== null) {
@@ -350,9 +371,16 @@ class BatchStockService
 
             $availableQty = (float) $batch->current_quantity;
             if (($availableQty + self::EPSILON) < $requiredBaseQty) {
+                $availLabel = ($fromStoreModel && $fromStoreModel->wholesale_only && $itemModel)
+                    ? $unitPolicy->formatErrorStockLabel($fromStoreModel, $itemModel, $availableQty)
+                    : "{$availableQty} بالوحدة الأساسية";
+                $reqLabel = ($fromStoreModel && $fromStoreModel->wholesale_only && $itemModel)
+                    ? $unitPolicy->formatErrorStockLabel($fromStoreModel, $itemModel, $requiredBaseQty)
+                    : "{$requiredBaseQty}";
+
                 throw ValidationException::withMessages([
                     'items' => [
-                        "الرصيد المتوفر في التشغيلة [{$batch->batch_number}] للصنف [{$itemName}] هو ({$availableQty}) بالوحدة الأساسية، والكمية المطلوبة للتحويل ({$requiredBaseQty})."
+                        "الرصيد المتوفر في التشغيلة [{$batch->batch_number}] للصنف [{$itemName}] هو ({$availLabel})، والكمية المطلوبة للتحويل ({$reqLabel})."
                     ],
                 ]);
             }
@@ -400,9 +428,16 @@ class BatchStockService
 
         if ($remaining > self::EPSILON) {
             $totalUsable = round($requiredBaseQty - $remaining, 4);
+            $availLabel = ($fromStoreModel && $fromStoreModel->wholesale_only && $itemModel)
+                ? $unitPolicy->formatErrorStockLabel($fromStoreModel, $itemModel, $totalUsable)
+                : "{$totalUsable} بالوحدة الأساسية";
+            $reqLabel = ($fromStoreModel && $fromStoreModel->wholesale_only && $itemModel)
+                ? $unitPolicy->formatErrorStockLabel($fromStoreModel, $itemModel, $requiredBaseQty)
+                : "{$requiredBaseQty}";
+
             throw ValidationException::withMessages([
                 'items' => [
-                    "عفواً، الرصيد الصالح المتوفر في التشغيلات النشطة للصنف [{$itemName}] بالمخزن المُرسل هو ({$totalUsable}) بالوحدة الأساسية فقط، والكمية المطلوبة للتحويل ({$requiredBaseQty}). لنقل تشغيلة منتهية أو موقوفة يرجى اختيارها يدوياً."
+                    "عفواً، الرصيد الصالح المتوفر في التشغيلات النشطة للصنف [{$itemName}] بالمخزن المُرسل هو ({$availLabel}) فقط، والكمية المطلوبة للتحويل ({$reqLabel}). لنقل تشغيلة منتهية أو موقوفة يرجى اختيارها يدوياً."
                 ],
             ]);
         }

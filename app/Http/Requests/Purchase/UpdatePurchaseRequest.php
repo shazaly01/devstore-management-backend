@@ -5,11 +5,15 @@ namespace App\Http\Requests\Purchase;
 use App\Models\CostCenter;
 use App\Models\Item;
 use App\Models\ItemBatch;
+use App\Models\ItemUnit;
 use App\Models\Purchase;
 use App\Models\Setting;
+use App\Models\Store;
+use App\Services\StoreUnitPolicyService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Validation\Validator;
 
 class UpdatePurchaseRequest extends FormRequest
@@ -221,6 +225,9 @@ class UpdatePurchaseRequest extends FormRequest
                 }
             }
 
+            // 1.5. فرض أكبر وحدة قياس داخل مخازن الجملة فقط (يعمل قبل شرط الباتشات)
+            $this->validateWholesaleStoreUnits($validator, $items);
+
             // 2. فحص قواعد التشغيلات وتواريخ الصلاحية عند تفعيل نظام الباتش
             if (!Setting::get('inventory_enable_batches', false)) {
                 return;
@@ -345,6 +352,47 @@ class UpdatePurchaseRequest extends FormRequest
                 }
             }
         });
+    }
+
+    /**
+     * التحقق من التزام سطور فاتورة المشتريات بوحدة الجملة فقط في المخازن المحددة كـ wholesale_only
+     */
+    protected function validateWholesaleStoreUnits(Validator $validator, array $items): void
+    {
+        $storeId = (int) $this->input('store_id');
+        if ($storeId <= 0) {
+            return;
+        }
+
+        $store = Store::find($storeId);
+        if (!$store || !$store->wholesale_only) {
+            return;
+        }
+
+        $policy = app(StoreUnitPolicyService::class);
+        $itemIds = collect($items)->pluck('item_id')->filter()->unique()->all();
+        $unitIds = collect($items)->pluck('item_unit_id')->filter()->unique()->all();
+
+        $itemsMap = Item::with(['baseUnit', 'units.unit'])->whereIn('id', $itemIds)->get()->keyBy('id');
+        $unitsMap = ItemUnit::with('unit')->whereIn('id', $unitIds)->get()->keyBy('id');
+
+        foreach ($items as $index => $row) {
+            $item = $itemsMap->get((int) ($row['item_id'] ?? 0));
+            $itemUnit = $unitsMap->get((int) ($row['item_unit_id'] ?? 0));
+            if (!$item || !$itemUnit || (int) $itemUnit->item_id !== (int) $item->id) {
+                continue;
+            }
+
+            try {
+                $policy->assertAllowedUnitForStore($store, $item, $itemUnit, "items.{$index}.item_unit_id");
+            } catch (ValidationException $e) {
+                foreach ($e->errors() as $key => $messages) {
+                    foreach ($messages as $message) {
+                        $validator->errors()->add($key, $message);
+                    }
+                }
+            }
+        }
     }
 
     /**
