@@ -46,6 +46,7 @@ class PermissionSeeder extends Seeder
 
             // إدارة حسابات الموظفين
             'employee.view', 'employee.create', 'employee.update', 'employee.delete',
+            'employee.payroll', // ترحيل الرواتب الشهرية وصرفها جماعياً وإلغاء الترحيل
 
             // إدارة مناديب المبيعات والعمولات
             'sales_representative.view', 'sales_representative.create', 'sales_representative.update', 'sales_representative.delete',

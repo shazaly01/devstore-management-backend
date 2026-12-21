@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 
@@ -16,14 +17,21 @@ class Employee extends Model
         'name',
         'phone',
         'email',
+        'national_id',
         'job_title',
+        'basic_salary',
+        'hire_date',
         'account_id',
+        'cost_center_id',
         'opening_balance',
         'current_balance',
         'is_active',
+        'notes',
     ];
 
     protected $casts = [
+        'basic_salary'    => 'decimal:2',
+        'hire_date'       => 'date',
         'opening_balance' => 'decimal:2',
         'current_balance' => 'decimal:2',
         'is_active'       => 'boolean',
@@ -38,10 +46,42 @@ class Employee extends Model
     }
 
     /**
+     * الفرع / مركز التكلفة الافتراضي الذي يُحمَّل عليه مصروف راتب الموظف
+     */
+    public function costCenter(): BelongsTo
+    {
+        return $this->belongsTo(CostCenter::class, 'cost_center_id');
+    }
+
+    /**
      * الحركات المالية المتعددة الأشكال (Polymorphic Sub-Ledger Lines) الخاصة بالموظف
      */
     public function journalLines(): MorphMany
     {
         return $this->morphMany(JournalEntryLine::class, 'sub_ledger');
+    }
+
+    /**
+     * سندات الصرف والقبض الموجهة للموظف كحساب مساعد
+     */
+    public function vouchers(): MorphMany
+    {
+        return $this->morphMany(Voucher::class, 'sub_ledger');
+    }
+
+    /**
+     * أسطر ترحيلات الرواتب الخاصة بالموظف
+     */
+    public function payrollLines(): HasMany
+    {
+        return $this->hasMany(PayrollRunLine::class, 'employee_id');
+    }
+
+    /**
+     * فلترة الموظفين النشطين فقط
+     */
+    public function scopeActive($query)
+    {
+        return $query->where('is_active', true);
     }
 }

@@ -8,6 +8,10 @@ use App\Http\Requests\Employee\UpdateEmployeeRequest;
 use App\Http\Resources\Api\EmployeeResource;
 use App\Models\Account;
 use App\Models\Employee;
+use App\Models\JournalEntry;
+use App\Models\JournalEntryLine;
+use App\Services\SubLedgerOpeningBalanceService;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -15,6 +19,10 @@ use Illuminate\Support\Facades\DB;
 
 class EmployeeController extends Controller
 {
+    public function __construct(protected SubLedgerOpeningBalanceService $openingBalanceService)
+    {
+    }
+
     /**
      * عرض قائمة الموظفين مع الفلترة والبحث والترقيم.
      */
@@ -22,11 +30,11 @@ class EmployeeController extends Controller
     {
         $this->authorize('viewAny', Employee::class);
 
-        $query = Employee::query()->with('account');
+        $query = Employee::query()->with(['account', 'costCenter']);
 
-        // الفلترة حسب البحث (الاسم، الهاتف، الرقم القومي، المسمى الوظيفي)
+        // الفلترة حسب البحث (الاسم، الهاتف، الرقم الوطني، المسمى الوظيفي)
         if ($request->filled('search')) {
-            $search = $request->input('search');
+            $search = trim((string) $request->input('search'));
             $query->where(function ($q) use ($search) {
                 $q->where('name', 'like', "%{$search}%")
                   ->orWhere('phone', 'like', "%{$search}%")
@@ -35,52 +43,57 @@ class EmployeeController extends Controller
             });
         }
 
+        if ($request->boolean('active_only')) {
+            $query->active();
+        }
+
         // الفلترة حسب الحالة (نشط / غير نشط)
-        if ($request->has('is_active') && $request->input('is_active') !== null) {
+        if ($request->has('is_active') && $request->input('is_active') !== null && $request->input('is_active') !== '') {
             $query->where('is_active', filter_var($request->input('is_active'), FILTER_VALIDATE_BOOLEAN));
         }
 
-        $perPage = (int) $request->input('per_page', 15);
-        $employees = $query->latest('id')->paginate($perPage);
+        $perPage = max(1, min(1000, (int) $request->input('per_page', 15)));
+        $employees = $query->orderBy('name')->orderBy('id')->paginate($perPage);
 
         return EmployeeResource::collection($employees);
     }
 
     /**
-     * إنشاء موظف جديد وإنشاء حسابه المالي تلقائياً في شجرة الحسابات.
+     * إنشاء موظف جديد وربطه بالحساب التجميعي للموظفين (2104) ومزامنة رصيده الافتتاحي إن وجد.
      */
     public function store(StoreEmployeeRequest $request): JsonResponse
     {
-        $employee = DB::transaction(function () use ($request) {
-            $data = $request->validated();
+        $data = $request->validated();
+        $openingBalance = $request->signedOpeningBalance();
 
-            // إنشاء حساب فرعي للموظف تحت حساب مستحقات رواتب الموظفين المالي (2104) إذا لم يُحدد حساب
-            if (empty($data['account_id'])) {
-                $parentAccount = Account::where('code', Account::CODE_EMPLOYEE_PAYROLL)->first();
+        $employee = DB::transaction(function () use ($data, $openingBalance) {
+            $payrollAccount = Account::where('code', Account::CODE_EMPLOYEE_PAYROLL)->firstOrFail();
 
-                if ($parentAccount) {
-                    $lastAccount = Account::where('parent_id', $parentAccount->id)->latest('id')->first();
-                    $nextNumber = $lastAccount ? ((int) substr($lastAccount->code, -4)) + 1 : 1;
-                    $accountCode = $parentAccount->code . str_pad((string) $nextNumber, 4, '0', STR_PAD_LEFT);
+            $employee = Employee::create([
+                'name'            => trim((string) $data['name']),
+                'phone'           => $data['phone'] ?? null,
+                'email'           => $data['email'] ?? null,
+                'national_id'     => $data['national_id'] ?? null,
+                'job_title'       => $data['job_title'] ?? null,
+                'basic_salary'    => $data['basic_salary'] ?? 0.00,
+                'hire_date'       => $data['hire_date'] ?? null,
+                'account_id'      => $payrollAccount->id,
+                'cost_center_id'  => $data['cost_center_id'] ?? null,
+                'opening_balance' => 0.00,
+                'current_balance' => 0.00,
+                'is_active'       => array_key_exists('is_active', $data) ? (bool) $data['is_active'] : true,
+                'notes'           => $data['notes'] ?? null,
+            ]);
 
-                    $account = Account::create([
-                        'parent_id'       => $parentAccount->id,
-                        'code'            => $accountCode,
-                        'name'            => 'حساب الموظف: ' . $data['name'],
-                        'type'            => 'system',
-                        'nature'          => 'credit',
-                        'opening_balance' => 0.00,
-                        'current_balance' => 0.00,
-                    ]);
-
-                    $data['account_id'] = $account->id;
-                }
+            if ($openingBalance !== null && $openingBalance != 0.0) {
+                $this->openingBalanceService->syncOpeningBalance($employee, $openingBalance);
             }
 
-            return Employee::create($data);
+            return $employee;
         });
 
-        return (new EmployeeResource($employee->load('account')))
+        return (new EmployeeResource($employee->refresh()->load(['account', 'costCenter'])))
+            ->additional(['message' => 'تم إضافة الموظف بنجاح.'])
             ->response()
             ->setStatusCode(201);
     }
@@ -92,40 +105,194 @@ class EmployeeController extends Controller
     {
         $this->authorize('view', $employee);
 
-        return new EmployeeResource($employee->load('account'));
+        return new EmployeeResource($employee->load(['account', 'costCenter']));
     }
 
     /**
-     * تحديث بيانات الموظف وحسابه المرتبط.
+     * تحديث بيانات الموظف ومزامنة رصيده الافتتاحي عند تعديله.
      */
     public function update(UpdateEmployeeRequest $request, Employee $employee): EmployeeResource
     {
-        DB::transaction(function () use ($request, $employee) {
-            $data = $request->validated();
-            $employee->update($data);
+        $data = $request->validated();
+        $openingBalance = $request->signedOpeningBalance();
 
-            // تحديث اسم الحساب المالي المرتبط بالموظف في حال تغير الاسم
-            if ($employee->account && isset($data['name'])) {
-                $employee->account->update([
-                    'name' => 'حساب الموظف: ' . $data['name'],
-                ]);
+        DB::transaction(function () use ($data, $openingBalance, $employee) {
+            $payload = [];
+
+            foreach (['name', 'phone', 'email', 'national_id', 'job_title', 'basic_salary', 'hire_date', 'cost_center_id', 'notes'] as $field) {
+                if (array_key_exists($field, $data)) {
+                    $payload[$field] = is_string($data[$field]) ? trim($data[$field]) : $data[$field];
+                }
+            }
+
+            if (array_key_exists('basic_salary', $payload) && $payload['basic_salary'] === null) {
+                $payload['basic_salary'] = 0.00;
+            }
+
+            if (array_key_exists('is_active', $data)) {
+                $payload['is_active'] = (bool) $data['is_active'];
+            }
+
+            if (!empty($payload)) {
+                $employee->update($payload);
+            }
+
+            if ($openingBalance !== null) {
+                $this->openingBalanceService->syncOpeningBalance($employee, $openingBalance);
             }
         });
 
-        return new EmployeeResource($employee->load('account'));
+        return new EmployeeResource($employee->refresh()->load(['account', 'costCenter']));
     }
 
     /**
-     * حذف موظف (Soft Delete).
+     * حذف موظف (Soft Delete) مع منع الحذف إذا كانت له حركات أو سندات أو رواتب مرحّلة.
      */
     public function destroy(Employee $employee): JsonResponse
     {
         $this->authorize('delete', $employee);
 
-        $employee->delete();
+        $hasOperationalLines = $employee->journalLines()
+            ->whereHas('journalEntry', fn ($q) => $q->where('type', '!=', JournalEntry::TYPE_OPENING_BALANCE))
+            ->exists();
+
+        if ($hasOperationalLines || $employee->vouchers()->exists() || $employee->payrollLines()->exists()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'لا يمكن حذف الموظف لوجود رواتب أو سندات أو حركات مالية مرتبطة به؛ يمكنك تعطيله بدلاً من الحذف.',
+            ], 422);
+        }
+
+        DB::transaction(function () use ($employee) {
+            $this->openingBalanceService->syncOpeningBalance($employee, 0.00);
+            $employee->delete();
+        });
 
         return response()->json([
+            'success' => true,
             'message' => 'تم حذف الموظف بنجاح.',
         ]);
+    }
+
+    /**
+     * كشف حساب الموظف: الرصيد السابق، الحركات بالرصيد التراكمي، والملخص.
+     * الرصيد الموجب = له (مستحق للموظف)، السالب = عليه (سلف).
+     */
+    public function statement(Request $request, Employee $employee): JsonResponse
+    {
+        $this->authorize('view', $employee);
+
+        $validated = $request->validate([
+            'from_date' => ['nullable', 'date'],
+            'to_date'   => ['nullable', 'date', 'after_or_equal:from_date'],
+        ]);
+
+        $fromDate = !empty($validated['from_date']) ? Carbon::parse($validated['from_date'])->toDateString() : null;
+        $toDate = !empty($validated['to_date']) ? Carbon::parse($validated['to_date'])->toDateString() : null;
+
+        $baseQuery = fn () => JournalEntryLine::query()
+            ->where('sub_ledger_type', Employee::class)
+            ->where('sub_ledger_id', $employee->id)
+            ->whereHas('journalEntry');
+
+        // الرصيد السابق لبداية الفترة
+        $previousBalance = 0.0;
+        if ($fromDate) {
+            $previous = $baseQuery()
+                ->whereHas('journalEntry', fn ($q) => $q->whereDate('entry_date', '<', $fromDate))
+                ->selectRaw('COALESCE(SUM(credit), 0) as total_credit, COALESCE(SUM(debit), 0) as total_debit')
+                ->first();
+
+            $previousBalance = round((float) $previous->total_credit - (float) $previous->total_debit, 2);
+        }
+
+        $lines = $baseQuery()
+            ->with(['journalEntry.voucher', 'journalEntry.payrollRun'])
+            ->whereHas('journalEntry', function ($q) use ($fromDate, $toDate) {
+                if ($fromDate) {
+                    $q->whereDate('entry_date', '>=', $fromDate);
+                }
+                if ($toDate) {
+                    $q->whereDate('entry_date', '<=', $toDate);
+                }
+            })
+            ->get()
+            ->sortBy(fn (JournalEntryLine $line) => $line->journalEntry->entry_date->format('Y-m-d') . '-' . str_pad((string) $line->id, 12, '0', STR_PAD_LEFT))
+            ->values();
+
+        $running = $previousBalance;
+        $totalCredit = 0.0;
+        $totalDebit = 0.0;
+
+        $rows = $lines->map(function (JournalEntryLine $line) use (&$running, &$totalCredit, &$totalDebit) {
+            $entry = $line->journalEntry;
+            $debit = round((float) $line->debit, 2);
+            $credit = round((float) $line->credit, 2);
+
+            $running = round($running + $credit - $debit, 2);
+            $totalCredit += $credit;
+            $totalDebit += $debit;
+
+            [$kind, $description, $documentNumber] = $this->describeLine($line, $entry);
+
+            return [
+                'id'              => $line->id,
+                'date'            => $entry->entry_date->format('Y-m-d'),
+                'kind'            => $kind,
+                'description'     => $description,
+                'document_number' => $documentNumber,
+                'voucher_id'      => $entry->voucher?->id,
+                'debit'           => $debit,
+                'credit'          => $credit,
+                'balance'         => $running,
+            ];
+        })->values();
+
+        return response()->json([
+            'success' => true,
+            'data'    => [
+                'employee' => new EmployeeResource($employee->load('costCenter')),
+                'summary'  => [
+                    'from_date'        => $fromDate,
+                    'to_date'          => $toDate,
+                    'previous_balance' => $previousBalance,
+                    'total_credit'     => round($totalCredit, 2),
+                    'total_debit'      => round($totalDebit, 2),
+                    'closing_balance'  => $running,
+                    'current_balance'  => round((float) $employee->current_balance, 2),
+                ],
+                'lines'    => $rows,
+            ],
+        ]);
+    }
+
+    /**
+     * اشتقاق نوع الحركة وبيانها ورقم مستندها من مصدرها (رصيد افتتاحي، ترحيل راتب، سند، قيد)
+     *
+     * @return array{0: string, 1: string, 2: ?string}
+     */
+    private function describeLine(JournalEntryLine $line, JournalEntry $entry): array
+    {
+        if ($entry->type === JournalEntry::TYPE_OPENING_BALANCE) {
+            return ['opening', 'رصيد افتتاحي', null];
+        }
+
+        if ($entry->payrollRun) {
+            return ['salary', 'راتب شهر ' . $entry->payrollRun->period_label, $entry->entry_number];
+        }
+
+        if ($entry->voucher) {
+            $voucher = $entry->voucher;
+            $isPayment = $voucher->voucher_type === 'payment';
+            $fallback = $isPayment ? 'صرف' : 'استرداد';
+
+            return [
+                $isPayment ? 'payment' : 'receipt',
+                !empty($voucher->notes) ? $voucher->notes : $fallback,
+                $voucher->voucher_number,
+            ];
+        }
+
+        return ['journal', $line->line_notes ?: ($entry->notes ?: 'قيد يومية'), $entry->entry_number];
     }
 }

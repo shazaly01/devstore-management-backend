@@ -32,6 +32,7 @@ use App\Http\Controllers\Api\SaleInstallmentController;
 use App\Http\Controllers\Api\CustomerController;
 use App\Http\Controllers\Api\SupplierController;
 use App\Http\Controllers\Api\EmployeeController;
+use App\Http\Controllers\Api\PayrollRunController;
 use App\Http\Controllers\Api\SalesRepresentativeController;
 
 // --- استيراد متحكمات قسم التقارير الموحد المحدثة ---
@@ -169,7 +170,16 @@ Route::middleware('auth:sanctum')->group(function () {
     // [تعديل التوافق]: إضافة مسارات موديول العملاء والموردين لربطها بالواجهات الأمامية والحساب المجمع
     Route::apiResource('customers', CustomerController::class);
     Route::apiResource('suppliers', SupplierController::class);
+    Route::get('employees/{employee}/statement', [EmployeeController::class, 'statement'])
+        ->name('employees.statement');
     Route::apiResource('employees', EmployeeController::class);
+
+    // ترحيل رواتب الموظفين الشهرية وصرفها جماعياً
+    Route::get('payroll-runs/preview', [PayrollRunController::class, 'preview'])->name('payroll-runs.preview');
+    Route::post('payroll-runs/pay', [PayrollRunController::class, 'pay'])->name('payroll-runs.pay');
+    Route::apiResource('payroll-runs', PayrollRunController::class)
+        ->only(['index', 'store', 'show', 'destroy'])
+        ->parameters(['payroll-runs' => 'payroll_run']);
     Route::get('sales-representatives/{sales_representative}/statement', [SalesRepresentativeController::class, 'statement'])
         ->name('sales-representatives.statement');
     Route::apiResource('sales-representatives', SalesRepresentativeController::class)->parameters([

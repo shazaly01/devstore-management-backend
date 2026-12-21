@@ -187,6 +187,7 @@ class RoleController extends Controller
             'restore'               => 'استعادة',
             'reset'                 => 'تصفير البيانات',
             'collect'               => 'تحصيل قسط',
+            'payroll'               => 'ترحيل وصرف الرواتب',
         ];
 
         // خريطة عكسية سريعة لمعرفة الموديول التابع له كل groupKey

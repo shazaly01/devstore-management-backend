@@ -88,4 +88,12 @@ class JournalEntry extends Model
     {
         return $this->hasOne(StockTransfer::class, 'journal_entry_id');
     }
+
+    /**
+     * علاقة عكسية لجلب ترحيل الرواتب المرتبط بهذا القيد إن وجد
+     */
+    public function payrollRun(): HasOne
+    {
+        return $this->hasOne(PayrollRun::class, 'journal_entry_id');
+    }
 }

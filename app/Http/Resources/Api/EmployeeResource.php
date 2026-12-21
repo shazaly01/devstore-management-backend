@@ -14,19 +14,37 @@ class EmployeeResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        $currentBalance = round((float) $this->current_balance, 2);
+        $openingBalance = round((float) $this->opening_balance, 2);
+
         return [
-            'id'           => $this->id,
-            'account_id'   => $this->account_id,
-            'name'         => $this->name,
-            'phone'        => $this->phone,
-            'email'        => $this->email,
-            'national_id'  => $this->national_id,
-            'job_title'    => $this->job_title,
-            'basic_salary' => (float) $this->basic_salary,
-            'hire_date'    => $this->hire_date ? $this->hire_date->format('Y-m-d') : null,
-            'is_active'    => (bool) $this->is_active,
-            'notes'        => $this->notes,
-            'account'      => $this->whenLoaded('account', function () {
+            'id'              => $this->id,
+            'account_id'      => $this->account_id,
+            'name'            => $this->name,
+            'phone'           => $this->phone,
+            'email'           => $this->email,
+            'national_id'     => $this->national_id,
+            'job_title'       => $this->job_title,
+            'basic_salary'    => (float) $this->basic_salary,
+            'hire_date'       => $this->hire_date ? $this->hire_date->format('Y-m-d') : null,
+            'is_active'       => (bool) $this->is_active,
+            'notes'           => $this->notes,
+
+            // الرصيد: موجب = له (مستحق للموظف)، سالب = عليه (سلف غير مستردة)
+            'opening_balance'      => $openingBalance,
+            'opening_balance_side' => $openingBalance < 0 ? 'debit' : 'credit',
+            'current_balance'      => $currentBalance,
+            'balance_status'       => $currentBalance > 0 ? 'credit' : ($currentBalance < 0 ? 'debit' : 'settled'),
+
+            'cost_center_id'  => $this->cost_center_id,
+            'cost_center'     => $this->whenLoaded('costCenter', function () {
+                return $this->costCenter ? [
+                    'id'   => $this->costCenter->id,
+                    'code' => $this->costCenter->code,
+                    'name' => $this->costCenter->name,
+                ] : null;
+            }),
+            'account'         => $this->whenLoaded('account', function () {
                 return [
                     'id'              => $this->account->id,
                     'code'            => $this->account->code,
@@ -36,8 +54,8 @@ class EmployeeResource extends JsonResource
                     'current_balance' => (float) $this->account->current_balance,
                 ];
             }),
-            'created_at'   => $this->created_at ? $this->created_at->toISOString() : null,
-            'updated_at'   => $this->updated_at ? $this->updated_at->toISOString() : null,
+            'created_at'      => $this->created_at ? $this->created_at->toISOString() : null,
+            'updated_at'      => $this->updated_at ? $this->updated_at->toISOString() : null,
         ];
     }
 }

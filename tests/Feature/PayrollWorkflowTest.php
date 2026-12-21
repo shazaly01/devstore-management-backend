@@ -1,0 +1,281 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Account;
+use App\Models\CostCenter;
+use App\Models\Employee;
+use App\Models\JournalEntry;
+use App\Models\JournalEntryLine;
+use App\Models\PayrollRun;
+use App\Models\Treasury;
+use App\Models\User;
+use App\Models\Voucher;
+use App\Services\LicenseService;
+use Database\Seeders\FinancialStructureSeeder;
+use Database\Seeders\PermissionSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+class PayrollWorkflowTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private Account $treasuryAccount;
+    private Treasury $treasury;
+    private User $admin;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->seed([
+            PermissionSeeder::class,
+            FinancialStructureSeeder::class,
+        ]);
+
+        $this->mock(LicenseService::class, function ($mock) {
+            $mock->shouldReceive('getStatus')->andReturn([
+                'is_read_only' => false,
+                'status'       => 'active',
+                'message'      => 'active',
+            ]);
+            $mock->shouldReceive('ensureActiveLicense')->andReturnNull();
+        });
+
+        $this->treasuryAccount = Account::where('code', Account::CODE_TREASURY)->firstOrFail();
+
+        $this->treasury = Treasury::create([
+            'name'            => 'خزينة رئيسية',
+            'account_id'      => $this->treasuryAccount->id,
+            'opening_balance' => 0,
+            'current_balance' => 0,
+            'is_active'       => true,
+        ]);
+
+        $this->admin = User::factory()->create();
+        $this->admin->assignRole('Super Admin');
+
+        Sanctum::actingAs($this->admin, ['*']);
+    }
+
+    public function test_employee_is_linked_to_payroll_aggregate_account_with_signed_opening_balance(): void
+    {
+        $payrollAccount = Account::where('code', Account::CODE_EMPLOYEE_PAYROLL)->firstOrFail();
+        $accountsBefore = Account::count();
+
+        $owed = $this->postJson('/api/employees', [
+            'name'                 => 'موظف له رصيد',
+            'basic_salary'         => 1000,
+            'opening_balance'      => 250,
+            'opening_balance_side' => 'credit',
+        ])->assertCreated();
+
+        $this->assertSame($payrollAccount->id, $owed->json('data.account_id'));
+        $this->assertSame(250.0, (float) $owed->json('data.current_balance'));
+        $this->assertSame('credit', $owed->json('data.balance_status'));
+        $this->assertSame($accountsBefore, Account::count(), 'لا يجب إنشاء حساب فرعي جديد لكل موظف');
+
+        $advance = $this->postJson('/api/employees', [
+            'name'                 => 'موظف عليه سلفة',
+            'basic_salary'         => 800,
+            'opening_balance'      => 100,
+            'opening_balance_side' => 'debit',
+        ])->assertCreated();
+
+        $this->assertSame(-100.0, (float) $advance->json('data.current_balance'));
+        $this->assertSame('debit', $advance->json('data.balance_status'));
+        $this->assertSame('debit', $advance->json('data.opening_balance_side'));
+    }
+
+    public function test_full_cycle_advance_payroll_run_bulk_pay_and_statement(): void
+    {
+        $employee = $this->createEmployee('أحمد', 1000);
+
+        // 1. سلفة 300 قبل الترحيل => عليه 300
+        $this->postJson('/api/vouchers', $this->voucherPayload($employee, 'payment', 300, 'سلفة'))->assertCreated();
+        $this->assertSame(-300.0, (float) $employee->fresh()->current_balance);
+
+        // 2. معاينة الشهر => الصافي 700
+        $preview = $this->getJson('/api/payroll-runs/preview?period=2026-12')->assertOk();
+        $this->assertFalse($preview->json('data.already_posted'));
+        $this->assertSame(700.0, (float) $preview->json('data.employees.0.net_after_run'));
+
+        // 3. الترحيل => له 700
+        $this->postJson('/api/payroll-runs', $this->runPayload([[$employee, 1000]]))->assertCreated();
+        $this->assertSame(700.0, (float) $employee->fresh()->current_balance);
+
+        $expenseAccount = Account::where('code', Account::CODE_EMPLOYEE_EXPENSES)->firstOrFail();
+        $this->assertSame(1000.0, (float) $expenseAccount->fresh()->current_balance);
+
+        // 4. صرف جماعي 700 => مسدد
+        $this->postJson('/api/payroll-runs/pay', [
+            'payment_method' => 'cash',
+            'treasury_id'    => $this->treasury->id,
+            'voucher_date'   => now()->toDateString(),
+            'items'          => [['employee_id' => $employee->id, 'amount' => 700]],
+        ])->assertCreated()->assertJsonPath('data.vouchers_count', 1);
+
+        $this->assertSame(0.0, (float) $employee->fresh()->current_balance);
+        $this->assertSame(-1000.0, (float) $this->treasury->fresh()->current_balance);
+
+        // 5. كشف الحساب: سلفة، راتب، صرف راتب، بالرصيد التراكمي
+        $statement = $this->getJson("/api/employees/{$employee->id}/statement")->assertOk();
+        $lines = $statement->json('data.lines');
+
+        $this->assertCount(3, $lines);
+        $this->assertSame(['payment', 'salary', 'payment'], array_column($lines, 'kind'));
+        $this->assertSame('راتب شهر 12/2026', $lines[1]['description']);
+        $this->assertSame([-300.0, 700.0, 0.0], array_map('floatval', array_column($lines, 'balance')));
+        $this->assertSame(1000.0, (float) $statement->json('data.summary.total_credit'));
+        $this->assertSame(1000.0, (float) $statement->json('data.summary.total_debit'));
+        $this->assertSame(0.0, (float) $statement->json('data.summary.closing_balance'));
+    }
+
+    public function test_receipt_voucher_recovers_advance(): void
+    {
+        $employee = $this->createEmployee('سعيد', 500);
+
+        $this->postJson('/api/vouchers', $this->voucherPayload($employee, 'payment', 200, 'سلفة'))->assertCreated();
+        $this->postJson('/api/vouchers', $this->voucherPayload($employee, 'receipt', 150, 'استرداد'))->assertCreated();
+
+        $this->assertSame(-50.0, (float) $employee->fresh()->current_balance);
+    }
+
+    public function test_period_cannot_be_posted_twice_but_can_be_reposted_after_cancel(): void
+    {
+        $employee = $this->createEmployee('خالد', 900);
+
+        $first = $this->postJson('/api/payroll-runs', $this->runPayload([[$employee, 900]]))->assertCreated();
+        $this->postJson('/api/payroll-runs', $this->runPayload([[$employee, 900]]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('period');
+
+        // إلغاء الترحيل يعكس الأثر بالكامل
+        $this->deleteJson('/api/payroll-runs/' . $first->json('data.id'))->assertOk();
+        $this->assertSame(0.0, (float) $employee->fresh()->current_balance);
+        $this->assertSoftDeleted('payroll_runs', ['id' => $first->json('data.id')]);
+
+        // إعادة ترحيل الشهر نفسه بمبلغ مختلف
+        $this->postJson('/api/payroll-runs', $this->runPayload([[$employee, 850]]))->assertCreated();
+        $this->assertSame(850.0, (float) $employee->fresh()->current_balance);
+        $this->assertSame(1, PayrollRun::count());
+    }
+
+    public function test_zero_lines_are_skipped_and_zero_total_is_rejected(): void
+    {
+        $paid = $this->createEmployee('موظف أول', 1000);
+        $skipped = $this->createEmployee('موظف ثانٍ', 1000);
+
+        $this->postJson('/api/payroll-runs', $this->runPayload([[$paid, 0], [$skipped, 0]]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('lines');
+
+        $run = $this->postJson('/api/payroll-runs', $this->runPayload([[$paid, 600], [$skipped, 0]]))->assertCreated();
+
+        $this->assertCount(1, $run->json('data.lines'));
+        $this->assertSame(0.0, (float) $skipped->fresh()->current_balance);
+    }
+
+    public function test_payroll_expense_is_split_per_employee_cost_center(): void
+    {
+        $branchA = CostCenter::create(['code' => 'CC-A', 'name' => 'فرع أ', 'is_active' => true]);
+        $branchB = CostCenter::create(['code' => 'CC-B', 'name' => 'فرع ب', 'is_active' => true]);
+
+        // مع وجود مراكز نشطة يصبح فرع الموظف إلزامياً
+        $this->postJson('/api/employees', ['name' => 'بلا فرع', 'basic_salary' => 100])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('cost_center_id');
+
+        $a1 = $this->createEmployee('أ1', 1000, $branchA->id);
+        $a2 = $this->createEmployee('أ2', 500, $branchA->id);
+        $b1 = $this->createEmployee('ب1', 700, $branchB->id);
+
+        $run = $this->postJson('/api/payroll-runs', $this->runPayload([[$a1, 1000], [$a2, 500], [$b1, 700]]))->assertCreated();
+
+        $expenseAccount = Account::where('code', Account::CODE_EMPLOYEE_EXPENSES)->firstOrFail();
+        $expenseLines = JournalEntryLine::where('journal_entry_id', $run->json('data.journal_entry_id'))
+            ->where('account_id', $expenseAccount->id)
+            ->get()
+            ->keyBy('cost_center_id');
+
+        $this->assertCount(2, $expenseLines);
+        $this->assertSame(1500.0, (float) $expenseLines[$branchA->id]->debit);
+        $this->assertSame(700.0, (float) $expenseLines[$branchB->id]->debit);
+    }
+
+    public function test_payroll_journal_entry_cannot_be_edited_or_deleted_from_journal_screen(): void
+    {
+        $employee = $this->createEmployee('محمود', 1000);
+        $run = $this->postJson('/api/payroll-runs', $this->runPayload([[$employee, 1000]]))->assertCreated();
+
+        $entryId = $run->json('data.journal_entry_id');
+
+        $this->deleteJson("/api/journal-entries/{$entryId}")->assertUnprocessable();
+        $this->assertNotNull(JournalEntry::find($entryId));
+        $this->assertSame(1000.0, (float) $employee->fresh()->current_balance);
+    }
+
+    public function test_employee_with_movements_cannot_be_deleted(): void
+    {
+        $employee = $this->createEmployee('حسن', 1000);
+        $this->postJson('/api/vouchers', $this->voucherPayload($employee, 'payment', 100, 'سلفة'))->assertCreated();
+
+        $this->deleteJson("/api/employees/{$employee->id}")->assertUnprocessable();
+        $this->assertNotSoftDeleted('employees', ['id' => $employee->id]);
+
+        $clean = $this->createEmployee('جديد', 100);
+        $this->deleteJson("/api/employees/{$clean->id}")->assertOk();
+        $this->assertSoftDeleted('employees', ['id' => $clean->id]);
+    }
+
+    public function test_payroll_requires_payroll_permission(): void
+    {
+        $clerk = User::factory()->create();
+        $clerk->givePermissionTo(['employee.view', 'employee.create']);
+        Sanctum::actingAs($clerk, ['*']);
+
+        $this->getJson('/api/payroll-runs/preview?period=2026-12')->assertForbidden();
+        $this->getJson('/api/payroll-runs')->assertForbidden();
+    }
+
+    private function createEmployee(string $name, float $salary, ?int $costCenterId = null): Employee
+    {
+        $response = $this->postJson('/api/employees', array_filter([
+            'name'           => $name,
+            'basic_salary'   => $salary,
+            'cost_center_id' => $costCenterId,
+        ], fn ($v) => $v !== null))->assertCreated();
+
+        return Employee::findOrFail($response->json('data.id'));
+    }
+
+    private function runPayload(array $pairs, string $period = '2026-12'): array
+    {
+        return [
+            'period'   => $period,
+            'run_date' => now()->toDateString(),
+            'lines'    => array_map(fn ($pair) => [
+                'employee_id' => $pair[0]->id,
+                'amount'      => $pair[1],
+            ], $pairs),
+        ];
+    }
+
+    private function voucherPayload(Employee $employee, string $type, float $amount, string $notes): array
+    {
+        return [
+            'voucher_type'    => $type,
+            'status'          => Voucher::STATUS_CONFIRMED,
+            'sub_ledger_type' => 'employee',
+            'sub_ledger_id'   => $employee->id,
+            'payment_method'  => 'cash',
+            'fund_account_id' => $this->treasuryAccount->id,
+            'treasury_id'     => $this->treasury->id,
+            'amount'          => $amount,
+            'voucher_date'    => now()->toDateString(),
+            'notes'           => $notes,
+        ];
+    }
+}

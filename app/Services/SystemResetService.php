@@ -57,6 +57,8 @@ class SystemResetService
         'material_consumptions'       => 'استهلاك المواد الخام',
         'item_movements'              => 'دفتر حركات المخزون',
         'item_batches'                => 'تشغيلات وتواريخ صلاحية الأصناف',
+        'payroll_run_lines'           => 'أسطر ترحيلات الرواتب',
+        'payroll_runs'                => 'ترحيلات الرواتب الشهرية',
         'vouchers'                    => 'سندات الصرف والقبض',
         'journal_entry_lines'         => 'سطور القيود اليومية',
         'journal_entries'             => 'القيود اليومية',

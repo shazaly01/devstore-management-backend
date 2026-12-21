@@ -66,7 +66,8 @@ class SubLedgerOpeningBalanceService
         // 3. بناء هيكل خطوط القيد المزدوج المتوازن تلقائياً
         $lines = [];
         $isCreditNature = str_contains(strtolower(get_class($subLedger)), 'supplier')
-            || $subLedger instanceof \App\Models\SalesRepresentative;
+            || $subLedger instanceof \App\Models\SalesRepresentative
+            || $subLedger instanceof \App\Models\Employee;
         $absAmount = abs(round($amount, 2));
         $subLedgerGetsDebit = $isCreditNature ? ($amount < 0) : ($amount > 0);
 

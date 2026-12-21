@@ -59,6 +59,7 @@ class UpdateVoucherRequest extends FormRequest
             'sales_representative' => \App\Models\SalesRepresentative::class,
             'sales_rep'            => \App\Models\SalesRepresentative::class,
             'representative'       => \App\Models\SalesRepresentative::class,
+            'employee'             => \App\Models\Employee::class,
         ];
 
         $subLedgerType = $this->input('sub_ledger_type');
@@ -101,6 +102,15 @@ class UpdateVoucherRequest extends FormRequest
         // إذا كان نوع الحساب المساعد مندوب مبيعات، نقوم بدمج معرف حسابه التجميعي الرئيسي (2105) آلياً
         if ($subLedgerType === \App\Models\SalesRepresentative::class) {
             $account = Account::where('code', Account::CODE_SALES_REPS_LEDGER)->first();
+
+            $this->merge([
+                'account_id' => $account ? $account->id : $this->input('account_id'),
+            ]);
+        }
+
+        // إذا كان نوع الحساب المساعد موظفاً، نقوم بدمج معرف حسابه التجميعي الرئيسي (2104) آلياً
+        if ($subLedgerType === \App\Models\Employee::class) {
+            $account = Account::where('code', Account::CODE_EMPLOYEE_PAYROLL)->first();
 
             $this->merge([
                 'account_id' => $account ? $account->id : $this->input('account_id'),
@@ -161,6 +171,7 @@ class UpdateVoucherRequest extends FormRequest
                     \App\Models\Expense::class,
                     \App\Models\User::class,
                     \App\Models\SalesRepresentative::class,
+                    \App\Models\Employee::class,
                 ])
             ],
             'sub_ledger_id'   => ['required', 'integer'],
@@ -248,6 +259,15 @@ class UpdateVoucherRequest extends FormRequest
                         $validator->errors()->add('cost_center_id', 'مركز التكلفة المحدد غير مفعل حالياً.');
                     } elseif ($costCenter && $costCenter->hasChildren()) {
                         $validator->errors()->add('cost_center_id', 'لا يمكن الربط المباشر بمركز تكلفة رئيسي له فروع. يرجى اختيار مركز فرعي نهائي.');
+                    }
+                }
+
+                if ($this->input('sub_ledger_type') === \App\Models\Employee::class) {
+                    $employee = \App\Models\Employee::find($this->input('sub_ledger_id'));
+                    if (!$employee) {
+                        $validator->errors()->add('sub_ledger_id', 'الموظف المحدد غير موجود.');
+                    } elseif (!$employee->is_active) {
+                        $validator->errors()->add('sub_ledger_id', 'الموظف المحدد غير نشط حالياً.');
                     }
                 }
 

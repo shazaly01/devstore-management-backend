@@ -119,6 +119,13 @@ class JournalEntryService
             ]);
         }
 
+        // قيد ترحيل الرواتب لا يُعدَّل أبداً؛ التصحيح يكون بإلغاء الترحيل وإعادة ترحيل الشهر
+        if ($journalEntry->payrollRun()->exists()) {
+            throw ValidationException::withMessages([
+                'type' => ['هذا القيد ناتج عن ترحيل رواتب ولا يمكن تعديله مباشرة؛ ألغِ الترحيل من شاشة ترحيل الرواتب ثم أعد ترحيل الشهر.'],
+            ]);
+        }
+
         $this->fiscalYearService->assertEntryDateAllowed($journalEntry->entry_date);
         $fiscalYear = $this->fiscalYearService->resolveForEntryDate($data['entry_date']);
 
@@ -219,11 +226,21 @@ class JournalEntryService
     /**
      * حذف قيد مالي (حذف ناعم) مع عكس الأثر من الأرصدة الافتتاحية والحالية تتابعياً
      */
-    public function deleteEntry(JournalEntry $journalEntry, bool $allowClosingMutation = false): bool
-    {
+    public function deleteEntry(
+        JournalEntry $journalEntry,
+        bool $allowClosingMutation = false,
+        bool $allowPayrollMutation = false
+    ): bool {
         if ($journalEntry->type === JournalEntry::TYPE_CLOSING && !$allowClosingMutation) {
             throw ValidationException::withMessages([
                 'type' => ['لا يمكن حذف قيد الإقفال السنوي مباشرة؛ يرجى إعادة فتح السنة المالية أولاً.'],
+            ]);
+        }
+
+        // قيد ترحيل الرواتب يُحذف فقط عبر إلغاء الترحيل من PayrollService حتى لا ينفصل الترحيل عن قيده
+        if (!$allowPayrollMutation && $journalEntry->payrollRun()->exists()) {
+            throw ValidationException::withMessages([
+                'type' => ['هذا القيد ناتج عن ترحيل رواتب ولا يمكن حذفه مباشرة؛ ألغِ الترحيل من شاشة ترحيل الرواتب.'],
             ]);
         }
 

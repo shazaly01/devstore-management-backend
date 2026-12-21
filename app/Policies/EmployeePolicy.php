@@ -27,14 +27,21 @@ class EmployeePolicy
         return $user->hasPermissionTo('employee.update');
     }
 
+    /**
+     * صلاحية الحذف فقط؛ منع حذف موظف له حركات يتم في الـ Controller برسالة واضحة
+     * (الموظفون يشتركون في الحساب التجميعي 2104 فلا يصح فحص حركات الحساب نفسه هنا)
+     */
     public function delete(User $user, Employee $employee): bool
     {
-        // يمنع حذف الموظف إذا كان حسابه المالي أو دفتر أستاذه المساعد مسجلاً عليه حركات قيود سابقة
-        if ($employee->journalLines()->exists() || ($employee->account && $employee->account->journalLines()->exists())) {
-            return false;
-        }
-
         return $user->hasPermissionTo('employee.delete');
+    }
+
+    /**
+     * ترحيل رواتب الشهر وصرفها جماعياً وإلغاء الترحيل
+     */
+    public function payroll(User $user): bool
+    {
+        return $user->hasPermissionTo('employee.payroll');
     }
 
     public function restore(User $user, Employee $employee): bool
