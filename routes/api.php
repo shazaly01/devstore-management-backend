@@ -182,6 +182,8 @@ Route::middleware('auth:sanctum')->group(function () {
     ]);
 
     // 8أ. إدارة السنوات المالية
+    Route::get('fiscal-years/{fiscal_year}/closing-preview', [FiscalYearController::class, 'closingPreview'])
+        ->name('fiscal-years.closing-preview');
     Route::post('fiscal-years/{fiscal_year}/close', [FiscalYearController::class, 'close'])
         ->name('fiscal-years.close');
     Route::post('fiscal-years/{fiscal_year}/reopen', [FiscalYearController::class, 'reopen'])

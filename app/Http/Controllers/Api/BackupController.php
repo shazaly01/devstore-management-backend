@@ -83,15 +83,50 @@ class BackupController extends Controller
     }
 
     /**
+     * توليد رابط تحميل موقّع ومؤقت (صالح لمدة دقيقتين) لتنزيل ملف النسخة الاحتياطية بأمان
+     * مسار الوصول: GET /api/backups/download-url
+     * الصلاحية المطلوبة: backup.download
+     */
+    public function getDownloadUrl(Request $request): JsonResponse
+    {
+        $request->validate([
+            'file_name' => 'required|string',
+        ]);
+
+        $fileName = basename((string) $request->input('file_name'));
+
+        if (!$this->backupService->backupExists($fileName)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'الملف المطلوب غير موجود على السيرفر، قد يكون تم حذفه مسبقاً.',
+            ], 404);
+        }
+
+        $downloadUrl = $this->backupService->generateDownloadUrl($fileName);
+
+        return response()->json([
+            'success'      => true,
+            'download_url' => $downloadUrl,
+        ]);
+    }
+
+    /**
      * تحميل ملف النسخة الاحتياطية مباشرة وبأمان
      * مسار الوصول: GET /api/backups/download
-     * الصلاحية المطلوبة: backup.download
+     * الصلاحية المطلوبة: backup.download (عبر التوقيع الرقمي المؤقت الصادر من download-url)
      *
      * @param Request $request
      * @return BinaryFileResponse|JsonResponse
      */
     public function download(Request $request): BinaryFileResponse|JsonResponse
     {
+        if (!$request->hasValidSignature(false)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'رابط التحميل منتهي الصلاحية أو غير صالح، يرجى إعادة المحاولة.',
+            ], 403);
+        }
+
         $request->validate([
             'file_name' => 'required|string'
         ]);
@@ -161,6 +196,13 @@ class BackupController extends Controller
 
         try {
             $fileName = basename($request->input('file_name'));
+
+            if ($this->backupService->isFiscalYearCloseBackup($fileName)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'لا يمكن حذف نسخة إقفال السنة المالية لأنها محمية كأرشيف سنوي.',
+                ], 422);
+            }
 
             $this->backupService->deleteBackup($fileName);
 

@@ -4,17 +4,29 @@ namespace Tests\Feature;
 
 use App\Models\Account;
 use App\Models\Customer;
+use App\Models\Expense;
 use App\Models\FiscalYear;
 use App\Models\JournalEntry;
+use App\Models\OpeningStock;
+use App\Models\Purchase;
+use App\Models\Sale;
+use App\Models\StockAdjustment;
+use App\Models\StockTransfer;
+use App\Models\Store;
+use App\Models\Supplier;
 use App\Models\Treasury;
 use App\Models\User;
+use App\Models\Voucher;
 use App\Services\LicenseService;
+use App\Services\OnlineBackupService;
 use App\Services\SubLedgerOpeningBalanceService;
 use Carbon\Carbon;
 use Database\Seeders\FinancialStructureSeeder;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\File;
 use Laravel\Sanctum\Sanctum;
+use Mockery;
 use Tests\TestCase;
 
 class FiscalYearTest extends TestCase
@@ -46,6 +58,19 @@ class FiscalYearTest extends TestCase
             ]);
             $mock->shouldReceive('ensureActiveLicense')->andReturnNull();
         });
+
+        // محاكاة توليد نسخة ما قبل الإقفال لتفادي تشغيل mysqldump في اختبارات السنوات المالية العادية
+        $backupMock = Mockery::mock(OnlineBackupService::class)->makePartial();
+        $backupMock->shouldReceive('generateFiscalYearBackup')
+            ->andReturnUsing(function (FiscalYear $fy) {
+                return [
+                    'success'      => true,
+                    'filename'     => "panda_pharma_test_FYCLOSE_FY{$fy->id}_2026-12-31_23h59m59s.sql.gz",
+                    'is_protected' => true,
+                    'backup_type'  => 'fiscal_year_close',
+                ];
+            });
+        $this->app->instance(OnlineBackupService::class, $backupMock);
 
         $this->admin = User::factory()->create();
         $this->admin->assignRole('Admin');
@@ -398,5 +423,411 @@ class FiscalYearTest extends TestCase
             'start_date' => '2026-01-01',
             'end_date'   => '2026-12-31',
         ])->assertForbidden();
+
+        $fy = FiscalYear::create([
+            'name'       => '2026',
+            'start_date' => '2026-01-01',
+            'end_date'   => '2026-12-31',
+            'status'     => FiscalYear::STATUS_OPEN,
+        ]);
+
+        $this->getJson("/api/fiscal-years/{$fy->id}/closing-preview")->assertForbidden();
+    }
+
+    public function test_closing_short_2026_after_2027_transactions_preserves_2027_balances_and_allows_reopen_reclose(): void
+    {
+        $fy2026Id = $this->postJson('/api/fiscal-years', [
+            'name'       => '2026 (فترة انتقالية)',
+            'start_date' => '2026-12-21',
+            'end_date'   => '2026-12-31',
+        ])->assertCreated()->json('data.id');
+
+        $fy2027Id = $this->postJson('/api/fiscal-years', [
+            'name'       => '2027',
+            'start_date' => '2027-01-01',
+            'end_date'   => '2027-12-31',
+        ])->assertCreated()->json('data.id');
+
+        $rentExpense = Expense::create([
+            'name'       => 'إيجار',
+            'account_id' => $this->expenseAccount->id,
+            'is_active'  => true,
+        ]);
+
+        // رصيد افتتاحي في 2026-12-21 بقيمة 10000 للخزينة
+        app(SubLedgerOpeningBalanceService::class)->syncOpeningBalance($this->treasury, 10000.00);
+
+        // حركات 2026: إيراد 3000 ومصروف إيجار 200 -> صافي ربح 2800
+        $this->postJson('/api/journal-entries', [
+            'entry_date' => '2026-12-25',
+            'type'       => 'journal',
+            'lines'      => [
+                [
+                    'account_id'      => $this->treasuryAccount->id,
+                    'debit'           => 3000,
+                    'credit'          => 0,
+                    'sub_ledger_type' => Treasury::class,
+                    'sub_ledger_id'   => $this->treasury->id,
+                ],
+                ['account_id' => $this->incomeAccount->id, 'debit' => 0, 'credit' => 3000],
+            ],
+        ])->assertCreated();
+
+        $this->postJson('/api/journal-entries', [
+            'entry_date' => '2026-12-26',
+            'type'       => 'journal',
+            'lines'      => [
+                [
+                    'account_id'      => $this->expenseAccount->id,
+                    'debit'           => 200,
+                    'credit'          => 0,
+                    'sub_ledger_type' => Expense::class,
+                    'sub_ledger_id'   => $rentExpense->id,
+                ],
+                [
+                    'account_id'      => $this->treasuryAccount->id,
+                    'debit'           => 0,
+                    'credit'          => 200,
+                    'sub_ledger_type' => Treasury::class,
+                    'sub_ledger_id'   => $this->treasury->id,
+                ],
+            ],
+        ])->assertCreated();
+
+        // حركات 2027 قبل إغلاق 2026: إيراد 1500 ومصروف إيجار 300
+        $this->postJson('/api/journal-entries', [
+            'entry_date' => '2027-01-02',
+            'type'       => 'journal',
+            'lines'      => [
+                [
+                    'account_id'      => $this->treasuryAccount->id,
+                    'debit'           => 1500,
+                    'credit'          => 0,
+                    'sub_ledger_type' => Treasury::class,
+                    'sub_ledger_id'   => $this->treasury->id,
+                ],
+                ['account_id' => $this->incomeAccount->id, 'debit' => 0, 'credit' => 1500],
+            ],
+        ])->assertCreated();
+
+        $this->postJson('/api/journal-entries', [
+            'entry_date' => '2027-01-03',
+            'type'       => 'journal',
+            'lines'      => [
+                [
+                    'account_id'      => $this->expenseAccount->id,
+                    'debit'           => 300,
+                    'credit'          => 0,
+                    'sub_ledger_type' => Expense::class,
+                    'sub_ledger_id'   => $rentExpense->id,
+                ],
+                [
+                    'account_id'      => $this->treasuryAccount->id,
+                    'debit'           => 0,
+                    'credit'          => 300,
+                    'sub_ledger_type' => Treasury::class,
+                    'sub_ledger_id'   => $this->treasury->id,
+                ],
+            ],
+        ])->assertCreated();
+
+        // معاينة جاهزية إغلاق 2026
+        $this->getJson("/api/fiscal-years/{$fy2026Id}/closing-preview")
+            ->assertOk()
+            ->assertJsonPath('data.can_close', true)
+            ->assertJsonPath('data.has_next_year', true)
+            ->assertJsonPath('data.pending_drafts.total', 0)
+            ->assertJsonPath('data.closing_summary.total_revenues', 3000)
+            ->assertJsonPath('data.closing_summary.total_expenses', 200)
+            ->assertJsonPath('data.closing_summary.net_result', 2800)
+            ->assertJsonPath('data.closing_summary.outcome_type', 'profit')
+            ->assertJsonCount(0, 'data.blockers')
+            ->assertJsonCount(0, 'data.warnings');
+
+        // إغلاق 2026 بعد وجود حركات في 2027 مع التأكد من إرجاع اسم نسخة الإقفال المميزة
+        $this->postJson("/api/fiscal-years/{$fy2026Id}/close")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'closed')
+            ->assertJsonPath('backup_file', "panda_pharma_test_FYCLOSE_FY{$fy2026Id}_2026-12-31_23h59m59s.sql.gz");
+
+        $retainedAccount = Account::where('code', Account::CODE_RETAINED_EARNINGS)->firstOrFail();
+
+        $this->assertEquals(1500.0, (float) $this->incomeAccount->fresh()->current_balance);
+        $this->assertEquals(300.0, (float) $this->expenseAccount->fresh()->current_balance);
+        $this->assertEquals(300.0, (float) $rentExpense->fresh()->current_balance);
+        $this->assertEquals(2800.0, (float) $retainedAccount->fresh()->current_balance);
+        $this->assertEquals(14000.0, (float) $this->treasuryAccount->fresh()->current_balance);
+
+        // ميزان المراجعة لسنة 2027 متوازن وحسابات الإيرادات/المصروفات تبدأ بصفر
+        $tb2027 = $this->getJson("/api/reports/financial/trial-balance?fiscal_year_id={$fy2027Id}")
+            ->assertOk()
+            ->assertJsonPath('totals.is_balanced', true)
+            ->assertJsonPath('totals.is_balances_balanced', true)
+            ->json('data');
+
+        $tbByCode = collect($tb2027)->keyBy('code');
+        $this->assertEquals(0.0, (float) $tbByCode[Account::CODE_INCOME]['opening_balance']);
+        $this->assertEquals(0.0, (float) $tbByCode[Account::CODE_EXPENSES]['opening_balance']);
+        $this->assertEquals(2800.0, (float) $tbByCode[Account::CODE_RETAINED_EARNINGS]['opening_balance']);
+
+        // منع تعديل نطاق تواريخ سنة مغلقة دون إعادة فتحها
+        $this->putJson("/api/fiscal-years/{$fy2026Id}", [
+            'name'       => '2026 (فترة انتقالية)',
+            'start_date' => '2026-12-01',
+            'end_date'   => '2026-12-31',
+            'status'     => 'closed',
+        ])->assertStatus(422)->assertJsonValidationErrors(['start_date']);
+
+        // إعادة فتح 2026 مسموحة رغم وجود حركات في 2027 المفتوحة، وإضافة مصروف منسي 50 ثم إعادة الإغلاق
+        $this->postJson("/api/fiscal-years/{$fy2026Id}/reopen")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'open');
+
+        $this->postJson('/api/journal-entries', [
+            'entry_date' => '2026-12-30',
+            'type'       => 'adjustment',
+            'lines'      => [
+                [
+                    'account_id'      => $this->expenseAccount->id,
+                    'debit'           => 50,
+                    'credit'          => 0,
+                    'sub_ledger_type' => Expense::class,
+                    'sub_ledger_id'   => $rentExpense->id,
+                ],
+                [
+                    'account_id'      => $this->treasuryAccount->id,
+                    'debit'           => 0,
+                    'credit'          => 50,
+                    'sub_ledger_type' => Treasury::class,
+                    'sub_ledger_id'   => $this->treasury->id,
+                ],
+            ],
+        ])->assertCreated();
+
+        $this->postJson("/api/fiscal-years/{$fy2026Id}/close")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'closed');
+
+        $this->assertEquals(2750.0, (float) $retainedAccount->fresh()->current_balance);
+        $this->assertEquals(300.0, (float) $this->expenseAccount->fresh()->current_balance);
+        $this->assertEquals(300.0, (float) $rentExpense->fresh()->current_balance);
+        $this->assertEquals(13950.0, (float) $this->treasuryAccount->fresh()->current_balance);
+    }
+
+    public function test_closing_preview_and_close_block_all_pending_draft_types(): void
+    {
+        $fyId = $this->postJson('/api/fiscal-years', [
+            'name'       => '2026 (فترة انتقالية)',
+            'start_date' => '2026-12-21',
+            'end_date'   => '2026-12-31',
+        ])->assertCreated()->json('data.id');
+
+        $inventoryAccount = Account::where('code', Account::CODE_INVENTORY)->firstOrFail();
+        $supplierAccount = Account::where('code', Account::CODE_SUPPLIERS)->firstOrFail();
+
+        $storeA = Store::create([
+            'name'       => 'المخزن الرئيسي',
+            'account_id' => $inventoryAccount->id,
+            'is_active'  => true,
+        ]);
+        $storeB = Store::create([
+            'name'       => 'المخزن الفرعي',
+            'account_id' => $inventoryAccount->id,
+            'is_active'  => true,
+        ]);
+        $customer = Customer::create([
+            'name'            => 'عميل مسودة',
+            'account_id'      => $this->customerAccount->id,
+            'opening_balance' => 0,
+            'current_balance' => 0,
+        ]);
+        $supplier = Supplier::create([
+            'name'            => 'مورد مسودة',
+            'account_id'      => $supplierAccount->id,
+            'opening_balance' => 0,
+            'current_balance' => 0,
+        ]);
+
+        Purchase::create([
+            'invoice_type' => 'purchase',
+            'status'       => Purchase::STATUS_DRAFT,
+            'store_id'     => $storeA->id,
+            'supplier_id'  => $supplier->id,
+            'user_id'      => $this->admin->id,
+            'invoice_date' => '2026-12-22',
+            'payment_type' => 'credit',
+            'subtotal'     => 100,
+            'grand_total'  => 100,
+        ]);
+
+        Sale::create([
+            'invoice_type' => 'sale',
+            'status'       => Sale::STATUS_DRAFT,
+            'store_id'     => $storeA->id,
+            'customer_id'  => $customer->id,
+            'user_id'      => $this->admin->id,
+            'invoice_date' => '2026-12-23',
+            'payment_type' => 'credit',
+            'subtotal'     => 100,
+            'grand_total'  => 100,
+        ]);
+
+        Voucher::create([
+            'voucher_type'    => 'receipt',
+            'status'          => Voucher::STATUS_DRAFT,
+            'account_id'      => $this->customerAccount->id,
+            'sub_ledger_type' => Customer::class,
+            'sub_ledger_id'   => $customer->id,
+            'payment_method'  => 'cash',
+            'fund_account_id' => $this->treasuryAccount->id,
+            'treasury_id'     => $this->treasury->id,
+            'amount'          => 50,
+            'voucher_date'    => '2026-12-24',
+            'user_id'         => $this->admin->id,
+        ]);
+
+        OpeningStock::create([
+            'store_id'     => $storeA->id,
+            'opening_date' => '2026-12-25',
+            'status'       => OpeningStock::STATUS_DRAFT,
+            'user_id'      => $this->admin->id,
+        ]);
+
+        StockAdjustment::create([
+            'store_id'        => $storeA->id,
+            'adjustment_date' => '2026-12-26',
+            'status'          => StockAdjustment::STATUS_DRAFT,
+            'user_id'         => $this->admin->id,
+        ]);
+
+        StockTransfer::create([
+            'transfer_number' => 'TRF-DRAFT-2026-001',
+            'transfer_date'   => '2026-12-27',
+            'from_store_id'   => $storeA->id,
+            'to_store_id'     => $storeB->id,
+            'status'          => StockTransfer::STATUS_DRAFT,
+            'user_id'         => $this->admin->id,
+        ]);
+
+        $this->getJson("/api/fiscal-years/{$fyId}/closing-preview")
+            ->assertOk()
+            ->assertJsonPath('data.can_close', false)
+            ->assertJsonPath('data.has_next_year', false)
+            ->assertJsonPath('data.pending_drafts.purchases', 1)
+            ->assertJsonPath('data.pending_drafts.sales', 1)
+            ->assertJsonPath('data.pending_drafts.vouchers', 1)
+            ->assertJsonPath('data.pending_drafts.opening_stocks', 1)
+            ->assertJsonPath('data.pending_drafts.stock_adjustments', 1)
+            ->assertJsonPath('data.pending_drafts.stock_transfers', 1)
+            ->assertJsonPath('data.pending_drafts.total', 6)
+            ->assertJsonCount(1, 'data.blockers')
+            ->assertJsonCount(2, 'data.warnings');
+
+        $closeResponse = $this->postJson("/api/fiscal-years/{$fyId}/close")
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['fiscal_year']);
+
+        $message = implode(' ', $closeResponse->json('errors.fiscal_year'));
+        $this->assertStringContainsString('فواتير مشتريات', $message);
+        $this->assertStringContainsString('فواتير مبيعات', $message);
+        $this->assertStringContainsString('سندات مالية', $message);
+        $this->assertStringContainsString('مستندات بضاعة أول مدة', $message);
+        $this->assertStringContainsString('تسويات جردية', $message);
+        $this->assertStringContainsString('تحويلات مخزنية', $message);
+    }
+
+    public function test_close_fiscal_year_aborts_when_pre_close_backup_fails(): void
+    {
+        $fy = FiscalYear::create([
+            'name'       => '2026',
+            'start_date' => '2026-12-21',
+            'end_date'   => '2026-12-31',
+            'status'     => FiscalYear::STATUS_OPEN,
+        ]);
+
+        $this->postJson('/api/journal-entries', [
+            'entry_date' => '2026-12-25',
+            'type'       => 'journal',
+            'lines'      => [
+                ['account_id' => $this->treasuryAccount->id, 'debit' => 500, 'credit' => 0],
+                ['account_id' => $this->incomeAccount->id, 'debit' => 0, 'credit' => 500],
+            ],
+        ])->assertCreated();
+
+        $failingMock = Mockery::mock(OnlineBackupService::class)->makePartial();
+        $failingMock->shouldReceive('generateFiscalYearBackup')
+            ->once()
+            ->andThrow(new \Exception('فشل mysqldump التجريبي'));
+        $this->app->instance(OnlineBackupService::class, $failingMock);
+
+        $this->postJson("/api/fiscal-years/{$fy->id}/close")
+            ->assertStatus(500)
+            ->assertJsonPath('success', false);
+
+        $freshFy = $fy->fresh();
+        $this->assertSame(FiscalYear::STATUS_OPEN, $freshFy->status);
+        $this->assertNull($freshFy->closing_journal_entry_id);
+        $this->assertSame(0, JournalEntry::where('type', JournalEntry::TYPE_CLOSING)->count());
+    }
+
+    public function test_fiscal_year_close_backup_protection_and_signed_download_url(): void
+    {
+        $dbName = config('database.connections.' . config('database.default') . '.database');
+        $backupDir = storage_path('app' . DIRECTORY_SEPARATOR . 'backups' . DIRECTORY_SEPARATOR . 'online');
+        File::ensureDirectoryExists($backupDir);
+
+        $standardFile = "{$dbName}_2099-01-01_10h00m00s.sql.gz";
+        $fyCloseFile = "{$dbName}_FYCLOSE_FY999_2099-01-01_10h05m00s.sql.gz";
+        $standardPath = $backupDir . DIRECTORY_SEPARATOR . $standardFile;
+        $fyClosePath = $backupDir . DIRECTORY_SEPARATOR . $fyCloseFile;
+
+        File::put($standardPath, gzencode('-- standard test dump'));
+        File::put($fyClosePath, gzencode('-- fiscal year close test dump'));
+
+        try {
+            $realBackupService = new OnlineBackupService();
+            $this->app->instance(OnlineBackupService::class, $realBackupService);
+
+            $listResponse = $this->getJson('/api/backups')->assertOk();
+            $backupsByName = collect($listResponse->json('data'))->keyBy('name');
+
+            $this->assertTrue($backupsByName->has($fyCloseFile));
+            $this->assertTrue($backupsByName[$fyCloseFile]['is_protected']);
+            $this->assertSame('fiscal_year_close', $backupsByName[$fyCloseFile]['backup_type']);
+
+            $this->assertTrue($backupsByName->has($standardFile));
+            $this->assertFalse($backupsByName[$standardFile]['is_protected']);
+            $this->assertSame('standard', $backupsByName[$standardFile]['backup_type']);
+
+            // منع حذف نسخة إقفال السنة المالية
+            $this->deleteJson('/api/backups?file_name=' . urlencode($fyCloseFile))
+                ->assertStatus(422)
+                ->assertJsonPath('success', false);
+            $this->assertTrue(File::exists($fyClosePath));
+
+            // رفض التحميل المباشر بدون توقيع رقمي صالح
+            $this->getJson('/api/backups/download?file_name=' . urlencode($fyCloseFile))
+                ->assertStatus(403)
+                ->assertJsonPath('success', false);
+
+            // توليد رابط تحميل موقّع بصيغة /backups/download?... دون تكرار /api ثم تنزيل الملف فعلياً
+            $urlResponse = $this->getJson('/api/backups/download-url?file_name=' . urlencode($fyCloseFile))
+                ->assertOk()
+                ->assertJsonPath('success', true);
+
+            $downloadUrl = (string) $urlResponse->json('download_url');
+            $this->assertStringStartsWith('/backups/download?', $downloadUrl);
+
+            $this->get('/api' . $downloadUrl)
+                ->assertOk();
+
+            // التأكد من عدم وجود خطأ 404 لحذف النسخة العادية
+            $this->deleteJson('/api/backups?file_name=' . urlencode($standardFile))
+                ->assertOk();
+            $this->assertFalse(File::exists($standardPath));
+        } finally {
+            File::delete($standardPath);
+            File::delete($fyClosePath);
+        }
     }
 }

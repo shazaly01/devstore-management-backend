@@ -10,6 +10,7 @@ use App\Models\FiscalYear;
 use App\Services\FiscalYearService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use RuntimeException;
 
 class FiscalYearController extends Controller
 {
@@ -98,21 +99,49 @@ class FiscalYearController extends Controller
     }
 
     /**
-     * إغلاق السنة المالية لمنع التسجيل أو التعديل في فترتها
+     * معاينة جاهزية إغلاق السنة المالية والأرباح/الخسائر المتوقعة والمسودات المعلقة
+     */
+    public function closingPreview(FiscalYear $fiscalYear): JsonResponse
+    {
+        $this->authorize('close', $fiscalYear);
+
+        $preview = $this->fiscalYearService->getClosingPreview($fiscalYear);
+
+        return response()->json([
+            'success' => true,
+            'data'    => $preview,
+        ]);
+    }
+
+    /**
+     * إغلاق السنة المالية مع أخذ نسخة احتياطية مميزة ومحمية قبل الترحيل
      */
     public function close(Request $request, FiscalYear $fiscalYear): JsonResponse
     {
         $this->authorize('close', $fiscalYear);
 
-        $closed = $this->fiscalYearService->closeFiscalYear(
-            $fiscalYear,
-            $request->user()?->id
-        );
+        try {
+            $closed = $this->fiscalYearService->closeFiscalYear(
+                $fiscalYear,
+                $request->user()?->id
+            );
+        } catch (RuntimeException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 500);
+        }
+
+        $backupFile = $closed->getAttribute('pre_close_backup_file');
+        $message = $backupFile
+            ? "تم أخذ نسخة احتياطية مميزة ({$backupFile}) وإغلاق السنة المالية بنجاح."
+            : 'تم إغلاق السنة المالية بنجاح.';
 
         return response()->json([
-            'success' => true,
-            'message' => 'تم إغلاق السنة المالية بنجاح.',
-            'data'    => new FiscalYearResource($closed),
+            'success'     => true,
+            'message'     => $message,
+            'backup_file' => $backupFile,
+            'data'        => new FiscalYearResource($closed),
         ]);
     }
 

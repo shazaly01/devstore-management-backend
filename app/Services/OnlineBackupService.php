@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\FiscalYear;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\URL;
@@ -11,6 +12,8 @@ use Exception;
 
 class OnlineBackupService
 {
+    public const FISCAL_YEAR_CLOSE_MARKER = '_FYCLOSE_';
+
     protected string $backupPath;
     protected string $tempPath;
 
@@ -138,9 +141,53 @@ class OnlineBackupService
     }
 
     /**
+     * التحقق مما إذا كان الملف نسخة إقفال سنة مالية محمية من الحذف والتدوير التلقائي
+     */
+    public function isFiscalYearCloseBackup(string $fileName): bool
+    {
+        return str_contains(basename($fileName), self::FISCAL_YEAR_CLOSE_MARKER);
+    }
+
+    /**
      * إنشاء نسخة احتياطية جديدة
      */
     public function generateBackup(): array
+    {
+        $dbName = $this->getDatabaseName();
+        $timezone = $this->getBackupTimezone();
+        $timestamp = now($timezone)->format('Y-m-d_H\hi\ms\s');
+        $fileName = "{$dbName}_{$timestamp}.sql.gz";
+
+        $result = $this->createCompressedDump($fileName);
+        $this->rotateBackups();
+
+        return $result;
+    }
+
+    /**
+     * إنشاء نسخة احتياطية مميزة ومحمية قبل إقفال السنة المالية (مستثناة من التدوير التلقائي)
+     */
+    public function generateFiscalYearBackup(FiscalYear $fiscalYear): array
+    {
+        $dbName = $this->getDatabaseName();
+        $timezone = $this->getBackupTimezone();
+        $timestamp = now($timezone)->format('Y-m-d_H\hi\ms\s');
+        $baseName = "{$dbName}" . self::FISCAL_YEAR_CLOSE_MARKER . "FY{$fiscalYear->id}_{$timestamp}";
+        $fileName = "{$baseName}.sql.gz";
+
+        $counter = 2;
+        while (File::exists($this->backupPath . DIRECTORY_SEPARATOR . $fileName)) {
+            $fileName = "{$baseName}_v{$counter}.sql.gz";
+            $counter++;
+        }
+
+        return $this->createCompressedDump($fileName);
+    }
+
+    /**
+     * تنفيذ تفريغ MySQL وضغطه والتحقق من سلامة وحجم الملف الناتج
+     */
+    protected function createCompressedDump(string $fileName): array
     {
         $this->ensureSystemEnvironment();
 
@@ -161,11 +208,9 @@ class OnlineBackupService
         }
 
         $timezone  = $this->getBackupTimezone();
-        $timestamp = now($timezone)->format('Y-m-d_H\hi\ms\s');
-        $fileName  = "{$dbName}_{$timestamp}.sql.gz";
         $finalPath = $this->backupPath . DIRECTORY_SEPARATOR . $fileName;
 
-        $tempSqlFile = $this->tempPath . DIRECTORY_SEPARATOR . "temp_dump_{$timestamp}.sql";
+        $tempSqlFile = $this->tempPath . DIRECTORY_SEPARATOR . 'temp_dump_' . pathinfo($fileName, PATHINFO_FILENAME) . '_' . uniqid('', true) . '.sql';
 
         try {
             $dumper = MySql::create()
@@ -187,14 +232,21 @@ class OnlineBackupService
             $this->gzipFile($tempSqlFile, $finalPath);
             File::delete($tempSqlFile);
 
-            $this->rotateBackups();
+            if (!File::exists($finalPath) || File::size($finalPath) <= 0) {
+                if (File::exists($finalPath)) {
+                    File::delete($finalPath);
+                }
+                throw new Exception('تم إنتاج ملف نسخة احتياطية فارغ.');
+            }
 
             return [
-                'success'  => true,
-                'filename' => $fileName,
-                'path'     => $finalPath,
-                'size'     => $this->formatSize(File::size($finalPath)),
-                'date'     => now($timezone)->format('Y-m-d H:i:s'),
+                'success'      => true,
+                'filename'     => $fileName,
+                'path'         => $finalPath,
+                'size'         => $this->formatSize(File::size($finalPath)),
+                'date'         => now($timezone)->format('Y-m-d H:i:s'),
+                'is_protected' => $this->isFiscalYearCloseBackup($fileName),
+                'backup_type'  => $this->isFiscalYearCloseBackup($fileName) ? 'fiscal_year_close' : 'standard',
             ];
         } catch (Exception $e) {
             if (File::exists($tempSqlFile)) {
@@ -268,10 +320,15 @@ class OnlineBackupService
             $files = File::files($this->backupPath);
             foreach ($files as $file) {
                 if ($file->getExtension() === 'gz' && str_starts_with($file->getFilename(), $prefix)) {
+                    $name = $file->getFilename();
+                    $isFiscalClose = $this->isFiscalYearCloseBackup($name);
+
                     $backups[] = [
-                        'name' => $file->getFilename(),
-                        'size' => $this->formatSize($file->getSize()),
-                        'date' => now($timezone)->setTimestamp($file->getMTime())->format('Y-m-d H:i:s'),
+                        'name'         => $name,
+                        'size'         => $this->formatSize($file->getSize()),
+                        'date'         => now($timezone)->setTimestamp($file->getMTime())->format('Y-m-d H:i:s'),
+                        'backup_type'  => $isFiscalClose ? 'fiscal_year_close' : 'standard',
+                        'is_protected' => $isFiscalClose,
                     ];
                 }
             }
@@ -284,9 +341,14 @@ class OnlineBackupService
         return $backups;
     }
 
-    public function deleteBackup(string $fileName): bool
+    public function deleteBackup(string $fileName, bool $force = false): bool
     {
         $fileName = basename($fileName);
+
+        if (!$force && $this->isFiscalYearCloseBackup($fileName)) {
+            throw new Exception('لا يمكن حذف نسخة إقفال السنة المالية لأنها محمية كأرشيف سنوي.');
+        }
+
         $filePath = $this->backupPath . DIRECTORY_SEPARATOR . $fileName;
 
         if (File::exists($filePath)) {
@@ -296,14 +358,24 @@ class OnlineBackupService
         return false;
     }
 
+    public function backupExists(string $fileName): bool
+    {
+        $fileName = basename($fileName);
+
+        return File::exists($this->backupPath . DIRECTORY_SEPARATOR . $fileName);
+    }
+
     public function generateDownloadUrl(string $fileName): string
     {
-        return URL::temporarySignedRoute(
+        $relativeSignedUrl = URL::temporarySignedRoute(
             'backups.download',
             now()->addMinutes(2),
-            ['file_name' => $fileName],
+            ['file_name' => basename($fileName)],
             false
         );
+
+        // مواءمة المسار مع baseURL في الواجهة الأمامية (التي تتضمن /api) دون الإخلال بتوقيع Laravel النسبي
+        return preg_replace('#^/api/#', '/', $relativeSignedUrl) ?? $relativeSignedUrl;
     }
 
     protected function rotateBackups(): void
@@ -318,7 +390,12 @@ class OnlineBackupService
         $prefix      = "{$dbName}_";
 
         foreach ($files as $file) {
-            if ($file->getExtension() === 'gz' && str_starts_with($file->getFilename(), $prefix)) {
+            $name = $file->getFilename();
+            if (
+                $file->getExtension() === 'gz'
+                && str_starts_with($name, $prefix)
+                && !$this->isFiscalYearCloseBackup($name)
+            ) {
                 $backupFiles[] = [
                     'path'  => $file->getPathname(),
                     'mtime' => $file->getMTime(),

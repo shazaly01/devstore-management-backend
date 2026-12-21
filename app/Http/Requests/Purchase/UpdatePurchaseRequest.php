@@ -205,9 +205,17 @@ class UpdatePurchaseRequest extends FormRequest
                     $profitMargin = round((float) ($item['profit_margin'] ?? 0), 2);
 
                     if ($minMargin > 0 && $profitMargin < $minMargin) {
+                        $minAllowedPrice = round($unitCost * (1 + ($minMargin / 100)), 2);
+                        $sellingPriceRaw = $item['selling_price'] ?? null;
+                        $sellingPrice = ($sellingPriceRaw !== null && $sellingPriceRaw !== '')
+                            ? round((float) $sellingPriceRaw, 2)
+                            : round($unitCost * (1 + ($profitMargin / 100)), 2);
+                        $formattedMinPrice = rtrim(rtrim(number_format($minAllowedPrice, 2, '.', ','), '0'), '.');
+                        $formattedSellingPrice = rtrim(rtrim(number_format($sellingPrice, 2, '.', ','), '0'), '.');
+
                         $validator->errors()->add(
                             "items.{$index}.profit_margin",
-                            "نسبة الربح ({$profitMargin}%) أقل من الحد الأدنى المسموح به ({$minMargin}%)."
+                            "سعر البيع ({$formattedSellingPrice}) بنسبة ربح ({$profitMargin}%) أقل من الحد الأدنى المسموح به: {$formattedMinPrice} ({$minMargin}%)."
                         );
                     }
                 }
