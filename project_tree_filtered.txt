@@ -220,6 +220,7 @@
 │   ├── ExportCriticalDataJob.php
 │   ├── ForwardWhatsAppMessageToTenantJob.php
 │   ├── ProcessWhatsAppMessageJob.php
+│   ├── SendGatewayTypingIndicatorJob.php
 │   ├── SendGatewayWhatsAppMessageJob.php
 │   ├── SendSmsJob.php
 ├── [DIR] Models
@@ -366,23 +367,26 @@
 │   │   │   ├── LatestInvoiceQueryHandler.php
 │   │   │   ├── LiquidityQueryHandler.php
 │   │   │   ├── LowStockQueryHandler.php
-│   │   │   ├── MaterialConsumptionQueryHandler.php
 │   │   │   ├── PartyBalanceQueryHandler.php
 │   │   │   ├── PurchaseDraftWhatsAppHandler.php
 │   │   │   ├── RepCustomersQueryHandler.php
 │   │   │   ├── RepStatementQueryHandler.php
 │   │   │   ├── SaleDraftWhatsAppHandler.php
 │   │   │   ├── SalesQueryHandler.php
+│   │   │   ├── SmallTalkQueryHandler.php
 │   │   │   ├── TopCreditorsQueryHandler.php
 │   │   │   ├── TopDebtorsQueryHandler.php
 │   │   ├── IntentParsingService.php
 │   │   ├── PendingActionStoreService.php
 │   │   ├── QueryHandlerRegistry.php
 │   │   ├── ReportManagerService.php
-│   │   ├── [DIR] Traits
-│   │   │   ├── HandlesBranchConnections.php
 │   │   ├── WhatsAppCatalogMatcherService.php
+│   │   ├── WhatsAppConversationMemoryService.php
+│   │   ├── WhatsAppCostCenterResolverService.php
+│   │   ├── WhatsAppDraftItemsPreviewService.php
 │   │   ├── WhatsAppDraftSessionService.php
+│   │   ├── WhatsAppMessageFormatter.php
+│   │   ├── WhatsAppPersonaService.php
 │   │   ├── WhatsAppResponseService.php
 │   │   ├── WhatsAppUserResolverService.php
 │   ├── [DIR] WhatsAppGateway

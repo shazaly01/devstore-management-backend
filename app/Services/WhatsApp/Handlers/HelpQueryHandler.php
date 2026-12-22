@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\WhatsAppCostCenterResolverService;
 use App\Services\WhatsApp\WhatsAppMessageFormatter;
+use App\Services\WhatsApp\WhatsAppPersonaService;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
 
 class HelpQueryHandler implements QueryHandlerInterface
@@ -39,8 +40,8 @@ class HelpQueryHandler implements QueryHandlerInterface
         $user = $parsedIntent['user'] ?? null;
 
         $greeting = $user !== null
-            ? "مرحباً {$user->full_name} — الأوامر المتاحة لك:"
-            : 'اكتب طلبك مباشرة بأي صيغة من التالية:';
+            ? app(WhatsAppPersonaService::class)->timeGreeting($user) . ' — دي الحاجات البتقدر تطلبها:'
+            : 'اكتب طلبك طوالي بأي صيغة من دي:';
 
         $batchesEnabled  = (bool) Setting::get('inventory_enable_batches', false);
         $repsEnabled     = (bool) Setting::get('sales_enable_representatives', false);
@@ -142,8 +143,44 @@ class HelpQueryHandler implements QueryHandlerInterface
             }
         }
 
-        $sections[] = $this->fmt->italic('اكتب طلبك بصيغتك المعتادة وسأجيبك فوراً.');
+        $sections[] = $this->fmt->italic('اكتب طلبك بطريقتك العادية وأنا برد عليك طوالي.');
 
         return $this->fmt->card($sections);
+    }
+
+    /**
+     * أمثلة قصيرة (حتى 3) مناسبة لصلاحيات المستخدم للتحية الأولى ورد عدم الفهم.
+     *
+     * @return array<int, string>
+     */
+    public function compactExamples(?User $user): array
+    {
+        $isRestrictedRep = $this->userResolver->isRestrictedToOwnRepresentative($user);
+        $repsEnabled     = (bool) Setting::get('sales_enable_representatives', false);
+        $candidates      = [];
+
+        if ($repsEnabled && ($isRestrictedRep || ($user !== null && !empty($user->sales_representative_id)))) {
+            $candidates[] = 'صيدلياتي';
+        }
+        if ($this->userResolver->canHandleIntent($user, 'sales_report')) {
+            $candidates[] = 'مبيعات اليوم';
+        }
+        if ($this->userResolver->canHandleIntent($user, 'liquidity_summary')) {
+            $candidates[] = 'السيولة';
+        }
+        if ($this->userResolver->canHandleIntent($user, 'rep_item_inquiry') || $this->userResolver->canHandleIntent($user, 'item_stock')) {
+            $candidates[] = 'سعر وتوفر [صنف]';
+        }
+        if ($this->userResolver->canHandleIntent($user, 'create_sale_draft')) {
+            $candidates[] = 'فاتورة مبيعات [عميل]: 10 [صنف]';
+        }
+        if (!$isRestrictedRep && $this->userResolver->canHandleIntent($user, 'party_balance')) {
+            $candidates[] = 'رصيد [عميل]';
+        }
+
+        return array_map(
+            fn (string $example) => $this->fmt->code($example),
+            array_slice(array_values(array_unique($candidates)), 0, 3)
+        );
     }
 }

@@ -254,15 +254,16 @@ class GeminiAiProvider implements WhatsAppAiProviderInterface
                         'create_item_draft',
                         'draft_session_confirm',
                         'draft_session_cancel',
+                        'draft_session_edit',
                         'draft_session_remove',
                         'draft_session_update',
                         'help_menu',
+                        'small_talk',
                         'unknown',
                     ],
                 ],
-                'branch' => [
-                    'type' => 'string',
-                    'enum' => ['omd', 'madani', 'port1', 'port2', 'all'],
+                'cost_center' => [
+                    'type' => ['string', 'null'],
                 ],
                 'period' => [
                     'type' => ['string', 'null'],
@@ -336,6 +337,27 @@ class GeminiAiProvider implements WhatsAppAiProviderInterface
                 ],
                 'target_qty' => [
                     'type' => ['number', 'null'],
+                ],
+                'clarify_question' => [
+                    'type' => ['string', 'null'],
+                ],
+                'edits' => [
+                    'type'  => 'array',
+                    'items' => [
+                        'type'       => 'object',
+                        'properties' => [
+                            'action'       => [
+                                'type' => 'string',
+                                'enum' => ['remove', 'replace', 'update_qty'],
+                            ],
+                            'target'       => ['type' => 'string'],
+                            'new_name'     => ['type' => ['string', 'null']],
+                            'new_alt_name' => ['type' => ['string', 'null']],
+                            'new_qty'      => ['type' => ['number', 'null']],
+                            'new_unit'     => ['type' => ['string', 'null']],
+                        ],
+                        'required' => ['action', 'target'],
+                    ],
                 ],
                 'items' => [
                     'type'  => 'array',

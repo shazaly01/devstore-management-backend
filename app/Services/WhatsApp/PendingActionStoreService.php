@@ -39,16 +39,12 @@ class PendingActionStoreService
 
     public function isConfirmCommand(string $text): bool
     {
-        $normalized = $this->normalizeCommand($text);
-
-        return (bool) preg_match('/^(تأكيد|تاكيد|نعم|موافق|اعتماد|اعتمد|اوك|تمام|yes|ok|confirm)$/iu', $normalized);
+        return app(WhatsAppPersonaService::class)->isConfirmWord($this->normalizeCommand($text));
     }
 
     public function isCancelCommand(string $text): bool
     {
-        $normalized = $this->normalizeCommand($text);
-
-        return (bool) preg_match('/^(إلغاء|الغاء|تراجع|لا|كنسل|cancel|no)$/iu', $normalized);
+        return app(WhatsAppPersonaService::class)->isCancelWord($this->normalizeCommand($text));
     }
 
     protected function normalizeCommand(string $text): string

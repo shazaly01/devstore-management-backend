@@ -5,7 +5,9 @@ namespace App\Jobs;
 use App\Services\WhatsApp\IntentParsingService;
 use App\Services\WhatsApp\PendingActionStoreService;
 use App\Services\WhatsApp\ReportManagerService;
+use App\Services\WhatsApp\WhatsAppConversationMemoryService;
 use App\Services\WhatsApp\WhatsAppDraftSessionService;
+use App\Services\WhatsApp\WhatsAppPersonaService;
 use App\Services\WhatsApp\WhatsAppResponseService;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
 use DateTimeInterface;
@@ -125,7 +127,7 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                         $draftSessions->forget($this->senderPhone);
                         $whatsappResponse->sendTextMessage(
                             $this->senderPhone,
-                            '❎ تم إلغاء المسودة المعلقة بنجاح. يمكنك إرسال طلب جديد في أي وقت.',
+                            '❎ تمام، لغيت المسودة. رسّل طلب جديد متى ما حبيت.',
                             $this->replyTo,
                             $this->messageId
                         );
@@ -258,7 +260,7 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                 if ($earlyUser === null && $userResolver->hasAnyConfiguredPhones()) {
                     $whatsappResponse->sendTextMessage(
                         $this->senderPhone,
-                        '⛔ رقم هاتفك غير مرتبط بحساب مستخدم في النظام. يرجى مراجعة الإدارة لإضافة رقمك في شاشة المستخدمين.',
+                        "⛔ رقمك ده غير مرتبط بحساب مستخدم في النظام.\nكلّم الإدارة يضيفوه من شاشة المستخدمين.",
                         $this->replyTo,
                         $this->messageId
                     );
@@ -273,7 +275,7 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                 if ($localMedia === null) {
                     $whatsappResponse->sendTextMessage(
                         $this->senderPhone,
-                        '⚠️ تعذر تحميل الملف المرفق أو انتهت صلاحيته. يرجى إعادة الإرسال.',
+                        '⚠️ ما قدرت أنزّل الملف، ممكن صلاحيته انتهت. رسّله تاني لو سمحت.',
                         $this->replyTo,
                         $this->messageId
                     );
@@ -304,15 +306,26 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
             if ($this->media !== null && ($parsedIntent['intent'] ?? 'unknown') === 'unknown') {
                 $whatsappResponse->sendTextMessage(
                     $this->senderPhone,
-                    "⚠️ لم أتمكن من قراءة محتوى المرفق بوضوح.\nيرجى إرسال صورة أوضح أو تسجيل صوتي أوضح، أو كتابة الطلب نصياً.",
+                    "⚠️ ما قدرت أقرأ المرفق بوضوح.\nرسّل صورة أوضح أو سجّل الصوت تاني، أو اكتب الطلب كتابة.",
                     $this->replyTo,
                     $this->messageId
                 );
                 return;
             }
 
-            $parsedIntent['sender_phone'] = $this->senderPhone;
-            $parsedIntent['raw_message']  = $this->messageText;
+            $parsedIntent['sender_phone']    = $this->senderPhone;
+            $parsedIntent['raw_message']     = $this->messageText;
+            $parsedIntent['_has_open_draft'] = $activeSession !== null;
+
+            // تنبيه قصير عند قص الرسالة النصية الطويلة جداً حتى لا تضيع أصناف دون علم المستخدم
+            if (!empty($parsedIntent['_input_truncated'])) {
+                $whatsappResponse->sendTextMessage(
+                    $this->senderPhone,
+                    'ℹ️ رسالتك طويلة شديد، فقريت أول ' . number_format(IntentParsingService::MAX_TEXT_CHARS) . " حرف بس.\nلو في أصناف ناقصة رسّلها في رسالة تانية.",
+                    $this->replyTo,
+                    $this->messageId . '_trunc'
+                );
+            }
 
             // 4. التحقق من هوية المستخدم وصلاحيات Spatie الخاصة به
             $intentName = (string) ($parsedIntent['intent'] ?? 'unknown');
@@ -352,10 +365,13 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
             // 5. استعلام قاعدة البيانات وتوليد التقرير أو المسودة المطلوبة عبر المعالج المسجل
             $reportResult = $reportManager->generateReport($parsedIntent);
 
+            // حفظ آخر استعلام قرائي كسياق للأسئلة المتابِعة ("وأمس؟"، "طيب فرع بحري")
+            app(WhatsAppConversationMemoryService::class)->remember($this->senderPhone, $parsedIntent);
+
             // إذا كان هناك جلسة مسودة مفتوحة وأرسل المستخدم استعلاماً قرائياً وسط الفاتورة، نبقِ الجلسة حية ونذكّره بها
             if ($activeSession !== null && !in_array($intentName, WhatsAppUserResolverService::WRITE_INTENTS, true)) {
                 $openCount     = count($activeSession['items'] ?? []);
-                $reportResult .= "\n\n📌 ما زالت لديك مسودة مفتوحة ({$openCount} صنف)\nأضف أصنافاً أخرى أو أرسل: *تأكيد* أو *إلغاء*";
+                $reportResult .= "\n\n📌 لسه عندك مسودة مفتوحة ({$openCount} صنف)\nزيد أصناف أو رسّل *تأكيد* أو *إلغاء*";
             }
 
             // 6. إرسال التقرير النهائي عبر البوابة المركزية للواتساب
@@ -373,7 +389,7 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
 
             $whatsappResponse->sendTextMessage(
                 $this->senderPhone,
-                '⚠️ عذراً، تعذر إكمال الطلب حالياً بسبب عطل مؤقت في المعالجة. يرجى المحاولة لاحقاً.',
+                app(WhatsAppPersonaService::class)->genericFailureReply(),
                 $this->replyTo,
                 $this->messageId . '_err'
             );
@@ -730,7 +746,7 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
             $draftSessions->forget($this->senderPhone);
             $whatsappResponse->sendTextMessage(
                 $this->senderPhone,
-                '❎ تم إلغاء جلسة المسودة المفتوحة بنجاح. يمكنك البدء بفاتورة جديدة في أي وقت.',
+                '❎ تمام، لغيت المسودة المفتوحة. ابدأ فاتورة جديدة متى ما حبيت.',
                 $this->replyTo,
                 $this->messageId
             );
@@ -755,15 +771,15 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                     $whatsappResponse,
                     $userResolver,
                     false,
-                    '⌛ انتهت مهلة التأكيد السابقة وتم تحديث المعاينة — أرسل *تأكيد* للحفظ.'
+                    '⌛ مهلة التأكيد انتهت فحدّثت ليك المعاينة، رسّل *تأكيد* للحفظ.'
                 );
                 return true;
             }
 
             // لا يمكن الحفظ قبل تحديد النوع واسم العميل/المورد
             $reply = empty($activeSession['invoice_type'])
-                ? '⚠️ لم يُحدد نوع الفاتورة بعد. أرسل: `مبيعات [اسم العميل]` أو `مشتريات [اسم المورد]` أو `إلغاء`.'
-                : '⚠️ لم يُحدد اسم ' . ($activeSession['invoice_type'] === 'purchase' ? 'المورد' : 'العميل') . ' بعد. أرسل اسمه الآن لإظهار المعاينة ثم `تأكيد`.';
+                ? "⚠️ لسه ما حددت نوع الفاتورة.\nرسّل `مبيعات [اسم العميل]` أو `مشتريات [اسم المورد]`، أو `إلغاء`."
+                : '⚠️ لسه ما حددت اسم ' . ($activeSession['invoice_type'] === 'purchase' ? 'المورد' : 'العميل') . ".\nرسّله لي عشان أكمّل المعاينة وبعدها `تأكيد`.";
             $whatsappResponse->sendTextMessage($this->senderPhone, $reply, $this->replyTo, $this->messageId);
             return true;
         }
@@ -778,7 +794,7 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
             if ($res['removed'] === null) {
                 $whatsappResponse->sendTextMessage(
                     $this->senderPhone,
-                    '⚠️ لم أجد صنفاً مطابقاً للحذف داخل المسودة المفتوحة. أرسل `ملخص` لعرض أرقام السطور.',
+                    '⚠️ ما لقيت الصنف ده في المسودة. رسّل `ملخص` عشان تشوف أرقام الأصناف.',
                     $this->replyTo,
                     $this->messageId
                 );
@@ -790,7 +806,7 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
                 $draftSessions->forget($this->senderPhone);
                 $whatsappResponse->sendTextMessage(
                     $this->senderPhone,
-                    "🗑️ تم حذف (*{$res['removed']}*) وأصبحت المسودة فارغة فأُغلقت الجلسة.",
+                    "🗑️ حذفت *{$res['removed']}* والمسودة بقت فاضية فقفلتها.",
                     $this->replyTo,
                     $this->messageId
                 );
@@ -799,7 +815,29 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
 
             $activeSession['items'] = $res['items'];
             $draftSessions->put($this->senderPhone, $activeSession);
-            $this->renderSessionDraft($activeSession, $reportManager, $whatsappResponse, $userResolver, false, "🗑️ تم حذف: *{$res['removed']}*");
+            $this->renderSessionDraft($activeSession, $reportManager, $whatsappResponse, $userResolver, false, "🗑️ حذفت *{$res['removed']}*");
+            return true;
+        }
+
+        if ($action === 'replace') {
+            $res = $draftSessions->replaceItem(
+                $activeSession['items'] ?? [],
+                (string) ($quickCmd['selector'] ?? ''),
+                (string) ($quickCmd['new_name'] ?? '')
+            );
+            if ($res['replaced'] === null) {
+                $whatsappResponse->sendTextMessage(
+                    $this->senderPhone,
+                    '⚠️ ما لقيت الصنف الداير تبدّله في المسودة. رسّل `ملخص` عشان تشوف أرقام الأصناف.',
+                    $this->replyTo,
+                    $this->messageId
+                );
+                return true;
+            }
+
+            $activeSession['items'] = $res['items'];
+            $draftSessions->put($this->senderPhone, $activeSession);
+            $this->renderSessionDraft($activeSession, $reportManager, $whatsappResponse, $userResolver, false, "✏️ بدّلت *{$res['replaced']}* بـ *{$res['with']}*");
             return true;
         }
 
@@ -812,7 +850,7 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
             if ($res['updated'] === null) {
                 $whatsappResponse->sendTextMessage(
                     $this->senderPhone,
-                    '⚠️ لم أجد الصنف المطلوب تعديله داخل المسودة. أرسل `ملخص` لعرض أرقام السطور.',
+                    '⚠️ ما لقيت الصنف الداير تعدّل كميته في المسودة. رسّل `ملخص` عشان تشوف أرقام الأصناف.',
                     $this->replyTo,
                     $this->messageId
                 );
@@ -821,7 +859,7 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
 
             $activeSession['items'] = $res['items'];
             $draftSessions->put($this->senderPhone, $activeSession);
-            $this->renderSessionDraft($activeSession, $reportManager, $whatsappResponse, $userResolver, false, "✏️ تم تعديل كمية: *{$res['updated']}*");
+            $this->renderSessionDraft($activeSession, $reportManager, $whatsappResponse, $userResolver, false, "✏️ عدّلت كمية *{$res['updated']}*");
             return true;
         }
 
@@ -856,11 +894,23 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
             $draftSessions->forget($this->senderPhone);
             $whatsappResponse->sendTextMessage(
                 $this->senderPhone,
-                '❎ تم إلغاء جلسة المسودة المفتوحة بنجاح.',
+                '❎ تمام، لغيت المسودة المفتوحة.',
                 $this->replyTo,
                 $this->messageId
             );
             return true;
+        }
+
+        if ($intentName === 'draft_session_edit') {
+            return $this->applySessionEdits(
+                $parsedIntent,
+                $activeSession,
+                $pendingActions,
+                $draftSessions,
+                $reportManager,
+                $whatsappResponse,
+                $userResolver
+            );
         }
 
         if ($intentName === 'draft_session_confirm') {
@@ -931,7 +981,7 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
             $openCount = count($activeSession['items'] ?? []);
             $whatsappResponse->sendTextMessage(
                 $this->senderPhone,
-                "⚠️ لديك مسودة مفتوحة حالياً لـ *{$existingParty}* ({$openCount} صنف).\nأرسل *تأكيد* لحفظها أولاً أو *إلغاء* لبدء فاتورة جديدة لـ *{$incomingParty}*.",
+                "⚠️ عندك مسودة مفتوحة هسه لـ *{$existingParty}* ({$openCount} صنف).\nرسّل *تأكيد* تحفظها أول، أو *إلغاء* عشان نبدأ فاتورة جديدة لـ *{$incomingParty}*.",
                 $this->replyTo,
                 $this->messageId
             );
@@ -958,10 +1008,74 @@ class ProcessWhatsAppMessageJob implements ShouldQueue
 
         $draftSessions->put($this->senderPhone, $mergedSession);
         $addedNote = !empty($incomingItems)
-            ? '➕ تم دمج ' . count($incomingItems) . ' صنف/أصناف على نفس المسودة (الإجمالي: ' . count($mergedItems) . ')'
+            ? '➕ زدت ' . count($incomingItems) . ' صنف على نفس المسودة (بقت ' . count($mergedItems) . ' صنف)'
             : null;
 
         $this->renderSessionDraft($mergedSession, $reportManager, $whatsappResponse, $userResolver, false, $addedNote);
+        return true;
+    }
+
+    /**
+     * تطبيق تصحيحات متعددة (حذف/استبدال/تعديل كمية + إضافة أصناف) من رسالة واحدة نصية أو صوتية.
+     *
+     * @param  array<string, mixed>  $parsedIntent
+     * @param  array<string, mixed>  $activeSession
+     */
+    protected function applySessionEdits(
+        array $parsedIntent,
+        array $activeSession,
+        PendingActionStoreService $pendingActions,
+        WhatsAppDraftSessionService $draftSessions,
+        ReportManagerService $reportManager,
+        WhatsAppResponseService $whatsappResponse,
+        WhatsAppUserResolverService $userResolver
+    ): bool {
+        $edits    = is_array($parsedIntent['edits'] ?? null) ? $parsedIntent['edits'] : [];
+        $incoming = is_array($parsedIntent['items'] ?? null) ? $parsedIntent['items'] : [];
+        $result   = $draftSessions->applyEdits($activeSession['items'] ?? [], $edits);
+        $items    = $result['items'];
+        $notes    = $result['notes'];
+
+        if (!empty($incoming)) {
+            $items   = $draftSessions->mergeItems($items, $incoming);
+            $notes[] = 'زدت ' . count($incoming) . ' صنف';
+        }
+
+        if (empty($notes)) {
+            $failedText = !empty($result['failed']) ? ' (' . implode('، ', $result['failed']) . ')' : '';
+            $whatsappResponse->sendTextMessage(
+                $this->senderPhone,
+                "⚠️ ما قدرت أحدد الصنف الداير تعدّله{$failedText}.\nقول رقمه زي: `احذف 3` أو `بدّل 2 بـ [صنف]`، أو رسّل `ملخص` عشان تشوف الأرقام.",
+                $this->replyTo,
+                $this->messageId
+            );
+            return true;
+        }
+
+        if (empty($items)) {
+            $pendingActions->forget($this->senderPhone);
+            $draftSessions->forget($this->senderPhone);
+            $whatsappResponse->sendTextMessage(
+                $this->senderPhone,
+                '🗑️ ' . implode(' · ', $notes) . "\nوالمسودة بقت فاضية فقفلتها.",
+                $this->replyTo,
+                $this->messageId
+            );
+            return true;
+        }
+
+        $activeSession['items'] = $items;
+        if (!empty($parsedIntent['payment_type'])) {
+            $activeSession['payment_type'] = (string) $parsedIntent['payment_type'];
+        }
+        $draftSessions->put($this->senderPhone, $activeSession);
+
+        $prefix = '✏️ تمام، ' . implode(' · ', $notes);
+        if (!empty($result['failed'])) {
+            $prefix .= "\n⚠️ ما لقيت: " . implode('، ', $result['failed']);
+        }
+
+        $this->renderSessionDraft($activeSession, $reportManager, $whatsappResponse, $userResolver, false, $prefix);
         return true;
     }
 

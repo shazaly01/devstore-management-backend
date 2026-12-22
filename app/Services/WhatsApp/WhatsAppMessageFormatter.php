@@ -142,7 +142,7 @@ class WhatsAppMessageFormatter
      */
     public function numbered(int $num, string $title, array $details = []): string
     {
-        $lines = ['▫️ ' . $this->bold("{$num}. {$title}")];
+        $lines = [$this->numberBadge($num) . ' ' . $this->bold($title)];
 
         foreach ($details as $detail) {
             $trimmed = trim($detail);
@@ -178,35 +178,97 @@ class WhatsAppMessageFormatter
     }
 
     /**
-     * تجميع بطاقة التقرير بفواصل عريضة قصيرة بين الأقسام الرئيسية دون تكرار الفاصل.
+     * شارة الترقيم: أرقام الإيموجي (1️⃣..🔟) حتى 10 ثم رقم عادي واضح.
+     */
+    public function numberBadge(int $num): string
+    {
+        $keycaps = [1 => '1️⃣', 2 => '2️⃣', 3 => '3️⃣', 4 => '4️⃣', 5 => '5️⃣', 6 => '6️⃣', 7 => '7️⃣', 8 => '8️⃣', 9 => '9️⃣', 10 => '🔟'];
+
+        return $keycaps[$num] ?? "▫️ {$num}.";
+    }
+
+    /**
+     * تجميع بطاقة التقرير بأسطر فارغة بين الأقسام (أخف على شاشة الهاتف)،
+     * مع إبقاء الفاصل العريض أسفل العنوان فقط أو حيث يضعه القسم صراحة.
      *
      * @param  array<int, string|null>  $sections
      */
     public function card(array $sections): string
     {
-        $clean = [];
+        return $this->joinSections($sections);
+    }
 
-        foreach ($sections as $section) {
-            if ($section === null) {
-                continue;
-            }
+    /**
+     * فاصل عريض صريح كقسم مستقل داخل البطاقة (مثل الفصل بين قائمة الأصناف والإجمالي).
+     */
+    public function heavyDivider(): string
+    {
+        return self::HEADER_DIVIDER;
+    }
 
-            $trimmed = trim($section);
-            if ($trimmed === '') {
-                continue;
-            }
+    /**
+     * اقتباس واتساب (شريط جانبي) لسطر أو عدة أسطر.
+     */
+    public function quote(string $text): string
+    {
+        $lines = preg_split('/\R/u', trim($text)) ?: [];
+        $out   = [];
 
-            // تجنب تكرار الفاصل العريض إذا كان القسم (مثل header) ينتهي به مسبقاً
-            if (str_ends_with($trimmed, self::HEADER_DIVIDER)) {
-                $trimmed = rtrim(mb_substr($trimmed, 0, mb_strlen($trimmed, 'UTF-8') - mb_strlen(self::HEADER_DIVIDER, 'UTF-8'), 'UTF-8'));
-            }
-
-            if ($trimmed !== '') {
-                $clean[] = $trimmed;
+        foreach ($lines as $line) {
+            $line = trim($line);
+            if ($line !== '') {
+                $out[] = '> ' . $line;
             }
         }
 
-        return implode("\n" . self::HEADER_DIVIDER . "\n", $clean);
+        return implode("\n", $out);
+    }
+
+    /**
+     * تاريخ مقروء بالعربية مثل: الثلاثاء 22 ديسمبر (مع السنة إذا لم تكن السنة الحالية).
+     */
+    public function friendlyDate(\Carbon\CarbonInterface|string $date, bool $withDayName = true): string
+    {
+        $carbon = $date instanceof \Carbon\CarbonInterface
+            ? $date->copy()
+            : \Carbon\Carbon::parse($date);
+
+        $format = ($withDayName ? 'dddd ' : '') . 'D MMMM';
+        if ((int) $carbon->format('Y') !== (int) now()->format('Y')) {
+            $format .= ' YYYY';
+        }
+
+        return $carbon->locale('ar')->isoFormat($format);
+    }
+
+    /**
+     * ضبط اتجاه الأسطر التي تبدأ بحرف لاتيني (مثل أسماء الأصناف الإنجليزية) لتظهر من اليمين
+     * بإضافة علامة RLM غير المرئية في بداية السطر، دون المساس بأسطر تبدأ برموز تنسيق واتساب.
+     */
+    public function rtlSafe(string $text): string
+    {
+        $lines = explode("\n", $text);
+
+        foreach ($lines as $idx => $line) {
+            if ($line === '' || str_starts_with($line, "\u{200F}")) {
+                continue;
+            }
+
+            // رموز التنسيق في بداية السطر (عريض/مائل/شطب/كود/اقتباس/قائمة) تتعطل إذا سبقها حرف خفي
+            if (preg_match('/^(?:[*_~`>]|- )/u', $line)) {
+                continue;
+            }
+
+            if (!preg_match('/[A-Za-z\x{0600}-\x{06FF}\x{0750}-\x{077F}\x{FB50}-\x{FDFF}\x{FE70}-\x{FEFF}]/u', $line, $m)) {
+                continue;
+            }
+
+            if (preg_match('/^[A-Za-z]$/', $m[0])) {
+                $lines[$idx] = "\u{200F}" . $line;
+            }
+        }
+
+        return implode("\n", $lines);
     }
 
     /**
@@ -254,7 +316,8 @@ class WhatsAppMessageFormatter
         $out = $clean[0];
         for ($i = 1, $count = count($clean); $i < $count; $i++) {
             $prevEndsWithDivider = str_ends_with($clean[$i - 1], self::HEADER_DIVIDER)
-                || str_ends_with($clean[$i - 1], self::ITEM_DIVIDER);
+                || str_ends_with($clean[$i - 1], self::ITEM_DIVIDER)
+                || str_starts_with($clean[$i], self::HEADER_DIVIDER);
             $out .= ($prevEndsWithDivider ? "\n" : "\n\n") . $clean[$i];
         }
 

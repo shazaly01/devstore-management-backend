@@ -67,7 +67,7 @@ class LiquidityQueryHandler implements QueryHandlerInterface
 
             $treasuryLines = ['💵 ' . $this->fmt->bold('الخزائن: ' . $this->fmt->money($totalTreasury))];
             if ($treasuries->isEmpty()) {
-                $treasuryLines[] = 'لا توجد خزائن نشطة.';
+                $treasuryLines[] = 'ما في خزائن نشطة.';
             } else {
                 foreach ($treasuries->take(self::MAX_ACCOUNTS) as $t) {
                     $treasuryLines[] = "• {$t->name}: " . $this->fmt->money((float) $t->current_balance);
@@ -81,7 +81,7 @@ class LiquidityQueryHandler implements QueryHandlerInterface
 
             $bankLines = ['🏦 ' . $this->fmt->bold('البنوك: ' . $this->fmt->money($totalBank))];
             if ($banks->isEmpty()) {
-                $bankLines[] = 'لا توجد حسابات بنكية نشطة.';
+                $bankLines[] = 'ما في حسابات بنكية نشطة.';
             } else {
                 foreach ($banks->take(self::MAX_ACCOUNTS) as $b) {
                     $bankLines[] = "• {$b->name}: " . $this->fmt->money((float) $b->current_balance);
@@ -93,11 +93,12 @@ class LiquidityQueryHandler implements QueryHandlerInterface
                 }
             }
 
+            // الجواب أولاً: إجمالي السيولة في أول سطر ثم التفاصيل
             return $this->fmt->card([
-                $this->fmt->header('💰', 'موقف السيولة النقدية'),
+                $this->fmt->header('💰', 'موقف السيولة النقدية', $this->fmt->friendlyDate(now())),
+                'السيولة كلها ' . $this->fmt->bold($this->fmt->money($grandTotal)),
                 implode("\n", $treasuryLines),
                 implode("\n", $bankLines),
-                $this->fmt->bold('الإجمالي الكلي: ' . $this->fmt->money($grandTotal)),
                 $scopedWarning !== null ? $this->fmt->italic($scopedWarning) : null,
             ]);
         } catch (Throwable $e) {

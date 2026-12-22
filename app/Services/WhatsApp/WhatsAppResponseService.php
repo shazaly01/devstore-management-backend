@@ -27,7 +27,8 @@ class WhatsAppResponseService
             return false;
         }
 
-        $parts = app(WhatsAppMessageFormatter::class)->splitMessage($messageText);
+        $formatter = app(WhatsAppMessageFormatter::class);
+        $parts     = $formatter->splitMessage($formatter->rtlSafe($messageText));
         if (empty($parts)) {
             return false;
         }

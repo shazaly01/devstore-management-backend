@@ -62,8 +62,8 @@ class SalesQueryHandler implements QueryHandlerInterface
 
                 return $this->fmt->card([
                     $this->fmt->header('📊', 'تقرير المبيعات', $subtitle),
-                    'لا توجد فواتير مبيعات مؤكدة في هذه الفترة.',
-                    "جرّب: " . $this->fmt->code('مبيعات اليوم') . ' أو ' . $this->fmt->code('مبيعات هذا الشهر'),
+                    'ما في فواتير مبيعات مؤكدة في الفترة دي.',
+                    'جرّب: ' . $this->fmt->code('مبيعات اليوم') . ' أو ' . $this->fmt->code('مبيعات هذا الشهر'),
                 ]);
             }
 
@@ -71,15 +71,24 @@ class SalesQueryHandler implements QueryHandlerInterface
                 ? "{$periodConfig['title']} · {$scopeLabel}"
                 : $periodConfig['title'];
 
+            // الجواب أولاً: الإجمالي وعدد الفواتير والمقارنة بأمس في سطرين
+            $countLine = "من {$totalInvoices} فاتورة";
+            if ($periodConfig['is_today']) {
+                $yesterdayDate  = now()->subDay()->format('Y-m-d');
+                $yesterdayData  = $this->querySalesData($yesterdayDate, $yesterdayDate, $costCenterIds);
+                $yesterdayTotal = (float) ($yesterdayData->total_amount ?? 0);
+                $countLine     .= ' · ' . $this->buildComparisonText($totalSales, $yesterdayTotal);
+            }
+
             $summaryLines = [
-                'الإجمالي: ' . $this->fmt->bold($this->fmt->money($totalSales)),
-                "الفواتير: {$totalInvoices}",
+                'الإجمالي ' . $this->fmt->bold($this->fmt->money($totalSales)),
+                $countLine,
             ];
 
             $paymentLines = [
-                'كاش: ' . $this->fmt->money($totalCash),
-                'بنك/تحويل: ' . $this->fmt->money($totalCard),
-                'آجل: ' . $this->fmt->money($totalCredit),
+                '💵 كاش: ' . $this->fmt->money($totalCash, false),
+                '🏦 بنك: ' . $this->fmt->money($totalCard, false),
+                '📝 آجل: ' . $this->fmt->money($totalCredit, false),
             ];
 
             $sections = [
@@ -87,13 +96,6 @@ class SalesQueryHandler implements QueryHandlerInterface
                 implode("\n", $summaryLines),
                 implode("\n", $paymentLines),
             ];
-
-            if ($periodConfig['is_today']) {
-                $yesterdayDate  = now()->subDay()->format('Y-m-d');
-                $yesterdayData  = $this->querySalesData($yesterdayDate, $yesterdayDate, $costCenterIds);
-                $yesterdayTotal = (float) ($yesterdayData->total_amount ?? 0);
-                $sections[]     = $this->buildComparisonText($totalSales, $yesterdayTotal);
-            }
 
             // توزيع حسب مراكز التكلفة عند الاستعلام العام وتوفر أكثر من مركز
             if (empty($costCenterIds) && $this->costCenters->hasCostCenters()) {
@@ -174,7 +176,7 @@ class SalesQueryHandler implements QueryHandlerInterface
             return [
                 'start_date' => $yesterday,
                 'end_date'   => $yesterday,
-                'title'      => 'أمس (' . Carbon::parse($yesterday)->format('Y/m/d') . ')',
+                'title'      => 'أمس · ' . $this->fmt->friendlyDate($yesterday),
                 'is_today'   => false,
             ];
         }
@@ -186,10 +188,10 @@ class SalesQueryHandler implements QueryHandlerInterface
         }
 
         $isToday      = ($targetDate === now()->format('Y-m-d'));
-        $displayDate  = Carbon::parse($targetDate)->format('Y/m/d');
+        $displayDate  = $this->fmt->friendlyDate($targetDate);
         $displayTitle = $isToday
-            ? "اليوم ({$displayDate})"
-            : ($targetDate === now()->subDay()->format('Y-m-d') ? "أمس ({$displayDate})" : $displayDate);
+            ? "اليوم · {$displayDate}"
+            : ($targetDate === now()->subDay()->format('Y-m-d') ? "أمس · {$displayDate}" : $displayDate);
 
         return [
             'start_date' => $targetDate,
@@ -269,12 +271,18 @@ class SalesQueryHandler implements QueryHandlerInterface
     protected function buildComparisonText(float $todayTotal, float $yesterdayTotal): string
     {
         if ($yesterdayTotal <= 0) {
-            return 'مقارنة بأمس: لا توجد مبيعات مسجلة أمس.';
+            return 'أمس ما كان في مبيعات';
         }
 
         $diff    = $todayTotal - $yesterdayTotal;
-        $percent = ($diff / $yesterdayTotal) * 100;
+        $percent = abs(($diff / $yesterdayTotal) * 100);
 
-        return 'مقارنة بأمس: ' . $this->fmt->deltaComparison($diff, $percent);
+        if (abs($diff) < 0.0001) {
+            return 'زي أمس بالظبط';
+        }
+
+        return $diff > 0
+            ? '📈 أعلى من أمس بـ ' . $this->fmt->percent($percent)
+            : '📉 أقل من أمس بـ ' . $this->fmt->percent($percent);
     }
 }

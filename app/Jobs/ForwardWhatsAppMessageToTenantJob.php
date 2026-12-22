@@ -55,6 +55,12 @@ class ForwardWhatsAppMessageToTenantJob implements ShouldQueue
             return;
         }
 
+        // مؤشر "يكتب..." فوراً أثناء تنزيل الوسائط ومعالجة الذكاء الاصطناعي لدى العميل
+        SendGatewayTypingIndicatorJob::dispatch(
+            $this->sessionId,
+            $this->replyTo !== '' ? $this->replyTo : $this->senderPhone
+        );
+
         $forwardedMedia = null;
         $mediaToken     = null;
         if ($this->media !== null) {

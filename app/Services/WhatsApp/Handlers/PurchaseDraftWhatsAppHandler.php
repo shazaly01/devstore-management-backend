@@ -15,8 +15,10 @@ use App\Services\StoreUnitPolicyService;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\PendingActionStoreService;
 use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
+use App\Services\WhatsApp\WhatsAppDraftItemsPreviewService;
 use App\Services\WhatsApp\WhatsAppDraftSessionService;
 use App\Services\WhatsApp\WhatsAppMessageFormatter;
+use App\Services\WhatsApp\WhatsAppPersonaService;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -79,8 +81,9 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
         $supplierSearch = trim((string) ($parsedIntent['supplier_name'] ?? $parsedIntent['party_name'] ?? ''));
         $rawItems       = is_array($parsedIntent['items'] ?? null) ? $parsedIntent['items'] : [];
 
+        $rawItems = array_values($rawItems);
+
         if ($supplierSearch === '' && !empty($rawItems) && $senderPhone !== '') {
-            $itemCount = count($rawItems);
             $this->pendingActions->put($senderPhone, [
                 'stage'  => 'awaiting_party',
                 'intent' => 'create_purchase_draft',
@@ -104,21 +107,17 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
                 'items'         => $rawItems,
             ]);
 
-            $transcriptLine = $transcript !== '' ? "\n🗣️ " . $this->fmt->italic($transcript) : '';
-
-            return "📦 " . $this->fmt->bold("تم استخراج {$itemCount} صنف لمسودة مشتريات") . $transcriptLine . "\n\n"
-                . "🏭 " . $this->fmt->bold('من أي مورد هذه الفاتورة؟') . "\n"
-                . "أرسل اسم المورد (مع كاش / آجل / بنك إن رغبت).\n"
-                . 'مثال: ' . $this->fmt->code('شركة النيل للأدوية آجل') . "\n"
-                . 'أو أرسل ' . $this->fmt->code('إلغاء') . ' للتراجع.';
+            return $this->renderAwaitingSupplierPreview($user, $rawItems, null, $currencyCode);
         }
 
         if ($supplierSearch === '' || empty($rawItems)) {
-            $transcriptHint = $transcript !== '' ? "\n🗣️ *ما تم فهمه*: _{$transcript}_\n" : '';
+            // نص التسجيل يظهر فقط عند فشل استخراج أي صنف ليعرف المستخدم ما سُمع
+            $transcriptHint = ($transcript !== '' && empty($rawItems))
+                ? "\n🗣️ سمعت: " . $this->fmt->italic($transcript) . ' وما لقيت فيها أصناف.'
+                : '';
 
-            return "⚠️ لإنشاء مسودة فاتورة مشتريات، يرجى ذكر *اسم المورد* و *الأصناف والكميات*.{$transcriptHint}\n\n"
-                . "📌 *مثال:*\n"
-                . "`فاتورة مشتريات من شركة النيل: 20 بنادول، 10 أوجمنتين آجل`";
+            return "⚠️ عشان أعمل مسودة مشتريات محتاج *اسم المورد* و*الأصناف بكمياتها*.{$transcriptHint}\n\n"
+                . 'مثلاً: ' . $this->fmt->code('فاتورة مشتريات من شركة النيل: 20 بنادول، 10 أوجمنتين آجل');
         }
 
         $supplierMatch = $this->matcher->findSupplier($supplierSearch);
@@ -148,12 +147,11 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
                     'items'         => $rawItems,
                 ]);
 
-                return "❌ لم أجد مورداً مسجلاً بالاسم: \"{$supplierSearch}\".\n"
-                    . "ℹ️ ما زلت أحتفظ بالأصناف المستخرجة — أرسل *اسم مورد آخر* (أو *إلغاء* للتراجع).";
+                return $this->renderAwaitingSupplierPreview($user, $rawItems, $supplierSearch, $currencyCode);
             }
 
             return "❌ لم نجد مورداً مسجلاً بالاسم: \"{$supplierSearch}\".\n"
-                . 'يرجى التأكد من اسم المورد المسجل في النظام والمحاولة مجدداً.';
+                . 'اتأكد من اسم المورد المسجل في النظام وجرّب تاني.';
         }
 
         $storeId = $user->store_id ?: Store::query()->orderBy('id')->value('id');
@@ -173,12 +171,16 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
         $unmatchedItems        = [];
         $warnings              = [];
         $missingBatchCount     = 0;
+        $unmatchedRows         = [];
+        $preview               = app(WhatsAppDraftItemsPreviewService::class);
 
-        foreach ($rawItems as $rawRow) {
+        foreach ($rawItems as $rawIdx => $rawRow) {
             if (!is_array($rawRow)) {
                 continue;
             }
 
+            // رقم السطر = ترتيب الصنف في رسالة المستخدم (نفس ترقيم أوامر احذف/بدّل/عدّل)
+            $rowNo         = $rawIdx + 1;
             $itemName      = trim((string) ($rawRow['name'] ?? ''));
             $altItemName   = isset($rawRow['alt_name']) ? trim((string) $rawRow['alt_name']) : null;
             $qty           = (float) ($rawRow['qty'] ?? $rawRow['quantity'] ?? 0);
@@ -194,6 +196,7 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
             if ($itemName === '' || $qty <= 0) {
                 if ($itemName !== '') {
                     $unmatchedItems[] = "{$itemName} (كمية غير صالحة)";
+                    $unmatchedRows[]  = $preview->missingRow($rowNo, $itemName, 'الكمية ما واضحة، عدّلها أو احذفه');
                 }
                 continue;
             }
@@ -209,12 +212,17 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
                     $detailParts[] = 'تكلفة ' . $this->formatNumber($providedCost);
                 }
                 $unmatchedItems[] = "{$itemName} (" . implode(' / ', $detailParts) . ')';
+
+                $missingQty = $preview->qtyText($qty, $requestedUnit)
+                    . ($providedCost !== null ? ' × ' . $this->formatNumber($providedCost) : '');
+                $unmatchedRows[] = $preview->missingRow($rowNo, $itemName, 'صنف جديد؟ بيتسجل في الملاحظات، أو بدّله أو احذفه', $missingQty);
                 continue;
             }
 
             $itemUnit = $this->resolveItemUnit($item, $requestedUnit, $storeModel);
             if (!$itemUnit) {
                 $unmatchedItems[] = "{$item->name} (لا توجد وحدة مسجلة)";
+                $unmatchedRows[]  = $preview->missingRow($rowNo, (string) $item->name, 'الصنف ده ما عنده وحدة مسجلة في النظام');
                 continue;
             }
 
@@ -239,10 +247,33 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
                     'alternatives'      => $itemMatch['alternatives'],
                     'fuzzy'             => $itemMatch['fuzzy'],
                     'raw_name'          => $itemName,
+                    'row_nos'           => [],
                 ];
             }
 
-            $aggregatedItems[$lineKey]['quantity'] = round($aggregatedItems[$lineKey]['quantity'] + $qty, 4);
+            $aggregatedItems[$lineKey]['quantity']  = round($aggregatedItems[$lineKey]['quantity'] + $qty, 4);
+            $aggregatedItems[$lineKey]['row_nos'][] = $rowNo;
+        }
+
+        if (empty($aggregatedItems) && $senderPhone !== '' && !empty($unmatchedRows)) {
+            // إبقاء الجلسة حية حتى يستبدل المستخدم الأصناف بالنص أو الصوت بدل إعادة الطلب من الأول
+            $this->draftSessions->put($senderPhone, [
+                'invoice_type'  => 'purchase',
+                'party_id'      => $supplier->id,
+                'party_name'    => $supplier->name,
+                'payment_type'  => $parsedIntent['payment_type'] ?? null,
+                'currency_code' => $currencyCode !== '' ? $currencyCode : null,
+                'input_source'  => $inputSource,
+                'transcript'    => $transcript !== '' ? $transcript : null,
+                'items'         => $rawItems,
+            ]);
+
+            return $this->fmt->card([
+                $this->fmt->header('🧾', 'مسودة مشتريات', (string) $supplier->name),
+                '❌ ما لقيت ولا صنف من دي في النظام:',
+                $preview->renderRows($unmatchedRows, true),
+                $preview->editHint() . "\nأو رسّل " . $this->fmt->code('إلغاء'),
+            ]);
         }
 
         if (empty($aggregatedItems)) {
@@ -291,6 +322,7 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
                 'expiry_date'       => $row['expiry_date'],
                 'alternatives'      => $row['alternatives'],
                 'fuzzy'             => $row['fuzzy'],
+                'row_nos'           => $row['row_nos'] ?? [],
             ];
         }
 
@@ -374,7 +406,8 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
                 $transcript,
                 $supplierMatch['alternatives'],
                 $canSwitchToSale,
-                !empty($parsedIntent['_force_full_summary'])
+                !empty($parsedIntent['_force_full_summary']),
+                $unmatchedRows
             );
         }
 
@@ -426,13 +459,17 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
                 $currency
             );
         } catch (Throwable $e) {
+            $persona   = app(WhatsAppPersonaService::class);
+            $reference = $persona->errorReference();
+
             Log::error('❌ [WA-PurchaseDraft] فشل إنشاء مسودة المشتريات عبر الواتساب', [
+                'reference'   => $reference,
                 'user_id'     => $user->id,
                 'supplier_id' => $supplier->id,
                 'error'       => $e->getMessage(),
             ]);
 
-            return '⚠️ تعذر حفظ مسودة المشتريات حالياً: ' . $e->getMessage();
+            return $persona->saveFailedReply($reference);
         }
     }
 
@@ -454,23 +491,19 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
         string $transcript,
         array $supplierAlternatives,
         bool $canSwitchToSale,
-        bool $forceFullSummary = false
+        bool $forceFullSummary = false,
+        array $unmatchedRows = []
     ): string {
         $paymentLabels = ['cash' => 'نقدي', 'card' => 'بنك', 'credit' => 'آجل'];
         $paymentLabel  = $paymentLabels[$paymentType] ?? $paymentType;
 
-        $totalItemLines = count($itemSummaries);
-        $isCompact      = !$forceFullSummary && $totalItemLines > 12;
-        $displayLines   = $isCompact ? array_slice($itemSummaries, -5, 5, true) : $itemSummaries;
+        $preview = app(WhatsAppDraftItemsPreviewService::class);
 
-        $hasFuzzyOrAlt = false;
         $hasSystemCost = false;
         foreach ($itemSummaries as $checkLine) {
-            if (!empty($checkLine['fuzzy']) || !empty($checkLine['alternatives'])) {
-                $hasFuzzyOrAlt = true;
-            }
             if (empty($checkLine['cost_from_invoice'])) {
                 $hasSystemCost = true;
+                break;
             }
         }
 
@@ -478,81 +511,119 @@ class PurchaseDraftWhatsAppHandler implements QueryHandlerInterface
             $this->fmt->header('🧾', 'معاينة مسودة فاتورة مشتريات', "{$supplier->name} · {$paymentLabel}"),
         ];
         if (!empty($supplierAlternatives)) {
-            $headerLines[] = 'مشابه: ' . implode('، ', $supplierAlternatives);
-        }
-        if ($transcript !== '' && ($hasFuzzyOrAlt || !empty($unmatchedItems))) {
-            $headerLines[] = '🗣️ ' . $this->fmt->italic($transcript);
+            $headerLines[] = '⚠️ في كمان موردين بنفس الاسم: ' . implode('، ', $supplierAlternatives);
         }
 
-        $bodyLines = [];
-        if ($isCompact) {
-            $hiddenCount = $totalItemLines - count($displayLines);
-            $bodyLines[] = $this->fmt->italic("...{$hiddenCount} أصناف سابقة") . ' · أرسل ' . $this->fmt->code('ملخص') . ' للكل';
-        }
-
-        $blocks = [];
-        foreach ($displayLines as $idx => $line) {
-            $num      = $idx + 1;
+        // صفوف مرقمة بترتيب رسالة المستخدم: الأصناف المطابقة + غير الموجودة في النظام داخل نفس القائمة
+        $rows = [];
+        foreach ($itemSummaries as $line) {
+            $rowNos   = !empty($line['row_nos']) ? array_values($line['row_nos']) : [count($rows) + 1];
             $qtyStr   = $this->formatNumber((float) $line['qty']);
             $costStr  = $this->formatNumber((float) $line['unit_cost']);
             $totalStr = number_format((float) $line['line_total'], 0);
 
-            $details = [
-                "{$qtyStr} {$line['unit_name']} × {$costStr} = " . $this->fmt->bold($totalStr),
-            ];
-
-            if (!empty($line['fuzzy']) && !empty($line['raw_name']) && $line['raw_name'] !== $line['name']) {
-                $details[] = '⚠️ بدلاً من: ' . $this->fmt->italic((string) $line['raw_name']);
+            $details = ["{$qtyStr} {$line['unit_name']} × {$costStr} = " . $this->fmt->bold($totalStr)];
+            if (count($rowNos) > 1) {
+                $details[] = 'مجمّع من الأسطر ' . implode('، ', $rowNos);
             }
-            if (!empty($line['alternatives'])) {
-                $details[] = 'مشابه: ' . implode('، ', $line['alternatives']);
-            }
+            $details = array_merge($details, $preview->matchHints(
+                (string) ($line['raw_name'] ?? ''),
+                (string) $line['name'],
+                !empty($line['fuzzy']),
+                $line['alternatives'] ?? []
+            ));
             if (!empty($line['batch_number']) || !empty($line['expiry_date'])) {
                 $meta = [];
                 if (!empty($line['batch_number'])) {
                     $meta[] = "تشغيلة {$line['batch_number']}";
                 }
                 if (!empty($line['expiry_date'])) {
-                    $meta[] = $line['expiry_date'];
+                    $meta[] = "صلاحية {$line['expiry_date']}";
                 }
                 $details[] = implode(' · ', $meta);
             }
 
-            $blocks[] = $this->fmt->numbered($num, (string) $line['name'], $details);
+            $rows[] = ['no' => (int) $rowNos[0], 'title' => (string) $line['name'], 'details' => $details, 'missing' => false];
+        }
+        foreach ($unmatchedRows as $missingRow) {
+            $rows[] = $missingRow;
         }
 
-        $bodyLines[] = $this->fmt->itemList($blocks);
-
-        $totalSection = '💰 ' . $this->fmt->bold('الإجمالي: ' . number_format($subtotal, 0) . " {$currency}");
+        $totalSection = '💰 الإجمالي ' . $this->fmt->bold(number_format($subtotal, 0) . " {$currency}");
         if ($hasSystemCost) {
-            $totalSection .= "\n" . $this->fmt->italic('التكلفة من النظام · لا تتغير أسعار البيع.');
+            $totalSection .= "\n" . $this->fmt->italic('التكلفة من النظام · أسعار البيع ما بتتغير.');
         }
 
         $alertLines = [];
-        if (!empty($unmatchedItems)) {
-            $alertLines[] = "⚠️ *غير مطابقة (تُسجّل بالملاحظات)*:\n• " . implode("\n• ", $unmatchedItems);
-        }
         if (!empty($warnings)) {
             $alertLines[] = '🚨 ' . implode("\n🚨 ", $warnings);
         }
 
-        $aiMode        = strtolower(trim((string) config('services.whatsapp_ai.mode', 'deepseek')));
-        $geminiEnabled = in_array($aiMode, ['hybrid', 'gemini'], true) && trim((string) config('services.gemini.key', '')) !== '';
-
-        $hints = [$geminiEnabled ? 'أضف بصوت/صورة' : 'أضف صنفاً', $this->fmt->code('احذف 1')];
+        $actionLines = ['✅ رسّل *تأكيد* للحفظ أو *إلغاء*', $preview->editHint()];
         if ($canSwitchToSale) {
-            $hints[] = $this->fmt->code('مبيعات');
+            $actionLines[] = '🔁 لو هي مبيعات رسّل ' . $this->fmt->code('مبيعات [العميل]');
         }
-
-        $actionSection = "✅ *تأكيد*  |  ❎ *إلغاء*\n" . implode(' · ', $hints);
 
         return $this->fmt->card([
             implode("\n", $headerLines),
-            implode("\n", $bodyLines),
+            $preview->renderRows($rows, $forceFullSummary),
+            $this->fmt->heavyDivider(),
             $totalSection,
             !empty($alertLines) ? implode("\n", $alertLines) : null,
-            $actionSection,
+            implode("\n", $actionLines),
         ]);
+    }
+
+    /**
+     * معاينة فورية للأصناف المستخرجة بالتكلفة (من الفاتورة أو النظام) قبل تحديد المورد أو عند عدم العثور عليه.
+     *
+     * @param  array<int, mixed>  $rawItems
+     */
+    protected function renderAwaitingSupplierPreview(User $user, array $rawItems, ?string $notFoundSupplier, string $currencyCode): string
+    {
+        $storeId       = $user->store_id ?: Store::query()->orderBy('id')->value('id');
+        $storeModel    = $storeId ? Store::find((int) $storeId) : null;
+        $isForeignCurr = $currencyCode !== '' && !in_array($currencyCode, ['SDG', 'ج.س'], true);
+        $currency      = $isForeignCurr ? $currencyCode : $this->fmt->currency();
+        $preview       = app(WhatsAppDraftItemsPreviewService::class);
+
+        $pricer = function (Item $item, ?string $requestedUnit, array $row) use ($storeModel): ?array {
+            $itemUnit = $this->resolveItemUnit($item, $requestedUnit, $storeModel);
+            if (!$itemUnit) {
+                return null;
+            }
+
+            $providedCost = isset($row['unit_cost']) && is_numeric($row['unit_cost']) && (float) $row['unit_cost'] > 0
+                ? round((float) $row['unit_cost'], 4)
+                : round((float) ($itemUnit->cost ?? 0), 4);
+
+            return [
+                'unit_name'  => $itemUnit->unit?->name ?? 'وحدة',
+                'unit_price' => $providedCost,
+            ];
+        };
+
+        $result = $preview->renderInitialList($rawItems, $pricer, 'صنف جديد؟ بيتسجل في الملاحظات، أو بدّله أو احذفه');
+
+        $sections = [
+            $this->fmt->header('🧾', "مسودة مشتريات جديدة · {$result['count']} صنف"),
+            $result['list'],
+            $this->fmt->heavyDivider(),
+        ];
+
+        if ($result['total'] > 0) {
+            $sections[] = '💰 الإجمالي التقريبي ' . $this->fmt->bold(number_format($result['total'], 0) . " {$currency}");
+        }
+
+        $partyLines = $notFoundSupplier !== null && $notFoundSupplier !== ''
+            ? ["❌ ما لقيت مورد باسم \"{$notFoundSupplier}\".", '🏭 رسّل لي اسم المورد الصحيح (وممكن تزيد كاش / آجل / بنك)']
+            : ['🏭 ' . $this->fmt->bold('الفاتورة دي من ياتو مورد؟') . ' رسّل لي اسمه (وممكن تزيد كاش / آجل / بنك)'];
+        $partyLines[] = 'مثلاً: ' . $this->fmt->code('شركة النيل للأدوية آجل');
+
+        $sections[] = implode("\n", $partyLines);
+        $sections[] = $preview->editHint();
+
+        return $this->fmt->card($sections);
     }
 
     /**

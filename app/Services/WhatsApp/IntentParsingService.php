@@ -12,6 +12,11 @@ class IntentParsingService
     public const MODE_HYBRID   = 'hybrid';
     public const MODE_GEMINI   = 'gemini';
 
+    /**
+     * الحد الأقصى لطول الرسالة النصية المرسلة للتحليل (يسمح بالطلبيات المكتوبة الطويلة).
+     */
+    public const MAX_TEXT_CHARS = 4000;
+
     protected DeepSeekAiProvider $deepSeekProvider;
     protected GeminiAiProvider $geminiProvider;
     protected DocumentTextExtractorService $documentExtractor;
@@ -31,52 +36,52 @@ class IntentParsingService
      */
     protected array $quickPatterns = [
         // 1. دليل الأوامر والمساعدة
-        '/^(التعليمات|تعليمات|مساعدة|الاوامر|الأوامر|القائمة|منيو|دليل|اوامر|أوامر|help|menu|\?|؟)$/ui' => ['intent' => 'help_menu', 'branch' => 'all'],
+        '/^(التعليمات|تعليمات|مساعدة|الاوامر|الأوامر|القائمة|منيو|دليل|اوامر|أوامر|help|menu|\?|؟)$/ui' => ['intent' => 'help_menu'],
 
         // 2. المبيعات
-        '/^(مبيعات اليوم|دخل اليوم|مبيعات لليوم)$/u'           => ['intent' => 'sales_report', 'period' => 'today', 'branch' => 'all'],
-        '/^(مبيعات امس|مبيعات أمس|دخل امس)$/u'               => ['intent' => 'sales_report', 'period' => 'yesterday', 'branch' => 'all'],
-        '/^(مبيعات هذا الاسبوع|مبيعات الاسبوع)$/u'           => ['intent' => 'sales_report', 'period' => 'this_week', 'branch' => 'all'],
-        '/^(مبيعات الاسبوع الماضي|مبيعات الاسبوع الفات)$/u'  => ['intent' => 'sales_report', 'period' => 'last_week', 'branch' => 'all'],
-        '/^(مبيعات هذا الشهر|مبيعات الشهر)$/u'               => ['intent' => 'sales_report', 'period' => 'this_month', 'branch' => 'all'],
-        '/^(مبيعات الشهر الماضي|مبيعات الشهر الفات)$/u'      => ['intent' => 'sales_report', 'period' => 'last_month', 'branch' => 'all'],
+        '/^(مبيعات اليوم|دخل اليوم|مبيعات لليوم)$/u'           => ['intent' => 'sales_report', 'period' => 'today'],
+        '/^(مبيعات امس|مبيعات أمس|دخل امس)$/u'               => ['intent' => 'sales_report', 'period' => 'yesterday'],
+        '/^(مبيعات هذا الاسبوع|مبيعات الاسبوع)$/u'           => ['intent' => 'sales_report', 'period' => 'this_week'],
+        '/^(مبيعات الاسبوع الماضي|مبيعات الاسبوع الفات)$/u'  => ['intent' => 'sales_report', 'period' => 'last_week'],
+        '/^(مبيعات هذا الشهر|مبيعات الشهر)$/u'               => ['intent' => 'sales_report', 'period' => 'this_month'],
+        '/^(مبيعات الشهر الماضي|مبيعات الشهر الفات)$/u'      => ['intent' => 'sales_report', 'period' => 'last_month'],
 
         // 3. السيولة والخزائن والبنوك
-        '/^(السيولة|موقف السيولة|الكاش|رصيد الخزائن|رصيد الخزينة|البنوك|رصيد البنك)$/u' => ['intent' => 'liquidity_summary', 'branch' => 'all'],
+        '/^(السيولة|موقف السيولة|الكاش|رصيد الخزائن|رصيد الخزينة|البنوك|رصيد البنك)$/u' => ['intent' => 'liquidity_summary'],
 
         // 4. المصروفات
-        '/^(مصروفات اليوم|صرفيات اليوم)$/u'                   => ['intent' => 'expenses_summary', 'period' => 'today', 'branch' => 'all'],
-        '/^(مصروفات امس|مصروفات أمس|صرفيات امس)$/u'           => ['intent' => 'expenses_summary', 'period' => 'yesterday', 'branch' => 'all'],
-        '/^(مصروفات هذا الاسبوع|صرفيات هذا الاسبوع)$/u'       => ['intent' => 'expenses_summary', 'period' => 'this_week', 'branch' => 'all'],
-        '/^(مصروفات هذا الشهر|صرفيات هذا الشهر)$/u'           => ['intent' => 'expenses_summary', 'period' => 'this_month', 'branch' => 'all'],
-        '/^(مصروفات الشهر الماضي|صرفيات الشهر الفات)$/u'      => ['intent' => 'expenses_summary', 'period' => 'last_month', 'branch' => 'all'],
+        '/^(مصروفات اليوم|صرفيات اليوم)$/u'                   => ['intent' => 'expenses_summary', 'period' => 'today'],
+        '/^(مصروفات امس|مصروفات أمس|صرفيات امس)$/u'           => ['intent' => 'expenses_summary', 'period' => 'yesterday'],
+        '/^(مصروفات هذا الاسبوع|صرفيات هذا الاسبوع)$/u'       => ['intent' => 'expenses_summary', 'period' => 'this_week'],
+        '/^(مصروفات هذا الشهر|صرفيات هذا الشهر)$/u'           => ['intent' => 'expenses_summary', 'period' => 'this_month'],
+        '/^(مصروفات الشهر الماضي|صرفيات الشهر الفات)$/u'      => ['intent' => 'expenses_summary', 'period' => 'last_month'],
 
         // 5. المخزون والنواقص
-        '/^(النواقص|تقرير النواقص|الاصناف المنتهية)$/u'        => ['intent' => 'low_stock', 'branch' => 'all'],
+        '/^(النواقص|تقرير النواقص|الاصناف المنتهية)$/u'        => ['intent' => 'low_stock'],
 
         // 6. ديون وأرصدة العملاء
-        '/^(ديون العملاء|ارصدة العملاء|أرصدة العملاء|حسابات العملاء|كبار العملاء|كبار المدينين)$/u' => ['intent' => 'top_debtors', 'branch' => 'all'],
+        '/^(ديون العملاء|ارصدة العملاء|أرصدة العملاء|حسابات العملاء|كبار العملاء|كبار المدينين)$/u' => ['intent' => 'top_debtors'],
 
         // 7. مستحقات وديون الموردين
-        '/^(مستحقات الموردين|ديون الموردين|ارصدة الموردين|أرصدة الموردين|حسابات الموردين|كبار الموردين)$/u' => ['intent' => 'top_creditors', 'branch' => 'all'],
+        '/^(مستحقات الموردين|ديون الموردين|ارصدة الموردين|أرصدة الموردين|حسابات الموردين|كبار الموردين)$/u' => ['intent' => 'top_creditors'],
 
         // 8. التشغيلات (الباتشات) وتنبيهات الصلاحية
-        '/^(تقرير الصلاحيات|الصلاحيات|تنبيهات الصلاحية|رادار الصلاحيات|تقرير الباتشات|تقرير التشغيلات)$/u' => ['intent' => 'batch_report', 'batch_filter' => 'all', 'branch' => 'all'],
-        '/^(الباتشات المنتهية|التشغيلات المنتهية|منتهي الصلاحية|الاصناف المنتهية الصلاحية|الأصناف المنتهية الصلاحية|المنتهي الصلاحية)$/u' => ['intent' => 'batch_report', 'batch_filter' => 'expired', 'branch' => 'all'],
-        '/^(القريبة من الانتهاء|الأصناف القريبة من الانتهاء|الاصناف القريبة من الانتهاء|الباتشات القريبة من الانتهاء|قريب الانتهاء|صلاحيات قريبة)$/u' => ['intent' => 'batch_report', 'batch_filter' => 'expiring_soon', 'branch' => 'all'],
+        '/^(تقرير الصلاحيات|الصلاحيات|تنبيهات الصلاحية|رادار الصلاحيات|تقرير الباتشات|تقرير التشغيلات)$/u' => ['intent' => 'batch_report', 'batch_filter' => 'all'],
+        '/^(الباتشات المنتهية|التشغيلات المنتهية|منتهي الصلاحية|الاصناف المنتهية الصلاحية|الأصناف المنتهية الصلاحية|المنتهي الصلاحية)$/u' => ['intent' => 'batch_report', 'batch_filter' => 'expired'],
+        '/^(القريبة من الانتهاء|الأصناف القريبة من الانتهاء|الاصناف القريبة من الانتهاء|الباتشات القريبة من الانتهاء|قريب الانتهاء|صلاحيات قريبة)$/u' => ['intent' => 'batch_report', 'batch_filter' => 'expiring_soon'],
 
         // 9. تقارير واستعلامات المناديب (الخدمة الذاتية وتقارير الإدارة)
-        '/^(صيدلياتي|عملائي|مديونيات صيدلياتي|ديون صيدلياتي|مديونيات عملائي|ديون عملائي|حسابات صيدلياتي|صيدلياتى|عملائى)$/u' => ['intent' => 'rep_customers', 'branch' => 'all'],
-        '/^(صيدليات المناديب|مديونيات المناديب)$/u' => ['intent' => 'rep_customers', 'branch' => 'all'],
-        '/^(نسبتي|نسبتى|عمولاتي|عمولاتى|مستحقاتي|مستحقاتى|نسبتي ومستحقاتي|نسبتى ومستحقاتى|عمولاتي ومستحقاتي|عمولاتي هذا الشهر|مستحقاتي هذا الشهر)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'this_month', 'branch' => 'all'],
-        '/^(عمولاتي الشهر الماضي|مستحقاتي الشهر الماضي|عمولاتي الشهر الفات|مستحقاتي الشهر الفات)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'last_month', 'branch' => 'all'],
-        '/^(عمولاتي هذا الاسبوع|عمولاتي هذا الأسبوع|مستحقاتي هذا الاسبوع|مستحقاتي هذا الأسبوع)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'this_week', 'branch' => 'all'],
-        '/^(عمولاتي اليوم|مستحقاتي اليوم|مبيعاتي اليوم)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'today', 'branch' => 'all'],
-        '/^(كشف حسابي|كشف حسابى|حركاتي|حركاتى|كشف حسابي هذا الشهر|كشف حسابى هذا الشهر)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'statement', 'period' => 'this_month', 'branch' => 'all'],
-        '/^(كشف حسابي الشهر الماضي|كشف حسابى الشهر الماضي|كشف حسابي الشهر الفات)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'statement', 'period' => 'last_month', 'branch' => 'all'],
-        '/^(كشف حسابي الشامل|كشف حسابى الشامل|كل حركاتي)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'statement', 'period' => 'all', 'branch' => 'all'],
-        '/^(تقرير المناديب|أداء المناديب|اداء المناديب|مستحقات المناديب|عمولات المناديب|تقرير المناديب هذا الشهر)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'this_month', 'branch' => 'all'],
-        '/^(تقرير المناديب الشهر الماضي|أداء المناديب الشهر الماضي|اداء المناديب الشهر الماضي)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'last_month', 'branch' => 'all'],
+        '/^(صيدلياتي|عملائي|مديونيات صيدلياتي|ديون صيدلياتي|مديونيات عملائي|ديون عملائي|حسابات صيدلياتي|صيدلياتى|عملائى)$/u' => ['intent' => 'rep_customers'],
+        '/^(صيدليات المناديب|مديونيات المناديب)$/u' => ['intent' => 'rep_customers'],
+        '/^(نسبتي|نسبتى|عمولاتي|عمولاتى|مستحقاتي|مستحقاتى|نسبتي ومستحقاتي|نسبتى ومستحقاتى|عمولاتي ومستحقاتي|عمولاتي هذا الشهر|مستحقاتي هذا الشهر)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'this_month'],
+        '/^(عمولاتي الشهر الماضي|مستحقاتي الشهر الماضي|عمولاتي الشهر الفات|مستحقاتي الشهر الفات)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'last_month'],
+        '/^(عمولاتي هذا الاسبوع|عمولاتي هذا الأسبوع|مستحقاتي هذا الاسبوع|مستحقاتي هذا الأسبوع)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'this_week'],
+        '/^(عمولاتي اليوم|مستحقاتي اليوم|مبيعاتي اليوم)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'today'],
+        '/^(كشف حسابي|كشف حسابى|حركاتي|حركاتى|كشف حسابي هذا الشهر|كشف حسابى هذا الشهر)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'statement', 'period' => 'this_month'],
+        '/^(كشف حسابي الشهر الماضي|كشف حسابى الشهر الماضي|كشف حسابي الشهر الفات)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'statement', 'period' => 'last_month'],
+        '/^(كشف حسابي الشامل|كشف حسابى الشامل|كل حركاتي)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'statement', 'period' => 'all'],
+        '/^(تقرير المناديب|أداء المناديب|اداء المناديب|مستحقات المناديب|عمولات المناديب|تقرير المناديب هذا الشهر)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'this_month'],
+        '/^(تقرير المناديب الشهر الماضي|أداء المناديب الشهر الماضي|اداء المناديب الشهر الماضي)$/u' => ['intent' => 'rep_statement', 'rep_section' => 'commissions', 'period' => 'last_month'],
     ];
 
     /**
@@ -95,7 +100,8 @@ class IntentParsingService
             return $this->parseMediaIntent($userMessage, $media, $activeSession);
         }
 
-        $cleanedMessage = $this->sanitizeInput($userMessage);
+        $cleanedMessage = $this->sanitizeInput($userMessage, self::MAX_TEXT_CHARS);
+        $wasTruncated   = mb_strlen($this->sanitizeInput($userMessage, PHP_INT_MAX)) > self::MAX_TEXT_CHARS;
 
         if (empty($cleanedMessage)) {
             return null;
@@ -148,7 +154,6 @@ class IntentParsingService
         if (preg_match('/^(?:سعر\s+وتوفر|توفر\s+وسعر|استعلام\s+صنف)\s+(.+)$/u', $cleanedMessage, $matches)) {
             return [
                 'intent'     => 'rep_item_inquiry',
-                'branch'     => 'all',
                 'period'     => null,
                 'date'       => null,
                 'item_name'  => trim($matches[1]),
@@ -161,7 +166,6 @@ class IntentParsingService
         if (preg_match('/^(?:باتشات|تشغيلات|تقرير\s+باتشات|تقرير\s+تشغيلات)\s+(.+)$/u', $cleanedMessage, $matches)) {
             return [
                 'intent'       => 'batch_report',
-                'branch'       => 'all',
                 'item_name'    => trim($matches[1]),
                 'batch_number' => null,
                 'batch_filter' => 'all',
@@ -172,7 +176,6 @@ class IntentParsingService
         if (preg_match('/^(?:باتش|تشغيلة|تشغيله|رقم\s+باتش|رقم\s+تشغيلة)\s+(.+)$/u', $cleanedMessage, $matches)) {
             return [
                 'intent'       => 'batch_report',
-                'branch'       => 'all',
                 'item_name'    => null,
                 'batch_number' => trim($matches[1]),
                 'batch_filter' => 'all',
@@ -183,7 +186,6 @@ class IntentParsingService
         if (preg_match('/^(?:تقرير\s+)?(?:الصلاحيات|صلاحيات|الباتشات\s+القريبة)\s+خلال\s+(\d{1,3})\s*(?:يوم|أيام|ايام)?$/u', $cleanedMessage, $matches)) {
             return [
                 'intent'       => 'batch_report',
-                'branch'       => 'all',
                 'item_name'    => null,
                 'batch_number' => null,
                 'batch_filter' => 'expiring_soon',
@@ -195,7 +197,6 @@ class IntentParsingService
         if (preg_match('/^(?:صيدليات|مديونيات|عملاء)\s+المندوب\s+(.+)$/u', $cleanedMessage, $matches)) {
             return [
                 'intent'   => 'rep_customers',
-                'branch'   => 'all',
                 'rep_name' => trim($matches[1]),
             ];
         }
@@ -203,7 +204,6 @@ class IntentParsingService
         if (preg_match('/^كشف\s+حساب\s+المندوب\s+(.+)$/u', $cleanedMessage, $matches)) {
             return [
                 'intent'      => 'rep_statement',
-                'branch'      => 'all',
                 'rep_name'    => trim($matches[1]),
                 'rep_section' => 'statement',
                 'period'      => 'this_month',
@@ -213,28 +213,30 @@ class IntentParsingService
         if (preg_match('/^(?:مستحقات|عمولات|نسبة|نسب)\s+المندوب\s+(.+)$/u', $cleanedMessage, $matches)) {
             return [
                 'intent'      => 'rep_statement',
-                'branch'      => 'all',
                 'rep_name'    => trim($matches[1]),
                 'rep_section' => 'commissions',
                 'period'      => 'this_month',
             ];
         }
 
-        // 2. فحص التحيات والمجاملات وتوجيهها لدليل التعليمات (0 توكن)
-        if ($this->isGreeting($cleanedMessage)) {
+        // 2. التحيات والمجاملات ترد برد ودّي قصير بدل قائمة الأوامر (0 توكن)
+        $smallTalk = app(WhatsAppPersonaService::class)->detectSmallTalk($cleanedMessage);
+        if ($smallTalk !== null) {
             return [
-                'intent'     => 'help_menu',
-                'branch'     => 'all',
-                'period'     => null,
-                'date'       => null,
-                'item_name'  => null,
-                'party_name' => null,
-                'party_type' => 'all',
+                'intent'          => 'small_talk',
+                'small_talk_kind' => $smallTalk,
             ];
         }
 
-        // 3. الاستعانة بمزود الذكاء الاصطناعي حسب الوضع المضبوط
-        return $this->executeAiInference($cleanedMessage, null, 900, $activeSession);
+        // 3. الاستعانة بمزود الذكاء الاصطناعي حسب الوضع المضبوط (حد توكن أعلى للطلبيات النصية الطويلة لمنع قطع الـ JSON)
+        $maxTokens = mb_strlen($cleanedMessage) > 600 ? 4096 : 900;
+        $parsed    = $this->executeAiInference($cleanedMessage, null, $maxTokens, $activeSession, $phoneNumber);
+
+        if ($parsed !== null && $wasTruncated) {
+            $parsed['_input_truncated'] = true;
+        }
+
+        return $parsed;
     }
 
     /**
@@ -332,14 +334,6 @@ class IntentParsingService
     }
 
     /**
-     * فحص التحيات والمجاملات العامة
-     */
-    protected function isGreeting(string $text): bool
-    {
-        return (bool) preg_match('/^(سلام|السلام عليكم|مرحبا|هلا|صباح الخير|مساء الخير|شكرا|تسلم|منو معاي|من انت)$/u', $text);
-    }
-
-    /**
      * تحويل لفظ الفترة الزمنية في المسار السريع إلى رمز الفترة الموحد.
      */
     protected function mapQuickPeriod(string $label): string
@@ -388,13 +382,23 @@ class IntentParsingService
         string $message,
         ?array $media = null,
         int $maxTokens = 900,
-        ?array $activeSession = null
+        ?array $activeSession = null,
+        ?string $phoneNumber = null
     ): ?array {
         $today       = now()->format('Y-m-d');
         $dayName     = now()->locale('ar')->isoFormat('dddd');
         $contextLine = $activeSession !== null
             ? "\n" . app(WhatsAppDraftSessionService::class)->buildContextLine($activeSession)
             : '';
+
+        // سياق آخر استعلام قرائي (للأسئلة المتابِعة) فقط للنصوص وعند عدم وجود مسودة مفتوحة
+        if ($phoneNumber !== null && $phoneNumber !== '' && $media === null && $activeSession === null) {
+            $memory   = app(WhatsAppConversationMemoryService::class);
+            $snapshot = $memory->get($phoneNumber);
+            if ($snapshot !== null) {
+                $contextLine .= "\n" . $memory->buildContextLine($snapshot);
+            }
+        }
         $userPayload = "[تاريخ اليوم: {$today} ({$dayName})]{$contextLine}\nاستعلام: {$message}";
         $system      = $this->getStaticSystemPrompt();
 
@@ -438,7 +442,7 @@ class IntentParsingService
         return <<<PROMPT
 Parse ERP queries (text, audio transcript, image, PDF, or document table) into JSON only:
 {
-  "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|rep_item_inquiry|batch_report|low_stock|latest_invoice|rep_customers|rep_statement|create_sale_draft|create_purchase_draft|create_draft_ambiguous|create_item_draft|draft_session_confirm|draft_session_cancel|draft_session_remove|draft_session_update|help_menu|unknown",
+  "intent": "sales_report|liquidity_summary|expenses_summary|top_creditors|top_debtors|party_balance|item_stock|rep_item_inquiry|batch_report|low_stock|latest_invoice|rep_customers|rep_statement|create_sale_draft|create_purchase_draft|create_draft_ambiguous|create_item_draft|draft_session_confirm|draft_session_cancel|draft_session_edit|draft_session_remove|draft_session_update|help_menu|small_talk|unknown",
   "cost_center": "clean branch/cost center name or code|null",
   "period": "today|yesterday|this_week|last_week|this_month|last_month|all|null",
   "date": "YYYY-MM-DD|null",
@@ -464,6 +468,8 @@ Parse ERP queries (text, audio transcript, image, PDF, or document table) into J
   "transcript": "short Arabic summary of spoken audio or null",
   "target_item": "item name/number to remove or update when editing an open session, or null",
   "target_qty": null,
+  "edits": [{"action": "remove|replace|update_qty", "target": "line number from DRAFT_ITEMS (digits) or item name", "new_name": "replacement item name|null", "new_alt_name": "null|opposite-script name", "new_qty": null, "new_unit": "unit name|null"}],
+  "clarify_question": "one short clarifying question in light Sudanese Arabic|null",
   "items": [{"name": "clean item name", "alt_name": "transliterated name in opposite script (Arabic<->English) or null", "qty": 1, "unit": "unit name|null", "unit_cost": null, "batch_number": null, "expiry_date": "YYYY-MM-DD|null"}]
 }
 
@@ -486,14 +492,17 @@ Rules:
 13. When [OPEN_DRAFT_SESSION] is present in user input:
     - If user says to confirm/save/finish the open draft (e.g. "خلاص اعتمدها", "احفظ المسودة", "تم"), return intent="draft_session_confirm".
     - If user says to cancel/discard it (e.g. "الغي الفاتورة"), return intent="draft_session_cancel".
-    - If user says to remove an item (e.g. "احذف البنادول"), return intent="draft_session_remove" and set target_item.
-    - If user says to change qty of an item (e.g. "عدل كمية الأوجمنتين لـ 12"), return intent="draft_session_update", set target_item and target_qty.
-    - If user adds items or specifies missing supplier/customer/payment (e.g. "زود 4 أموكسيل", "دي من شركة النيل آجل"), return the matching draft intent (keeping type from session if not changed).
+    - If user corrects the draft (remove, replace/substitute, or change qty of items; possibly several corrections in one message, e.g. "شيل السيتال، والتالت غلط قصدي فولتارين 75، وخلي الأوجمنتين 8"), return intent="draft_session_edit" with one entry per correction in "edits" in spoken order: action="remove" (target), action="replace" (target + new_name, new_qty only if a new qty is said, new_unit if said), action="update_qty" (target + new_qty). Any NEW items to add in the same message go in "items".
+    - In edits.target use the line number (digits only) from DRAFT_ITEMS when the user refers by position (convert ordinals: الأول/أول=1، التاني/الثاني=2، التالت/الثالث=3، الرابع=4، الخامس=5، السادس=6، السابع=7، التامن/الثامن=8، التاسع=9، العاشر=10، الأخير=last line) or when the spoken name clearly matches a listed item; otherwise use the item name.
+    - If user only adds items or specifies missing supplier/customer/payment (e.g. "زود 4 أموكسيل", "دي من شركة النيل آجل"), return the matching draft intent (keeping type from session if not changed).
 14. Batch / expiry queries (e.g. "تقرير الصلاحيات", "الباتشات المنتهية", "القريبة من الانتهاء", "صلاحيات خلال 60 يوم", "باتشات بنادول", "باتش LOT-123"): return intent="batch_report", set item_name (if asking batches of a specific item), batch_number (if asking by lot/batch code), batch_filter ("expired"|"expiring_soon"|"available"|"all"), and warning_days (integer if user mentions days).
 15. Sales rep customers / pharmacies & debts queries (e.g. "صيدلياتي", "عملائي", "مديونيات صيدلياتي", "ديون عملائي", "صيدليات المندوب أحمد"): return intent="rep_customers", set rep_name if a specific rep is named, and party_name if asking about a specific pharmacy under the rep.
 16. Sales rep commissions, rates, dues, or account statement queries (e.g. "نسبتي", "عمولاتي", "مستحقاتي", "كشف حسابي", "كم لي عند الشركة", "مستحقات المندوب أحمد", "تقرير المناديب"): return intent="rep_statement", set rep_section="statement" for detailed statement/movements ("كشف حساب", "حركات") or "commissions" for rates/dues/performance, set rep_name if a specific rep is named, and period (default this_month, or "all" if user asks for full/all-time statement).
 17. If user asks for instructions, commands or help, return intent="help_menu".
-18. Return JSON only. No explanations.
+18. Greetings, thanks, pleasantries or chit-chat with no business request (e.g. "يا زول كيفك", "الله يديك العافية", "تمام شكرا") -> intent="small_talk".
+19. When [LAST_QUERY] is present and the new message is a short follow-up that lacks its own subject (e.g. "وأمس؟", "طيب فرع بحري", "والشهر الماضي؟", "وكم رصيده؟"), reuse the intent and missing fields from LAST_QUERY and change only what the user changed. If the message is a complete new request, ignore LAST_QUERY.
+20. If the request is genuinely ambiguous between two or more intents or targets, return intent="unknown" and set "clarify_question" to ONE short question in light Sudanese Arabic that offers the concrete options (e.g. "تقصد *رصيد الصنف* بنادول ولا *رصيد العميل* بنادول؟"). Never ask yes/no questions and never include numbers, amounts or dates in clarify_question. If you cannot guess any options, set clarify_question=null.
+21. Return JSON only. No explanations.
 PROMPT;
     }
 

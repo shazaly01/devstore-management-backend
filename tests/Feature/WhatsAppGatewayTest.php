@@ -417,6 +417,24 @@ class WhatsAppGatewayTest extends TestCase
                 && $fallbackJob->simulateTyping === false
                 && str_contains($fallbackJob->message, 'غير متاح حالياً');
         });
+
+        Queue::assertPushed(\App\Jobs\SendGatewayTypingIndicatorJob::class, function (\App\Jobs\SendGatewayTypingIndicatorJob $typingJob) use ($session) {
+            return $typingJob->sessionId === $session->id
+                && $typingJob->recipient === '249922621110';
+        });
+    }
+
+    public function test_typing_indicator_job_calls_driver_and_swallows_failures(): void
+    {
+        Http::fake([
+            'http://127.0.0.1:21465/api/main_bot/start-typing' => Http::response('down', 500),
+        ]);
+
+        $session = $this->makeSession();
+        (new \App\Jobs\SendGatewayTypingIndicatorJob($session->id, '249922621110'))->handle(app(WhatsAppDriverFactory::class));
+
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/start-typing')
+            && $request['phone'] === '249922621110');
     }
 
     public function test_send_job_uses_without_overlapping_and_supports_lid_sending(): void

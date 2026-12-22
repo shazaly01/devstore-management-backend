@@ -453,6 +453,35 @@ class WppConnectDriver implements WhatsAppDriverInterface
         }
     }
 
+    /**
+     * {@inheritdoc}
+     */
+    public function startTyping(WhatsAppGatewaySession $session, string $recipient): void
+    {
+        $baseUrl = rtrim($session->base_url, '/');
+        $token   = $session->auth_token;
+        $isLid   = str_contains($recipient, '@lid');
+        $target  = $isLid ? $recipient : $this->cleanDigits($recipient);
+
+        if ($baseUrl === '' || $token === '' || $target === '') {
+            return;
+        }
+
+        try {
+            $payload = ['phone' => $target];
+            if ($isLid) {
+                $payload['isLid'] = true;
+            }
+
+            Http::withToken($token)
+                ->acceptJson()
+                ->timeout(3)
+                ->post("{$baseUrl}/start-typing", $payload);
+        } catch (Throwable) {
+            // مؤشر الكتابة تحسين بصري فقط ولا يجب أن يعطل استلام الرسالة
+        }
+    }
+
     protected function simulateHumanTyping(
         string $baseUrl,
         string $token,
@@ -471,10 +500,11 @@ class WppConnectDriver implements WhatsAppDriverInterface
                 ->timeout(3)
                 ->post("{$baseUrl}/start-typing", $payload);
 
+            // مؤشر "يكتب..." يبدأ أصلاً فور استلام الرسالة، فيكفي تأخير قصير قبل الإرسال
             $charCount = mb_strlen($text);
             $delayMicroseconds = $charCount > 300
-                ? random_int(3000000, 5000000)
-                : random_int(1500000, 3500000);
+                ? random_int(800000, 1500000)
+                : random_int(400000, 1000000);
 
             usleep($delayMicroseconds);
 

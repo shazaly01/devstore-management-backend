@@ -113,7 +113,7 @@ class WhatsAppDraftSessionService
     public function removeItem(array $items, string $selector): array
     {
         $items    = array_values($items);
-        $selector = trim($selector);
+        $selector = $this->normalizeSelector($selector, count($items));
 
         if ($selector === '' || empty($items)) {
             return ['items' => $items, 'removed' => null];
@@ -163,7 +163,7 @@ class WhatsAppDraftSessionService
     public function updateItemQty(array $items, string $selector, float $qty): array
     {
         $items    = array_values($items);
-        $selector = trim($selector);
+        $selector = $this->normalizeSelector($selector, count($items));
 
         if ($selector === '' || $qty <= 0 || empty($items)) {
             return ['items' => $items, 'updated' => null];
@@ -194,7 +194,126 @@ class WhatsAppDraftSessionService
     }
 
     /**
-     * سطر سياق مضغوط يُضاف لرسالة المستخدم فقط للحفاظ على Prompt Caching.
+     * استبدال صنف داخل الجلسة (برقم السطر أو الاسم) بصنف آخر مع الإبقاء على الكمية ما لم تُحدد كمية جديدة.
+     *
+     * @param  array<int, array<string, mixed>>  $items
+     * @return array{items: array<int, array<string, mixed>>, replaced: ?string, with: ?string}
+     */
+    public function replaceItem(
+        array $items,
+        string $selector,
+        string $newName,
+        ?string $newAltName = null,
+        ?float $newQty = null,
+        ?string $newUnit = null
+    ): array {
+        $items   = array_values($items);
+        $newName = trim($newName);
+        $idx     = $this->resolveIndex($items, $selector);
+
+        if ($idx === null || $newName === '') {
+            return ['items' => $items, 'replaced' => null, 'with' => null];
+        }
+
+        $oldName = (string) ($items[$idx]['name'] ?? $selector);
+        $items[$idx] = $this->buildReplacementRow($items[$idx], $newName, $newAltName, $newQty, $newUnit);
+
+        return ['items' => $items, 'replaced' => $oldName, 'with' => $newName];
+    }
+
+    /**
+     * تطبيق عدة تصحيحات من رسالة واحدة (نص أو صوت) على أصناف الجلسة.
+     * تُحل جميع الأهداف أولاً على ترقيم المعاينة التي رآها المستخدم، ثم يُطبَّق
+     * الاستبدال وتعديل الكمية، ثم الحذف تنازلياً حتى لا يتزحزح الترقيم أثناء التنفيذ.
+     *
+     * @param  array<int, array<string, mixed>>  $items
+     * @param  array<int, mixed>  $edits
+     * @return array{items: array<int, array<string, mixed>>, notes: array<int, string>, failed: array<int, string>}
+     */
+    public function applyEdits(array $items, array $edits): array
+    {
+        $items    = array_values($items);
+        $resolved = [];
+        $failed   = [];
+
+        foreach ($edits as $edit) {
+            if (!is_array($edit)) {
+                continue;
+            }
+
+            $action = (string) ($edit['action'] ?? '');
+            $target = trim((string) ($edit['target'] ?? ''));
+            if (!in_array($action, ['remove', 'replace', 'update_qty'], true) || $target === '') {
+                continue;
+            }
+
+            $idx = $this->resolveIndex($items, $target);
+            if ($idx === null) {
+                $failed[] = $target;
+                continue;
+            }
+
+            $resolved[] = ['idx' => $idx, 'edit' => $edit, 'action' => $action];
+        }
+
+        $notes   = [];
+        $removed = [];
+
+        foreach ($resolved as $row) {
+            $idx  = $row['idx'];
+            $edit = $row['edit'];
+
+            if ($row['action'] === 'replace') {
+                $newName = trim((string) ($edit['new_name'] ?? ''));
+                if ($newName === '') {
+                    $failed[] = (string) ($edit['target'] ?? '');
+                    continue;
+                }
+
+                $oldName     = (string) ($items[$idx]['name'] ?? '');
+                $newQty      = isset($edit['new_qty']) && is_numeric($edit['new_qty']) && (float) $edit['new_qty'] > 0 ? (float) $edit['new_qty'] : null;
+                $items[$idx] = $this->buildReplacementRow(
+                    $items[$idx],
+                    $newName,
+                    isset($edit['new_alt_name']) ? (string) $edit['new_alt_name'] : null,
+                    $newQty,
+                    isset($edit['new_unit']) ? (string) $edit['new_unit'] : null
+                );
+                $notes[] = 'بدّلت ' . ($idx + 1) . " (*{$oldName}*) بـ *{$newName}*";
+                continue;
+            }
+
+            if ($row['action'] === 'update_qty') {
+                $newQty = isset($edit['new_qty']) && is_numeric($edit['new_qty']) ? (float) $edit['new_qty'] : 0.0;
+                if ($newQty <= 0) {
+                    $failed[] = (string) ($edit['target'] ?? '');
+                    continue;
+                }
+
+                $items[$idx]['qty'] = round($newQty, 4);
+                $notes[] = 'عدّلت كمية *' . ($items[$idx]['name'] ?? '') . '* لـ ' . $this->formatNumber($newQty);
+                continue;
+            }
+
+            $removed[$idx] = (string) ($items[$idx]['name'] ?? '');
+        }
+
+        krsort($removed);
+        foreach ($removed as $idx => $name) {
+            array_splice($items, $idx, 1);
+            $notes[] = "حذفت *{$name}*";
+        }
+
+        return [
+            'items'  => array_values($items),
+            'notes'  => $notes,
+            'failed' => array_values(array_unique(array_filter($failed, fn ($f) => trim((string) $f) !== ''))),
+        ];
+    }
+
+    /**
+     * سطر سياق مضغوط يُضاف لرسالة المستخدم فقط للحفاظ على Prompt Caching،
+     * مع قائمة الأصناف المرقمة حتى يربط الذكاء الاصطناعي الإشارة الصوتية ("التالت"، "الأموكسيل") بالسطر الصحيح.
      *
      * @param  array<string, mixed>  $session
      */
@@ -206,9 +325,137 @@ class WhatsAppDraftSessionService
             default    => 'unspecified',
         };
         $party = trim((string) ($session['party_name'] ?? 'none'));
-        $count = count($session['items'] ?? []);
+        $items = array_values(is_array($session['items'] ?? null) ? $session['items'] : []);
+        $count = count($items);
 
-        return "[OPEN_DRAFT_SESSION: type={$type}, party={$party}, items_count={$count}]";
+        $listed = [];
+        foreach (array_slice($items, 0, 30) as $idx => $row) {
+            $name = trim(str_replace(['|', ']', '[', "\n"], ' ', (string) ($row['name'] ?? '')));
+            $listed[] = ($idx + 1) . '=' . mb_substr($name, 0, 40);
+        }
+        $itemsPart = !empty($listed) ? ', DRAFT_ITEMS: ' . implode(' | ', $listed) : '';
+
+        return "[OPEN_DRAFT_SESSION: type={$type}, party={$party}, items_count={$count}{$itemsPart}]";
+    }
+
+    /**
+     * تحويل محدد الصنف (رقم بالأرقام الهندية، ترتيب بالكلام مثل "التالت"، "الأخير"، "الصنف 3") إلى رقم سطر إن أمكن.
+     */
+    public function normalizeSelector(string $selector, int $itemsCount = 0): string
+    {
+        $clean = trim((string) preg_replace('/\s+/u', ' ', $selector));
+        $clean = strtr($clean, ['٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9']);
+        $clean = trim((string) preg_replace('/^(?:الصنف|صنف|السطر|سطر|البند|بند|رقم)\s+/u', '', $clean));
+        $clean = trim((string) preg_replace('/^(?:الصنف|صنف|السطر|سطر|البند|بند|رقم)\s+/u', '', $clean));
+
+        if (ctype_digit($clean)) {
+            return $clean;
+        }
+
+        $norm = str_replace(['أ', 'إ', 'آ', 'ة'], ['ا', 'ا', 'ا', 'ه'], $clean);
+        $norm = trim((string) preg_replace('/^(?:ال)?(?:صنف|سطر|بند)\s+/u', '', $norm));
+
+        $ordinals = [
+            '/^(?:ال)?اول$|^اول\s+(?:صنف|واحد)$/u'   => 1,
+            '/^(?:ال)?(?:تاني|ثاني)$/u'              => 2,
+            '/^(?:ال)?(?:تالت|ثالث)$/u'              => 3,
+            '/^(?:ال)?رابع$/u'                       => 4,
+            '/^(?:ال)?خامس$/u'                       => 5,
+            '/^(?:ال)?سادس$/u'                       => 6,
+            '/^(?:ال)?سابع$/u'                       => 7,
+            '/^(?:ال)?(?:تامن|ثامن)$/u'              => 8,
+            '/^(?:ال)?تاسع$/u'                       => 9,
+            '/^(?:ال)?عاشر$/u'                       => 10,
+        ];
+
+        foreach ($ordinals as $pattern => $number) {
+            if (preg_match($pattern, $norm)) {
+                return (string) $number;
+            }
+        }
+
+        if ($itemsCount > 0 && preg_match('/^(?:(?:ال)?اخير|اخر\s+(?:صنف|واحد)|اخر)$/u', $norm)) {
+            return (string) $itemsCount;
+        }
+
+        return $clean;
+    }
+
+    /**
+     * حل محدد الصنف إلى فهرس داخل قائمة الأصناف (رقم سطر أو تطابق بالاسم/الاسم البديل).
+     *
+     * @param  array<int, array<string, mixed>>  $items
+     */
+    public function resolveIndex(array $items, string $selector): ?int
+    {
+        $items    = array_values($items);
+        $selector = $this->normalizeSelector($selector, count($items));
+
+        if ($selector === '' || empty($items)) {
+            return null;
+        }
+
+        if (ctype_digit($selector)) {
+            $idx = (int) $selector - 1;
+
+            return isset($items[$idx]) ? $idx : null;
+        }
+
+        $needle = $this->normalizeBasic($selector);
+        foreach ($items as $idx => $row) {
+            $haystack = $this->normalizeBasic((string) ($row['name'] ?? ''));
+            $altHay   = $this->normalizeBasic((string) ($row['alt_name'] ?? ''));
+
+            if ($haystack !== '' && (str_contains($haystack, $needle) || str_contains($needle, $haystack))) {
+                return $idx;
+            }
+
+            if ($altHay !== '' && (str_contains($altHay, $needle) || str_contains($needle, $altHay))) {
+                return $idx;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $oldRow
+     * @return array<string, mixed>
+     */
+    protected function buildReplacementRow(
+        array $oldRow,
+        string $newName,
+        ?string $newAltName,
+        ?float $newQty,
+        ?string $newUnit
+    ): array {
+        $row         = $oldRow;
+        $row['name'] = $newName;
+
+        $alt = trim((string) $newAltName);
+        if ($alt !== '') {
+            $row['alt_name'] = $alt;
+        } else {
+            unset($row['alt_name']);
+        }
+
+        if ($newQty !== null && $newQty > 0) {
+            $row['qty'] = round($newQty, 4);
+        }
+
+        $unit = trim((string) $newUnit);
+        if ($unit !== '') {
+            $row['unit'] = $unit;
+        }
+
+        return $row;
+    }
+
+    protected function formatNumber(float $value): string
+    {
+        return fmod($value, 1.0) == 0.0
+            ? number_format($value, 0)
+            : rtrim(rtrim(number_format($value, 2, '.', ','), '0'), '.');
     }
 
     /**
@@ -223,11 +470,13 @@ class WhatsAppDraftSessionService
             return null;
         }
 
-        if (preg_match('/^(تأكيد|تاكيد|نعم|موافق|اعتماد|اعتمد|حفظ|احفظ|تم|انتهيت|خلاص|yes|ok|confirm|save)$/iu', $clean)) {
+        $persona = app(WhatsAppPersonaService::class);
+
+        if ($persona->isConfirmWord($clean)) {
             return ['action' => 'confirm'];
         }
 
-        if (preg_match('/^(إلغاء|الغاء|تراجع|لا|كنسل|cancel|no)$/iu', $clean)) {
+        if ($persona->isCancelWord($clean)) {
             return ['action' => 'cancel'];
         }
 
@@ -241,6 +490,11 @@ class WhatsAppDraftSessionService
 
         if (preg_match('/^(?:عدل|عدّل|تعديل|غير|غيّر|كمية)\s+(.+?)\s+(?:لـ|ل|الى|إلى|=)\s*(\d+(?:\.\d+)?)$/iu', $clean, $m)) {
             return ['action' => 'update_qty', 'selector' => trim($m[1]), 'qty' => (float) $m[2]];
+        }
+
+        // استبدال صنف: "بدّل 3 بـ فولتارين 75" أو "استبدل البنادول ب بنادول إكسترا"
+        if (preg_match('/^(?:استبدل|إستبدل|بدل|بدّل|غير|غيّر)\s+(.+?)\s+(?:بـ\s*|ب\s+|الى\s+|إلى\s+|لـ\s*)(.+)$/iu', $clean, $m)) {
+            return ['action' => 'replace', 'selector' => trim($m[1]), 'new_name' => trim($m[2])];
         }
 
         if (preg_match('/^(كاش|نقدي|نقدا|نقداً|cash)$/iu', $clean)) {

@@ -31,6 +31,11 @@ interface WhatsAppDriverInterface
     ): bool;
 
     /**
+     * إظهار مؤشر "يكتب..." للمرسل فور استلام رسالته (أفضل جهد: لا يرمي استثناءات).
+     */
+    public function startTyping(WhatsAppGatewaySession $session, string $recipient): void;
+
+    /**
      * تحميل محتوى الوسائط (صوت/صورة/مستند) لرسالة واردة من API المزود.
      *
      * @return array{contents: string, mime_type: string, filename: string}|null

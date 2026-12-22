@@ -568,7 +568,7 @@ XML;
         $job1 = new ProcessWhatsAppMessageJob('249912345678', '', 'm_img_1', '249912345678');
         app()->call([$job1, 'handle']);
 
-        $this->assertStringContainsString('لمن هذه الفاتورة', $sentMessages[0]);
+        $this->assertStringContainsString('الفاتورة دي لمنو', $sentMessages[0]);
         $this->assertSame(0, Sale::where('customer_id', $this->customer->id)->count());
 
         // Step 2: User sends customer name + payment type in a separate message (0 AI tokens)
@@ -693,7 +693,7 @@ XML;
 
         $repJob = new ProcessWhatsAppMessageJob('249912345678', '', 'm_amb_rep', '249912345678');
         app()->call([$repJob, 'handle']);
-        $this->assertStringContainsString('لمن هذه الفاتورة', $sentMessages[0]);
+        $this->assertStringContainsString('الفاتورة دي لمنو', $sentMessages[0]);
         $this->assertStringNotContainsString('مشتريات', $sentMessages[0]);
 
         app(PendingActionStoreService::class)->forget('249912345678');
@@ -858,25 +858,25 @@ XML;
 
         // 1. First message opens session
         app()->call([new ProcessWhatsAppMessageJob('249912345678', 'أضف 5 أوجمنتين مشتريات', 's1', '249912345678'), 'handle']);
-        $this->assertStringContainsString('من أي مورد', $sentMessages[0]);
+        $this->assertStringContainsString('من ياتو مورد', $sentMessages[0]);
 
         // 2. Second message merges item + attaches supplier
         app()->call([new ProcessWhatsAppMessageJob('249912345678', 'دي من شركة النيل وزود 3 بنادول', 's2', '249912345678'), 'handle']);
-        $this->assertStringContainsString('تم دمج 1 صنف', $sentMessages[1]);
+        $this->assertStringContainsString('زدت 1 صنف', $sentMessages[1]);
         $this->assertStringContainsString('أوجمنتين 1000', $sentMessages[1]);
         $this->assertStringContainsString('بنادول إكسترا', $sentMessages[1]);
 
         // 3. Mid-session inquiry answers WITHOUT losing the open session
         app()->call([new ProcessWhatsAppMessageJob('249912345678', 'سعر وتوفر بنادول إكسترا', 's3', '249912345678'), 'handle']);
-        $this->assertStringContainsString('ما زالت لديك مسودة مفتوحة', $sentMessages[2]);
+        $this->assertStringContainsString('لسه عندك مسودة مفتوحة', $sentMessages[2]);
 
         // 4. Conflicting supplier warns instead of mixing items
         app()->call([new ProcessWhatsAppMessageJob('249912345678', 'فاتورة من مورد آخر مختلف', 's4', '249912345678'), 'handle']);
-        $this->assertStringContainsString('لديك مسودة مفتوحة حالياً لـ', $sentMessages[3]);
+        $this->assertStringContainsString('عندك مسودة مفتوحة هسه لـ', $sentMessages[3]);
 
         // 5. Remove item #2 by 0-token command
         app()->call([new ProcessWhatsAppMessageJob('249912345678', 'احذف 2', 's5', '249912345678'), 'handle']);
-        $this->assertStringContainsString('تم حذف', $sentMessages[4]);
+        $this->assertStringContainsString('حذفت', $sentMessages[4]);
         $this->assertStringContainsString('بنادول إكسترا', $sentMessages[4]);
 
         // 6. Final confirm saves ONE clean draft purchase
@@ -1101,5 +1101,187 @@ XML;
         ]);
         $this->assertStringNotContainsString('رول اب', $notFoundReply);
         $this->assertStringNotContainsString('بنر', $notFoundReply);
+    }
+
+    public function test_small_talk_replies_humanly_without_full_menu_and_examples_once_per_day(): void
+    {
+        $parser = app(IntentParsingService::class);
+        $parsed = $parser->parseIntent('السلام عليكم', '249912345678');
+        $this->assertSame('small_talk', $parsed['intent']);
+        $this->assertSame('salam', $parsed['small_talk_kind']);
+
+        $registry = app(\App\Services\WhatsApp\QueryHandlerRegistry::class);
+        $payload  = ['intent' => 'small_talk', 'small_talk_kind' => 'salam', 'user' => $this->user, 'sender_phone' => '249912345678', 'raw_message' => 'السلام عليكم'];
+
+        $first = $registry->handle($payload);
+        $this->assertStringContainsString('وعليكم السلام', $first);
+        $this->assertStringContainsString('الأوامر', $first);
+        $this->assertStringNotContainsString('دي الحاجات البتقدر تطلبها', $first);
+
+        // التحية الثانية في نفس اليوم بدون أمثلة
+        $second = $registry->handle($payload);
+        $this->assertStringContainsString('وعليكم السلام', $second);
+        $this->assertStringNotContainsString('الأوامر', $second);
+
+        $thanks = $registry->handle(['intent' => 'small_talk', 'small_talk_kind' => 'thanks', 'user' => $this->user, 'sender_phone' => '249900000001', 'raw_message' => 'شكرا']);
+        $this->assertStringContainsString('🌹', $thanks);
+        $this->assertStringNotContainsString('الأوامر', $thanks);
+    }
+
+    public function test_unknown_intent_uses_safe_clarify_question_only(): void
+    {
+        $registry = app(\App\Services\WhatsApp\QueryHandlerRegistry::class);
+
+        $ok = $registry->handle(['intent' => 'unknown', 'user' => $this->user, 'clarify_question' => 'تقصد *رصيد الصنف* ولا *رصيد العميل*؟']);
+        $this->assertStringStartsWith('🤔 تقصد', $ok);
+
+        // سؤال يحتوي أرقاماً (لاتينية أو هندية) يُرفض ويُستبدل بالرد الافتراضي مع الأمثلة
+        foreach (['تقصد مبيعات 2025 ولا 2026؟', 'تقصد فاتورة ١٢ ولا ١٣؟'] as $q) {
+            $reply = $registry->handle(['intent' => 'unknown', 'user' => $this->user, 'clarify_question' => $q]);
+            $this->assertStringNotContainsString($q, $reply);
+            $this->assertStringContainsString('الأوامر', $reply);
+        }
+
+        // مع وجود مسودة مفتوحة لا يُطرح سؤال توضيح (تجنباً لالتباس نعم/لا مع أوامر المسودة)
+        $withDraft = $registry->handle(['intent' => 'unknown', 'user' => $this->user, '_has_open_draft' => true, 'clarify_question' => 'تقصد *المبيعات* ولا *المشتريات*؟']);
+        $this->assertStringNotContainsString('🤔 تقصد', $withDraft);
+    }
+
+    public function test_draft_session_apply_edits_resolves_ordinals_before_removal(): void
+    {
+        $sessions = app(\App\Services\WhatsApp\WhatsAppDraftSessionService::class);
+        $items    = [
+            ['name' => 'بنادول', 'qty' => 10, 'unit' => 'علبة'],
+            ['name' => 'أوجمنتين', 'qty' => 5, 'unit' => 'علبة'],
+            ['name' => 'فولتارين', 'qty' => 3, 'unit' => 'علبة'],
+            ['name' => 'سيتال', 'qty' => 1, 'unit' => 'كرتونة'],
+        ];
+
+        $res = $sessions->applyEdits($items, [
+            ['action' => 'remove', 'target' => 'الأول'],
+            ['action' => 'replace', 'target' => 'التالت', 'new_name' => 'فولتارين 75', 'new_qty' => 4],
+            ['action' => 'update_qty', 'target' => 'الأخير', 'new_qty' => 2],
+            ['action' => 'remove', 'target' => 'صنف مش موجود'],
+        ]);
+
+        $this->assertSame(['أوجمنتين', 'فولتارين 75', 'سيتال'], array_column($res['items'], 'name'));
+        $this->assertEquals(4, $res['items'][1]['qty']);
+        $this->assertEquals(2, $res['items'][2]['qty']);
+        $this->assertSame(['صنف مش موجود'], $res['failed']);
+        $this->assertContains('حذفت *بنادول*', $res['notes']);
+
+        // الأرقام الهندية والبادئات
+        $this->assertSame('3', $sessions->normalizeSelector('الصنف ٣', 4));
+        $this->assertSame('2', $sessions->normalizeSelector('التاني', 4));
+        $this->assertSame('4', $sessions->normalizeSelector('الأخير', 4));
+    }
+
+    public function test_quick_replace_command_and_draft_context_lists_numbered_items(): void
+    {
+        $sessions = app(\App\Services\WhatsApp\WhatsAppDraftSessionService::class);
+
+        $this->assertSame(
+            ['action' => 'replace', 'selector' => '3', 'new_name' => 'فولتارين 75'],
+            $sessions->parseQuickSessionCommand('بدّل 3 بـ فولتارين 75')
+        );
+        $this->assertSame(
+            ['action' => 'replace', 'selector' => 'البنادول', 'new_name' => 'بنادول اكسترا'],
+            $sessions->parseQuickSessionCommand('استبدل البنادول ب بنادول اكسترا')
+        );
+        // "غير X لـ 5" تبقى تعديل كمية
+        $this->assertSame('update_qty', $sessions->parseQuickSessionCommand('غير 2 لـ 5')['action']);
+
+        $replaced = $sessions->replaceItem([['name' => 'بنادول', 'qty' => 10, 'unit' => 'علبة', 'alt_name' => 'panadol']], '1', 'بنادول اكسترا');
+        $this->assertSame('بنادول اكسترا', $replaced['items'][0]['name']);
+        $this->assertEquals(10, $replaced['items'][0]['qty']);
+        $this->assertArrayNotHasKey('alt_name', $replaced['items'][0]);
+
+        $line = $sessions->buildContextLine([
+            'invoice_type' => 'sale',
+            'party_name'   => 'صيدلية الأمل',
+            'items'        => [['name' => 'بنادول'], ['name' => 'أوجمنتين']],
+        ]);
+        $this->assertStringContainsString('DRAFT_ITEMS: 1=بنادول | 2=أوجمنتين', $line);
+    }
+
+    public function test_last_query_context_is_sent_to_ai_for_follow_up_questions(): void
+    {
+        config()->set('services.whatsapp_ai.mode', 'gemini');
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::response([
+                'outputs' => [['type' => 'text', 'text' => json_encode(['intent' => 'sales_report', 'period' => 'yesterday'])]],
+            ], 200),
+        ]);
+
+        $memory = app(\App\Services\WhatsApp\WhatsAppConversationMemoryService::class);
+        $memory->remember('249912345678', ['intent' => 'sales_report', 'period' => 'today', 'raw_message' => 'لا يُحفظ', 'user' => $this->user]);
+        $memory->remember('249912345678', ['intent' => 'create_sale_draft']); // نية غير قرائية لا تمسح السياق
+
+        $snapshot = $memory->get('249912345678');
+        $this->assertSame(['intent' => 'sales_report', 'period' => 'today'], $snapshot);
+        $this->assertSame('[LAST_QUERY: intent=sales_report, period=today]', $memory->buildContextLine($snapshot));
+
+        $parsed = app(IntentParsingService::class)->parseIntent('طيب والقبلو؟', '249912345678');
+        $this->assertSame('sales_report', $parsed['intent']);
+
+        Http::assertSent(fn ($req) => str_contains($req->url(), 'generativelanguage.googleapis.com')
+            && str_contains($req->body(), 'LAST_QUERY: intent=sales_report, period=today'));
+    }
+
+    public function test_rtl_safe_prefixes_only_latin_leading_lines(): void
+    {
+        $fmt = app(\App\Services\WhatsApp\WhatsAppMessageFormatter::class);
+        $out = explode("\n", $fmt->rtlSafe("Panadol 500 × 2\nبنادول\n*Bold* عريض\n> quote\n12 Augmentin\n"));
+
+        $this->assertSame("\u{200F}Panadol 500 × 2", $out[0]);
+        $this->assertSame('بنادول', $out[1]);
+        $this->assertSame('*Bold* عريض', $out[2]);
+        $this->assertSame('> quote', $out[3]);
+        $this->assertSame("\u{200F}12 Augmentin", $out[4]);
+        $this->assertSame('', $out[5]);
+    }
+
+    public function test_voice_items_preview_shows_default_price_and_delete_uses_preview_numbering(): void
+    {
+        $sentMessages = [];
+        $mockWa = $this->mock(WhatsAppResponseService::class);
+        $mockWa->shouldReceive('sendTextMessage')->andReturnUsing(function ($phone, $text) use (&$sentMessages) {
+            $sentMessages[] = $text;
+            return true;
+        });
+
+        $mockParser = $this->mock(IntentParsingService::class);
+        $mockParser->shouldReceive('parseIntent')->once()->andReturn([
+            'intent'                 => 'create_sale_draft',
+            'customer_name'          => null,
+            'payment_type'           => null,
+            'items'                  => [
+                ['name' => 'صنف وهمي زقزق', 'qty' => 2, 'unit' => 'علبة'],
+                ['name' => 'أوجمنتين 1000', 'qty' => 3, 'unit' => 'علبة'],
+            ],
+            '_input_source'          => 'audio',
+            '_transcript'            => 'اتنين زقزق وتلاتة أوجمنتين',
+            '_requires_confirmation' => true,
+        ]);
+
+        $job1 = new ProcessWhatsAppMessageJob('249912345678', '', 'm_voice_1', '249912345678');
+        app()->call([$job1, 'handle']);
+
+        $preview = $sentMessages[0];
+        $this->assertStringContainsString('الفاتورة دي لمنو', $preview);
+        $this->assertStringContainsString('1,500', $preview);
+        $this->assertStringContainsString('4,500', $preview);
+        $this->assertStringContainsString('الإجمالي التقريبي', $preview);
+        $this->assertStringContainsString('❌', $preview);
+        $this->assertStringNotContainsString('اتنين زقزق وتلاتة', $preview);
+
+        // السطر 1 في المعاينة هو الصنف غير المعروف، و"احذف 1" يجب أن تحذفه هو بالذات
+        $job2 = new ProcessWhatsAppMessageJob('249912345678', 'احذف 1', 'm_voice_2', '249912345678');
+        app()->call([$job2, 'handle']);
+
+        $this->assertStringContainsString('حذفت *صنف وهمي زقزق*', $sentMessages[1]);
+        $session = app(\App\Services\WhatsApp\WhatsAppDraftSessionService::class)->get('249912345678');
+        $this->assertSame(['أوجمنتين 1000'], array_column($session['items'], 'name'));
+        $this->assertSame(0, Sale::where('customer_id', $this->customer->id)->count());
     }
 }

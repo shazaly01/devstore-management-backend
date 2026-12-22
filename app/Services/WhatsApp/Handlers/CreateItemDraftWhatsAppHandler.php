@@ -12,6 +12,7 @@ use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\PendingActionStoreService;
 use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
 use App\Services\WhatsApp\WhatsAppMessageFormatter;
+use App\Services\WhatsApp\WhatsAppPersonaService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
@@ -239,13 +240,17 @@ class CreateItemDraftWhatsAppHandler implements QueryHandlerInterface
                 implode("\n", $lines),
             ]);
         } catch (Throwable $e) {
+            $persona   = app(WhatsAppPersonaService::class);
+            $reference = $persona->errorReference();
+
             Log::error('❌ [WA-CreateItem] فشل إضافة الصنف عبر الواتساب', [
-                'user_id' => $user->id,
-                'name'    => $draft['name'] ?? null,
-                'error'   => $e->getMessage(),
+                'reference' => $reference,
+                'user_id'   => $user->id,
+                'name'      => $draft['name'] ?? null,
+                'error'     => $e->getMessage(),
             ]);
 
-            return '⚠️ تعذر حفظ الصنف الجديد حالياً: ' . $e->getMessage();
+            return $persona->saveFailedReply($reference);
         }
     }
 

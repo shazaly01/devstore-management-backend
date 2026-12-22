@@ -135,10 +135,11 @@ class BaileysEvolutionDriver implements WhatsAppDriverInterface
             'text'   => $text,
         ];
 
+        // مؤشر "يكتب..." يبدأ أصلاً فور استلام الرسالة، فيكفي تأخير قصير قبل الإرسال
         if ($simulateTyping) {
             $payload['delay'] = mb_strlen($text) > 300
-                ? random_int(3000, 5000)
-                : random_int(1500, 3500);
+                ? random_int(800, 1500)
+                : random_int(400, 1000);
         }
 
         try {
@@ -166,6 +167,34 @@ class BaileysEvolutionDriver implements WhatsAppDriverInterface
         }
 
         return false;
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function startTyping(WhatsAppGatewaySession $session, string $recipient): void
+    {
+        $baseUrl = rtrim($session->base_url, '/');
+        $apiKey  = $session->auth_token;
+        $number  = str_contains($recipient, '@lid') ? $recipient : $this->cleanDigits($recipient);
+
+        if ($baseUrl === '' || $apiKey === '' || $number === '') {
+            return;
+        }
+
+        try {
+            // Evolution يُبقي حالة "يكتب..." طوال مدة delay؛ مهلة قصيرة من جهتنا حتى لا ننتظر انتهاءها
+            Http::withHeaders(['apikey' => $apiKey])
+                ->acceptJson()
+                ->timeout(3)
+                ->post("{$baseUrl}/chat/sendPresence/{$session->name}", [
+                    'number'   => $number,
+                    'presence' => 'composing',
+                    'delay'    => 20000,
+                ]);
+        } catch (Throwable) {
+            // مؤشر الكتابة تحسين بصري فقط ولا يجب أن يعطل استلام الرسالة
+        }
     }
 
     /**

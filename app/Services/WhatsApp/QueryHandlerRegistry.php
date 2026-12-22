@@ -3,6 +3,7 @@
 namespace App\Services\WhatsApp;
 
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
+use App\Services\WhatsApp\Handlers\HelpQueryHandler;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -55,18 +56,53 @@ class QueryHandlerRegistry
                     'payload' => $parsedIntent,
                 ]);
 
-                return "⚠️ تعذر استكمال الاستعلام حالياً بسبب خطأ غير متوقع. يرجى المحاولة لاحقاً.";
+                return app(WhatsAppPersonaService::class)->genericFailureReply();
             }
         }
 
         Log::warning("⚠️ [WA-Registry] لم يتم العثور على Handler للنية: {$intent}");
 
-        if (isset($this->handlers['help_menu'])) {
-            return "عذراً، لم أفهم طلبك بدقة.\n\n"
-                . $this->handlers['help_menu']->handle($parsedIntent);
+        // سؤال توضيح قصير من الذكاء الاصطناعي (بدون أرقام وبدون مسودة مفتوحة لتجنب التباس نعم/لا مع أوامر المسودة)
+        $clarify = $this->sanitizeClarifyQuestion($parsedIntent['clarify_question'] ?? null);
+        if ($clarify !== null && empty($parsedIntent['_has_open_draft'])) {
+            return "🤔 {$clarify}";
+        }
+
+        $examples = [];
+        $help     = $this->handlers['help_menu'] ?? null;
+        if ($help instanceof HelpQueryHandler) {
+            $examples = $help->compactExamples($parsedIntent['user'] ?? null);
+        }
+
+        if (!empty($examples)) {
+            return app(WhatsAppPersonaService::class)->notUnderstoodReply(
+                $examples,
+                (string) ($parsedIntent['raw_message'] ?? '')
+            );
         }
 
         return $this->getFallbackResponse();
+    }
+
+    /**
+     * قبول سؤال التوضيح فقط إذا كان قصيراً وخالياً من الأرقام (حماية من اختلاق مبالغ أو تواريخ).
+     */
+    protected function sanitizeClarifyQuestion(mixed $question): ?string
+    {
+        if (!is_string($question)) {
+            return null;
+        }
+
+        $clean = trim((string) preg_replace('/\s+/u', ' ', $question));
+        if ($clean === '' || mb_strlen($clean) > 200) {
+            return null;
+        }
+
+        if (preg_match('/[0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]/u', $clean)) {
+            return null;
+        }
+
+        return $clean;
     }
 
     /**
@@ -82,13 +118,8 @@ class QueryHandlerRegistry
      */
     protected function getFallbackResponse(): string
     {
-        return "عذراً، لم أفهم طلبك بدقة.\n\n"
-            . "أهم الأوامر السريعة:\n"
-            . "• `مبيعات اليوم` أو `مبيعات هذا الشهر`\n"
-            . "• `السيولة` أو `مصروفات اليوم`\n"
-            . "• `سعر وتوفر [اسم الصنف]`\n"
-            . "• `رصيد [اسم العميل أو المورد]`\n"
-            . "• `النواقص` أو `ديون العملاء`\n\n"
-            . "اكتب سؤالك مباشرة وسأرد عليك فوراً.";
+        return "ما فهمت قصدك تماماً 🤔\n"
+            . "جرّب مثلاً: `مبيعات اليوم` · `السيولة` · `سعر وتوفر [صنف]`\n"
+            . "أو رسّل *الأوامر* عشان تشوف كل الحاجات المتاحة.";
     }
 }

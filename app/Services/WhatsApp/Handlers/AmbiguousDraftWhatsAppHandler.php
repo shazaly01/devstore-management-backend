@@ -7,6 +7,7 @@ use App\Models\Supplier;
 use App\Models\User;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\PendingActionStoreService;
+use App\Services\WhatsApp\WhatsAppDraftItemsPreviewService;
 use App\Services\WhatsApp\WhatsAppDraftSessionService;
 use App\Services\WhatsApp\WhatsAppMessageFormatter;
 use App\Services\WhatsApp\WhatsAppUserResolverService;
@@ -91,9 +92,11 @@ class AmbiguousDraftWhatsAppHandler implements QueryHandlerInterface
             }
         }
 
+        $rawItems = array_values($rawItems);
+
         if (empty($rawItems)) {
-            return "⚠️ لم يتم استخراج أصناف واضحة لإنشاء المسودة.\n"
-                . "أرسل مثلاً: `فاتورة مبيعات لـ [عميل]: ...` أو `فاتورة مشتريات من [مورد]: ...`.";
+            return "⚠️ ما لقيت أصناف واضحة عشان أعمل المسودة.\n"
+                . 'رسّل مثلاً: ' . $this->fmt->code('فاتورة مبيعات لـ [عميل]: ...') . ' أو ' . $this->fmt->code('فاتورة مشتريات من [مورد]: ...');
         }
 
         if ($senderPhone !== '') {
@@ -121,20 +124,23 @@ class AmbiguousDraftWhatsAppHandler implements QueryHandlerInterface
             ]);
         }
 
-        $itemCount   = count($rawItems);
-        $transcript  = trim((string) ($parsedIntent['transcript'] ?? ''));
-        $headerLines = [$this->fmt->header('📦', "تم استخراج {$itemCount} صنف/أصناف")];
-        if ($transcript !== '') {
-            $headerLines[] = '🗣️ ' . $this->fmt->italic($transcript);
-        }
+        // قائمة الأصناف بنفس ترقيم أوامر التصحيح، بدون أسعار لأن نوع الفاتورة (بيع أم تكلفة) لم يُحدد بعد
+        $preview = app(WhatsAppDraftItemsPreviewService::class);
+        $result  = $preview->renderInitialList($rawItems, null, 'ما لقيته في الأصناف، بدّله أو احذفه');
+
+        $headerLines = [$this->fmt->header('🧾', "مسودة جديدة · {$result['count']} صنف")];
         if ($partySearch !== '') {
             $headerLines[] = "الاسم الظاهر: {$partySearch}";
         }
 
         return $this->fmt->card([
             implode("\n", $headerLines),
-            "هل هذه الفاتورة:\n1. *مبيعات* (لعميل)\n2. *مشتريات* (من مورد)",
-            "أرسل النوع والطرف معاً مثل:\n• " . $this->fmt->code('مشتريات شركة النيل آجل') . "\n• " . $this->fmt->code('مبيعات صيدلية الأمل كاش') . "\nأو أرسل " . $this->fmt->code('1') . ' / ' . $this->fmt->code('2') . ' أو ' . $this->fmt->code('إلغاء'),
+            $result['list'],
+            $this->fmt->heavyDivider(),
+            "❓ الفاتورة دي *مبيعات* لعميل ولا *مشتريات* من مورد؟\n"
+                . 'رسّل النوع والاسم سوا، مثلاً: ' . $this->fmt->code('مبيعات صيدلية الأمل كاش') . ' أو ' . $this->fmt->code('مشتريات شركة النيل آجل') . "\n"
+                . 'أو رسّل ' . $this->fmt->code('1') . ' للمبيعات · ' . $this->fmt->code('2') . ' للمشتريات',
+            $preview->editHint(),
         ]);
     }
 
