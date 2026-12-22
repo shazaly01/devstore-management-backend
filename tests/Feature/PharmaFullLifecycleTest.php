@@ -16,6 +16,7 @@ use App\Models\SalesRepresentative;
 use App\Models\Supplier;
 use App\Models\Treasury;
 use App\Models\User;
+use App\Services\LicenseService;
 use Database\Seeders\CurrencySeeder;
 use Database\Seeders\FinancialStructureSeeder;
 use Database\Seeders\PermissionSeeder;
@@ -45,6 +46,16 @@ class PharmaFullLifecycleTest extends TestCase
 
         $this->withoutMiddleware(CheckLicenseStatus::class);
         $this->findings = [];
+
+        // الخدمات تستدعي ensureActiveLicense مباشرة؛ عزل الاختبار عن حالة ترخيص الجهاز الفعلية
+        $this->mock(LicenseService::class, function ($mock) {
+            $mock->shouldReceive('getStatus')->andReturn([
+                'is_read_only' => false,
+                'status'       => 'active',
+                'message'      => 'active',
+            ]);
+            $mock->shouldReceive('ensureActiveLicense')->andReturnNull();
+        });
 
         // Verify we are running exclusively against the isolated test database
         $dbName = DB::connection()->getDatabaseName();

@@ -276,7 +276,7 @@ class SplitVoucherPermissionsTest extends TestCase
             collect($modules->get('purchasing')['groups'])->pluck('key')->all()
         );
         $this->assertSame(
-            ['item', 'batch', 'category', 'unit', 'store', 'opening_stock', 'stock_adjustment', 'disassembly'],
+            ['item', 'batch', 'category', 'unit', 'store', 'stock_transfer', 'opening_stock', 'stock_adjustment', 'disassembly'],
             collect($modules->get('inventory')['groups'])->pluck('key')->all()
         );
         $this->assertSame(
