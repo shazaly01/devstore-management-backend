@@ -343,6 +343,43 @@ class PayrollWorkflowTest extends TestCase
         $this->assertNotSoftDeleted('customers', ['id' => $customer->id]);
     }
 
+    public function test_pending_purchases_are_visible_before_payroll_and_reset_after_deduction(): void
+    {
+        $employee = $this->createEmployee('سامي', 1000);
+        $customer = $this->linkCustomer($employee);
+
+        $this->postCustomerPurchase($customer, 300, now()->subDays(3)->toDateString());
+        $this->postCustomerPurchase($customer, -50, now()->subDays(3)->toDateString()); // مرتجع / سداد
+
+        // قبل الترحيل: رصيد الموظف لا يتغير، والمشتريات ظاهرة للعرض فقط
+        $statement = $this->getJson("/api/employees/{$employee->id}/statement")->assertOk();
+        $this->assertSame(0.0, (float) $statement->json('data.summary.current_balance'));
+        $this->assertCount(0, $statement->json('data.lines'));
+        $this->assertNull($statement->json('data.pending_purchases.since_date'));
+        $this->assertSame(0.0, (float) $statement->json('data.pending_purchases.carried_balance'));
+        $this->assertCount(2, $statement->json('data.pending_purchases.lines'));
+        $this->assertSame([300.0, 250.0], array_map('floatval', array_column($statement->json('data.pending_purchases.lines'), 'balance')));
+        $this->assertSame(250.0, (float) $statement->json('data.pending_purchases.pending_amount'));
+
+        $list = $this->getJson('/api/employees')->assertOk();
+        $this->assertSame(250.0, (float) $list->json('data.0.pending_purchases'));
+        $this->assertSame(-250.0, (float) $list->json('data.0.expected_balance'));
+
+        // ترحيل بتاريخ قبل يومين ثم مشتريات بعده: لا يبقى في القسم إلا ما بعد الخصم
+        $runDate = now()->subDays(2)->toDateString();
+        $payload = $this->runPayload([[$employee, 1000]]);
+        $payload['run_date'] = $runDate;
+        $this->postJson('/api/payroll-runs', $payload)->assertCreated();
+        $this->postCustomerPurchase($customer, 40, now()->subDay()->toDateString());
+
+        $after = $this->getJson("/api/employees/{$employee->id}/statement")->assertOk();
+        $this->assertSame($runDate, $after->json('data.pending_purchases.since_date'));
+        $this->assertSame(0.0, (float) $after->json('data.pending_purchases.carried_balance'));
+        $this->assertCount(1, $after->json('data.pending_purchases.lines'));
+        $this->assertSame(40.0, (float) $after->json('data.pending_purchases.pending_amount'));
+        $this->assertSame('purchases', $after->json('data.lines.1.kind'));
+    }
+
     private function linkCustomer(Employee $employee): Customer
     {
         $response = $this->putJson("/api/employees/{$employee->id}", [
@@ -354,10 +391,17 @@ class PayrollWorkflowTest extends TestCase
     }
 
     /**
-     * محاكاة بيع آجل للموظف: مدين العميل المرتبط / دائن الخزينة (الطرف المقابل لا يؤثر على منطق الخصم)
+     * محاكاة بيع آجل للموظف: مدين العميل المرتبط / دائن الخزينة (الطرف المقابل لا يؤثر على منطق الخصم).
+     * المبلغ السالب يحاكي مرتجعاً أو سداداً: دائن العميل / مدين الخزينة.
      */
     private function postCustomerPurchase(Customer $customer, float $amount, string $date): void
     {
+        if ($amount < 0) {
+            $this->postCustomerCredit($customer, abs($amount), $date);
+
+            return;
+        }
+
         app(JournalEntryService::class)->createEntry([
             'entry_date' => $date,
             'type'       => 'journal',
@@ -377,6 +421,32 @@ class PayrollWorkflowTest extends TestCase
                     'credit'          => $amount,
                     'sub_ledger_type' => Treasury::class,
                     'sub_ledger_id'   => $this->treasury->id,
+                ],
+            ],
+        ]);
+    }
+
+    private function postCustomerCredit(Customer $customer, float $amount, string $date): void
+    {
+        app(JournalEntryService::class)->createEntry([
+            'entry_date' => $date,
+            'type'       => 'journal',
+            'notes'      => 'مرتجع مشتريات موظف',
+            'user_id'    => $this->admin->id,
+            'lines'      => [
+                [
+                    'account_id'      => $this->treasuryAccount->id,
+                    'debit'           => $amount,
+                    'credit'          => 0,
+                    'sub_ledger_type' => Treasury::class,
+                    'sub_ledger_id'   => $this->treasury->id,
+                ],
+                [
+                    'account_id'      => Account::where('code', Account::CODE_CUSTOMERS)->value('id'),
+                    'debit'           => 0,
+                    'credit'          => $amount,
+                    'sub_ledger_type' => Customer::class,
+                    'sub_ledger_id'   => $customer->id,
                 ],
             ],
         ]);

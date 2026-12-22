@@ -7,6 +7,7 @@ use App\Models\Bank;
 use App\Models\CostCenter;
 use App\Models\Customer;
 use App\Models\Employee;
+use App\Models\JournalEntry;
 use App\Models\JournalEntryLine;
 use App\Models\PayrollRun;
 use App\Models\Treasury;
@@ -317,6 +318,131 @@ class PayrollService
         $bank = Bank::findOrFail($data['bank_id']);
 
         return (int) ($bank->account_id ?: Account::where('code', Account::CODE_BANKS)->value('id'));
+    }
+
+    /**
+     * مشتريات الموظف بانتظار الخصم من الراتب (للعرض فقط، بلا أي أثر محاسبي):
+     * حركات العميل المرتبط بعد آخر سطر خصم من ترحيل رواتب، برصيد تراكمي يبدأ من الرصيد المرحَّل
+     * وينتهي دائماً عند الرصيد الحالي للعميل (وهو ما سيُخصم في الترحيل القادم).
+     */
+    public function pendingPurchases(Employee $employee): array
+    {
+        $customer = $employee->customer;
+
+        if (!$customer) {
+            return [
+                'customer_id'     => null,
+                'customer_name'   => null,
+                'since_date'      => null,
+                'carried_balance' => 0.00,
+                'lines'           => [],
+                'pending_amount'  => 0.00,
+            ];
+        }
+
+        $customerLines = fn () => JournalEntryLine::query()
+            ->where('sub_ledger_type', Customer::class)
+            ->where('sub_ledger_id', $customer->id)
+            ->whereHas('journalEntry');
+
+        // آخر سطر خصم من الراتب: سطر دائن على العميل داخل قيد ترحيل رواتب (الأحدث تاريخاً ثم إدخالاً)
+        $lastDeduction = $customerLines()
+            ->where('credit', '>', 0)
+            ->whereHas('journalEntry.payrollRun')
+            ->with('journalEntry:id,entry_date')
+            ->get()
+            ->sortByDesc(fn (JournalEntryLine $line) => $line->journalEntry->entry_date->format('Y-m-d') . '-' . str_pad((string) $line->id, 12, '0', STR_PAD_LEFT))
+            ->first();
+
+        $sinceDate = $lastDeduction?->journalEntry->entry_date->format('Y-m-d');
+
+        $lines = $customerLines()
+            ->when($lastDeduction, function ($query) use ($sinceDate, $lastDeduction) {
+                $query->where(function ($q) use ($sinceDate, $lastDeduction) {
+                    $q->whereHas('journalEntry', fn ($e) => $e->whereDate('entry_date', '>', $sinceDate))
+                      ->orWhere(function ($same) use ($sinceDate, $lastDeduction) {
+                          $same->whereHas('journalEntry', fn ($e) => $e->whereDate('entry_date', '=', $sinceDate))
+                               ->where('id', '>', $lastDeduction->id);
+                      });
+                });
+            })
+            ->with(['journalEntry.sale:id,journal_entry_id,invoice_type,invoice_number', 'journalEntry.voucher:id,journal_entry_id,voucher_type,voucher_number,notes', 'journalEntry.payrollRun:id,journal_entry_id,period'])
+            ->get()
+            ->sortBy(fn (JournalEntryLine $line) => $line->journalEntry->entry_date->format('Y-m-d') . '-' . str_pad((string) $line->id, 12, '0', STR_PAD_LEFT))
+            ->values();
+
+        $currentBalance = round((float) $customer->current_balance, 2);
+        $pendingEffect = round((float) $lines->sum(fn (JournalEntryLine $line) => (float) $line->debit - (float) $line->credit), 2);
+
+        // الرصيد المرحَّل = الرصيد الحالي ناقص أثر الحركات المعروضة، فيتطابق المجموع دائماً مع رصيد العميل
+        $carriedBalance = round($currentBalance - $pendingEffect, 2);
+        $running = $carriedBalance;
+
+        $rows = $lines->map(function (JournalEntryLine $line) use (&$running) {
+            $debit = round((float) $line->debit, 2);
+            $credit = round((float) $line->credit, 2);
+            $running = round($running + $debit - $credit, 2);
+
+            [$kind, $description, $documentNumber] = $this->describeCustomerLine($line, $line->journalEntry);
+
+            return [
+                'id'              => $line->id,
+                'date'            => $line->journalEntry->entry_date->format('Y-m-d'),
+                'kind'            => $kind,
+                'description'     => $description,
+                'document_number' => $documentNumber,
+                'sale_id'         => $line->journalEntry->sale?->id,
+                'voucher_id'      => $line->journalEntry->voucher?->id,
+                'debit'           => $debit,
+                'credit'          => $credit,
+                'balance'         => $running,
+            ];
+        })->values();
+
+        return [
+            'customer_id'     => $customer->id,
+            'customer_name'   => $customer->name,
+            'since_date'      => $sinceDate,
+            'carried_balance' => $carriedBalance,
+            'lines'           => $rows,
+            'pending_amount'  => round(max(0.0, $currentBalance), 2),
+        ];
+    }
+
+    /**
+     * نوع ووصف ورقم مستند حركة العميل في قسم المشتريات المعلقة
+     */
+    protected function describeCustomerLine(JournalEntryLine $line, JournalEntry $entry): array
+    {
+        if ($entry->type === JournalEntry::TYPE_OPENING_BALANCE) {
+            return ['opening', 'رصيد افتتاحي للعميل', null];
+        }
+
+        if ($entry->sale) {
+            $isReturn = $entry->sale->invoice_type === 'return';
+
+            return [
+                $isReturn ? 'return' : 'sale',
+                $isReturn ? 'مرتجع مبيعات' : 'فاتورة مبيعات آجلة',
+                $entry->sale->invoice_number,
+            ];
+        }
+
+        if ($entry->voucher) {
+            $isReceipt = $entry->voucher->voucher_type === 'receipt';
+
+            return [
+                $isReceipt ? 'receipt' : 'payment',
+                !empty($entry->voucher->notes) ? $entry->voucher->notes : ($isReceipt ? 'سداد نقدي من الموظف' : 'سند صرف'),
+                $entry->voucher->voucher_number,
+            ];
+        }
+
+        if ($entry->payrollRun) {
+            return ['deduction', 'خصم من راتب شهر ' . $this->periodLabel($entry->payrollRun->period), $entry->entry_number];
+        }
+
+        return ['journal', $line->line_notes ?: ($entry->notes ?: 'قيد يومية'), $entry->entry_number];
     }
 
     /**

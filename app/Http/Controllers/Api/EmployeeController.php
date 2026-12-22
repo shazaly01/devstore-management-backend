@@ -11,6 +11,7 @@ use App\Models\Customer;
 use App\Models\Employee;
 use App\Models\JournalEntry;
 use App\Models\JournalEntryLine;
+use App\Services\PayrollService;
 use App\Services\SubLedgerOpeningBalanceService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -20,8 +21,10 @@ use Illuminate\Support\Facades\DB;
 
 class EmployeeController extends Controller
 {
-    public function __construct(protected SubLedgerOpeningBalanceService $openingBalanceService)
-    {
+    public function __construct(
+        protected SubLedgerOpeningBalanceService $openingBalanceService,
+        protected PayrollService $payrollService
+    ) {
     }
 
     /**
@@ -308,6 +311,8 @@ class EmployeeController extends Controller
                     'current_balance'  => round((float) $employee->current_balance, 2),
                 ],
                 'lines'    => $rows,
+                // مشتريات الموظف بانتظار الخصم من الراتب (للعرض فقط، لا تدخل في رصيد الكشف أعلاه)
+                'pending_purchases' => $this->payrollService->pendingPurchases($employee),
             ],
         ]);
     }

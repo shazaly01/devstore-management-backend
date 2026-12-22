@@ -54,6 +54,9 @@ class EmployeeResource extends JsonResource
                     'current_balance' => round((float) $this->customer->current_balance, 2),
                 ] : null;
             }),
+            // مشتريات بانتظار الخصم والرصيد المتوقع للموظف بعد خصمها في الترحيل القادم
+            'pending_purchases' => $this->whenLoaded('customer', fn () => $this->pendingPurchasesAmount()),
+            'expected_balance'  => $this->whenLoaded('customer', fn () => round($currentBalance - $this->pendingPurchasesAmount(), 2)),
             'account'         => $this->whenLoaded('account', function () {
                 return [
                     'id'              => $this->account->id,
@@ -67,5 +70,13 @@ class EmployeeResource extends JsonResource
             'created_at'      => $this->created_at ? $this->created_at->toISOString() : null,
             'updated_at'      => $this->updated_at ? $this->updated_at->toISOString() : null,
         ];
+    }
+
+    /**
+     * الرصيد المدين للعميل المرتبط (صفر إن لم يوجد عميل أو كان رصيده دائناً)
+     */
+    protected function pendingPurchasesAmount(): float
+    {
+        return $this->customer ? round(max(0.0, (float) $this->customer->current_balance), 2) : 0.00;
     }
 }
