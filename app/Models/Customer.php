@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 
 class Customer extends Model
@@ -54,6 +55,14 @@ class Customer extends Model
     public function salesRepresentative(): BelongsTo
     {
         return $this->belongsTo(SalesRepresentative::class, 'sales_representative_id');
+    }
+
+    /**
+     * الموظف المرتبط بهذا العميل (عند استخدامه لتسجيل مشتريات الموظف الشخصية)
+     */
+    public function employee(): HasOne
+    {
+        return $this->hasOne(Employee::class, 'customer_id');
     }
 
     /**

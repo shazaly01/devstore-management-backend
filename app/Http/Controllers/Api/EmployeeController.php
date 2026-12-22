@@ -7,6 +7,7 @@ use App\Http\Requests\Employee\StoreEmployeeRequest;
 use App\Http\Requests\Employee\UpdateEmployeeRequest;
 use App\Http\Resources\Api\EmployeeResource;
 use App\Models\Account;
+use App\Models\Customer;
 use App\Models\Employee;
 use App\Models\JournalEntry;
 use App\Models\JournalEntryLine;
@@ -30,7 +31,7 @@ class EmployeeController extends Controller
     {
         $this->authorize('viewAny', Employee::class);
 
-        $query = Employee::query()->with(['account', 'costCenter']);
+        $query = Employee::query()->with(['account', 'costCenter', 'customer']);
 
         // الفلترة حسب البحث (الاسم، الهاتف، الرقم الوطني، المسمى الوظيفي)
         if ($request->filled('search')) {
@@ -89,10 +90,12 @@ class EmployeeController extends Controller
                 $this->openingBalanceService->syncOpeningBalance($employee, $openingBalance);
             }
 
+            $this->syncPurchasesCustomer($employee, $data);
+
             return $employee;
         });
 
-        return (new EmployeeResource($employee->refresh()->load(['account', 'costCenter'])))
+        return (new EmployeeResource($employee->refresh()->load(['account', 'costCenter', 'customer'])))
             ->additional(['message' => 'تم إضافة الموظف بنجاح.'])
             ->response()
             ->setStatusCode(201);
@@ -105,7 +108,7 @@ class EmployeeController extends Controller
     {
         $this->authorize('view', $employee);
 
-        return new EmployeeResource($employee->load(['account', 'costCenter']));
+        return new EmployeeResource($employee->load(['account', 'costCenter', 'customer']));
     }
 
     /**
@@ -140,9 +143,52 @@ class EmployeeController extends Controller
             if ($openingBalance !== null) {
                 $this->openingBalanceService->syncOpeningBalance($employee, $openingBalance);
             }
+
+            $this->syncPurchasesCustomer($employee, $data);
         });
 
-        return new EmployeeResource($employee->refresh()->load(['account', 'costCenter']));
+        return new EmployeeResource($employee->refresh()->load(['account', 'costCenter', 'customer']));
+    }
+
+    /**
+     * ضبط العميل المرتبط بمشتريات الموظف:
+     * - customer_id مُرسل بقيمة: ربط العميل المختار.
+     * - create_customer = true ولا يوجد ربط: إنشاء عميل باسم «الموظف (موظف)» بقائمة الأسعار المختارة.
+     * - customer_id مُرسل فارغاً بدون create_customer: فك الربط.
+     * - لا شيء مُرسل: يبقى الربط كما هو.
+     */
+    protected function syncPurchasesCustomer(Employee $employee, array $data): void
+    {
+        if (!empty($data['customer_id'])) {
+            $employee->update(['customer_id' => (int) $data['customer_id']]);
+
+            return;
+        }
+
+        if (!empty($data['create_customer'])) {
+            if ($employee->customer_id) {
+                return;
+            }
+
+            $customer = Customer::create([
+                'name'            => trim((string) $employee->name) . ' (موظف)',
+                'phone'           => $employee->phone,
+                'email'           => null,
+                'credit_limit'    => 0.00,
+                'account_id'      => Account::where('code', Account::CODE_CUSTOMERS)->value('id'),
+                'opening_balance' => 0.00,
+                'current_balance' => 0.00,
+                'price_list_id'   => $data['customer_price_list_id'] ?? null,
+            ]);
+
+            $employee->update(['customer_id' => $customer->id]);
+
+            return;
+        }
+
+        if (array_key_exists('customer_id', $data)) {
+            $employee->update(['customer_id' => null]);
+        }
     }
 
     /**
@@ -251,7 +297,7 @@ class EmployeeController extends Controller
         return response()->json([
             'success' => true,
             'data'    => [
-                'employee' => new EmployeeResource($employee->load('costCenter')),
+                'employee' => new EmployeeResource($employee->load(['costCenter', 'customer'])),
                 'summary'  => [
                     'from_date'        => $fromDate,
                     'to_date'          => $toDate,
@@ -278,6 +324,11 @@ class EmployeeController extends Controller
         }
 
         if ($entry->payrollRun) {
+            // السطر المدين داخل قيد الترحيل هو خصم مشتريات الموظف من راتبه
+            if ((float) $line->debit > 0) {
+                return ['purchases', 'خصم مشتريات من راتب شهر ' . $entry->payrollRun->period_label, $entry->entry_number];
+            }
+
             return ['salary', 'راتب شهر ' . $entry->payrollRun->period_label, $entry->entry_number];
         }
 

@@ -44,6 +44,16 @@ class EmployeeResource extends JsonResource
                     'name' => $this->costCenter->name,
                 ] : null;
             }),
+            // العميل المرتبط لمشتريات الموظف الشخصية؛ رصيده الموجب = مشتريات لم تُخصم بعد من الراتب
+            'customer_id'     => $this->customer_id,
+            'customer'        => $this->whenLoaded('customer', function () {
+                return $this->customer ? [
+                    'id'              => $this->customer->id,
+                    'name'            => $this->customer->name,
+                    'price_list_id'   => $this->customer->price_list_id,
+                    'current_balance' => round((float) $this->customer->current_balance, 2),
+                ] : null;
+            }),
             'account'         => $this->whenLoaded('account', function () {
                 return [
                     'id'              => $this->account->id,

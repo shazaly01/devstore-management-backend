@@ -12,10 +12,12 @@ class PayrollRunLine extends Model
         'employee_id',
         'cost_center_id',
         'amount',
+        'purchases_deduction',
     ];
 
     protected $casts = [
-        'amount' => 'decimal:2',
+        'amount'              => 'decimal:2',
+        'purchases_deduction' => 'decimal:2',
     ];
 
     public function payrollRun(): BelongsTo

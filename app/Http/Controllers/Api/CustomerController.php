@@ -143,6 +143,14 @@ class CustomerController extends Controller
      */
     public function destroy(Customer $customer): JsonResponse
     {
+        // منع حذف عميل مخصص لمشتريات موظف حتى لا ينفصل الموظف عن حساب مشترياته
+        if ($customer->employee()->exists()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'لا يمكن حذف هذا العميل لأنه مرتبط بمشتريات الموظف (' . $customer->employee()->value('name') . '). افصل الربط من شاشة الموظفين أولاً.',
+            ], 422);
+        }
+
         return DB::transaction(function () use ($customer) {
             // عكس وتصفير الأثر المالي للقيد الصامت المرتبط بالعميل من النظام قبل حذف السجل
             $this->openingBalanceService->syncOpeningBalance($customer, 0.00);

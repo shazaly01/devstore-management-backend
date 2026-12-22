@@ -22,6 +22,7 @@ class PayrollRunResource extends JsonResource
             'entry_number'     => $this->whenLoaded('journalEntry', fn () => $this->journalEntry?->entry_number),
             'user_name'        => $this->whenLoaded('user', fn () => $this->user?->full_name),
             'notes'            => $this->notes,
+            'total_purchases_deduction' => $this->whenLoaded('lines', fn () => round((float) $this->lines->sum('purchases_deduction'), 2)),
             'lines_count'      => $this->whenCounted('lines'),
             'lines'            => $this->whenLoaded('lines', function () {
                 return $this->lines->map(fn ($line) => [
@@ -31,6 +32,8 @@ class PayrollRunResource extends JsonResource
                     'cost_center_id'   => $line->cost_center_id,
                     'cost_center_name' => $line->costCenter?->name,
                     'amount'           => round((float) $line->amount, 2),
+                    'purchases_deduction' => round((float) $line->purchases_deduction, 2),
+                    'net_amount'       => round((float) $line->amount - (float) $line->purchases_deduction, 2),
                 ])->values();
             }),
             'created_at'       => $this->created_at ? $this->created_at->toISOString() : null,

@@ -5,7 +5,9 @@ namespace App\Services;
 use App\Models\Account;
 use App\Models\Bank;
 use App\Models\CostCenter;
+use App\Models\Customer;
 use App\Models\Employee;
+use App\Models\JournalEntryLine;
 use App\Models\PayrollRun;
 use App\Models\Treasury;
 use App\Models\User;
@@ -19,6 +21,8 @@ use Illuminate\Validation\ValidationException;
  * - ترحيل رواتب الشهر: مدين مصروف الأجور (4104) لكل فرع / دائن حساب الموظفين (2104) لكل موظف.
  * - إلغاء الترحيل: عكس القيد بالكامل ثم الحذف الناعم.
  * - الصرف الجماعي: سند صرف مؤكد لكل موظف عبر VoucherService (نفس منطق السندات العادية).
+ * - خصم مشتريات الموظف: رصيد العميل المرتبط بالموظف حتى تاريخ الترحيل يُخصم ضمن قيد الترحيل نفسه
+ *   (مدين حساب الموظفين 2104 / دائن حساب العملاء) فيُعكس تلقائياً عند إلغاء الترحيل.
  */
 class PayrollService
 {
@@ -31,18 +35,20 @@ class PayrollService
     /**
      * معاينة ترحيل شهر: الموظفون النشطون برواتبهم وأرصدتهم الحالية والصافي المتوقع بعد الترحيل
      */
-    public function preview(string $period): array
+    public function preview(string $period, ?string $runDate = null): array
     {
         $existingRun = PayrollRun::where('period', $period)->first();
+        $asOfDate = $runDate ?: $this->periodEndDate($period);
 
         $employees = Employee::query()
             ->active()
-            ->with('costCenter:id,name')
+            ->with(['costCenter:id,name', 'customer:id,name,current_balance'])
             ->orderBy('name')
             ->get()
-            ->map(function (Employee $employee) {
+            ->map(function (Employee $employee) use ($asOfDate) {
                 $salary = round((float) $employee->basic_salary, 2);
                 $balance = round((float) $employee->current_balance, 2);
+                $purchasesDue = $employee->customer ? $this->purchasesDueAsOf($employee->customer, $asOfDate) : 0.00;
 
                 return [
                     'employee_id'      => $employee->id,
@@ -50,19 +56,24 @@ class PayrollService
                     'job_title'        => $employee->job_title,
                     'cost_center_id'   => $employee->cost_center_id,
                     'cost_center_name' => $employee->costCenter?->name,
+                    'customer_id'      => $employee->customer_id,
+                    'customer_name'    => $employee->customer?->name,
                     'basic_salary'     => $salary,
                     'current_balance'  => $balance,
-                    'net_after_run'    => round($balance + $salary, 2),
+                    'purchases_due'    => $purchasesDue,
+                    'net_after_run'    => round($balance + $salary - $purchasesDue, 2),
                 ];
             })
             ->values();
 
         return [
-            'period'         => $period,
-            'already_posted' => $existingRun !== null,
-            'run_id'         => $existingRun?->id,
-            'employees'      => $employees,
-            'total_salaries' => round((float) $employees->sum('basic_salary'), 2),
+            'period'          => $period,
+            'as_of_date'      => $asOfDate,
+            'already_posted'  => $existingRun !== null,
+            'run_id'          => $existingRun?->id,
+            'employees'       => $employees,
+            'total_salaries'  => round((float) $employees->sum('basic_salary'), 2),
+            'total_purchases' => round((float) $employees->sum('purchases_due'), 2),
         ];
     }
 
@@ -82,12 +93,29 @@ class PayrollService
                 ]);
             }
 
-            $lines = collect($data['lines'])
+            $requestedLines = collect($data['lines'])
                 ->map(fn ($line) => [
                     'employee_id' => (int) $line['employee_id'],
                     'amount'      => round((float) $line['amount'], 2),
-                ])
-                ->filter(fn ($line) => $line['amount'] > 0)
+                ]);
+
+            $employees = Employee::whereIn('id', $requestedLines->pluck('employee_id'))->get()->keyBy('id');
+
+            // قفل العملاء المرتبطين ثم احتساب مشترياتهم حتى تاريخ الترحيل في السيرفر (لا نعتمد قيمة الواجهة)
+            $customers = Customer::whereIn('id', $employees->pluck('customer_id')->filter()->unique())
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            $lines = $requestedLines
+                ->map(function ($line) use ($employees, $customers, $data) {
+                    $customer = $customers[$employees[$line['employee_id']]->customer_id ?? 0] ?? null;
+                    $line['purchases_deduction'] = $customer ? $this->purchasesDueAsOf($customer, $data['run_date']) : 0.00;
+
+                    return $line;
+                })
+                // يبقى السطر إذا كان له راتب أو مشتريات تُخصم (موظف راتبه صفر وعليه مشتريات)
+                ->filter(fn ($line) => $line['amount'] > 0 || $line['purchases_deduction'] > 0)
                 ->values();
 
             if ($lines->isEmpty()) {
@@ -96,14 +124,14 @@ class PayrollService
                 ]);
             }
 
-            $employees = Employee::whereIn('id', $lines->pluck('employee_id'))->get()->keyBy('id');
-            $this->assertEmployeesHaveCostCenters($employees);
+            $this->assertEmployeesHaveCostCenters($employees->only($lines->pluck('employee_id')->all()));
 
             $periodLabel = $this->periodLabel($data['period']);
             $total = round((float) $lines->sum('amount'), 2);
 
             // سطر مدين لمصروف الأجور لكل فرع (مركز تكلفة) حسب موظفيه
             $journalLines = $lines
+                ->filter(fn ($line) => $line['amount'] > 0)
                 ->groupBy(fn ($line) => (string) ($employees[$line['employee_id']]->cost_center_id ?? ''))
                 ->map(fn (Collection $group, string $costCenterId) => [
                     'account_id'      => $expenseAccount->id,
@@ -121,6 +149,10 @@ class PayrollService
             foreach ($lines as $line) {
                 $employee = $employees[$line['employee_id']];
 
+                if ($line['amount'] <= 0) {
+                    continue;
+                }
+
                 $journalLines[] = [
                     'account_id'      => $payrollAccount->id,
                     'cost_center_id'  => $employee->cost_center_id,
@@ -130,6 +162,37 @@ class PayrollService
                     'sub_ledger_type' => Employee::class,
                     'sub_ledger_id'   => $employee->id,
                 ];
+            }
+
+            // خصم مشتريات الموظف: مدين حساب الموظف / دائن حساب العميل المرتبط به
+            $deductionLines = $lines->filter(fn ($line) => $line['purchases_deduction'] > 0);
+
+            if ($deductionLines->isNotEmpty()) {
+                $customersAccount = Account::where('code', Account::CODE_CUSTOMERS)->firstOrFail();
+
+                foreach ($deductionLines as $line) {
+                    $employee = $employees[$line['employee_id']];
+
+                    $journalLines[] = [
+                        'account_id'      => $payrollAccount->id,
+                        'cost_center_id'  => $employee->cost_center_id,
+                        'debit'           => $line['purchases_deduction'],
+                        'credit'          => 0.00,
+                        'line_notes'      => "خصم مشتريات من راتب شهر {$periodLabel}",
+                        'sub_ledger_type' => Employee::class,
+                        'sub_ledger_id'   => $employee->id,
+                    ];
+
+                    $journalLines[] = [
+                        'account_id'      => $customersAccount->id,
+                        'cost_center_id'  => $employee->cost_center_id,
+                        'debit'           => 0.00,
+                        'credit'          => $line['purchases_deduction'],
+                        'line_notes'      => "سداد مشتريات الموظف {$employee->name} بالخصم من راتب شهر {$periodLabel}",
+                        'sub_ledger_type' => Customer::class,
+                        'sub_ledger_id'   => $employee->customer_id,
+                    ];
+                }
             }
 
             $journalEntry = $this->journalEntryService->createEntry([
@@ -151,9 +214,10 @@ class PayrollService
 
             foreach ($lines as $line) {
                 $run->lines()->create([
-                    'employee_id'    => $line['employee_id'],
-                    'cost_center_id' => $employees[$line['employee_id']]->cost_center_id,
-                    'amount'         => $line['amount'],
+                    'employee_id'         => $line['employee_id'],
+                    'cost_center_id'      => $employees[$line['employee_id']]->cost_center_id,
+                    'amount'              => $line['amount'],
+                    'purchases_deduction' => $line['purchases_deduction'],
                 ]);
             }
 
@@ -253,6 +317,30 @@ class PayrollService
         $bank = Bank::findOrFail($data['bank_id']);
 
         return (int) ($bank->account_id ?: Account::where('code', Account::CODE_BANKS)->value('id'));
+    }
+
+    /**
+     * مشتريات الموظف المستحقة للخصم: رصيد العميل المرتبط حتى تاريخ معيّن (مدين − دائن)،
+     * بحد أقصى رصيده الحالي (حتى لا يُخصم ما سُدِّد لاحقاً) وبحد أدنى صفر.
+     */
+    protected function purchasesDueAsOf(Customer $customer, string $asOfDate): float
+    {
+        $asOfBalance = (float) JournalEntryLine::query()
+            ->where('sub_ledger_type', Customer::class)
+            ->where('sub_ledger_id', $customer->id)
+            ->whereHas('journalEntry', fn ($q) => $q->whereDate('entry_date', '<=', $asOfDate))
+            ->selectRaw('COALESCE(SUM(debit - credit), 0) as balance')
+            ->value('balance');
+
+        return round(max(0.0, min($asOfBalance, (float) $customer->current_balance)), 2);
+    }
+
+    /**
+     * آخر يوم في شهر الترحيل (Y-m-d) كتاريخ افتراضي لاحتساب المشتريات في المعاينة
+     */
+    protected function periodEndDate(string $period): string
+    {
+        return \Carbon\Carbon::createFromFormat('Y-m-d', $period . '-01')->endOfMonth()->format('Y-m-d');
     }
 
     protected function periodLabel(string $period): string

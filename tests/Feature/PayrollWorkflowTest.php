@@ -4,13 +4,16 @@ namespace Tests\Feature;
 
 use App\Models\Account;
 use App\Models\CostCenter;
+use App\Models\Customer;
 use App\Models\Employee;
 use App\Models\JournalEntry;
 use App\Models\JournalEntryLine;
 use App\Models\PayrollRun;
+use App\Models\PriceList;
 use App\Models\Treasury;
 use App\Models\User;
 use App\Models\Voucher;
+use App\Services\JournalEntryService;
 use App\Services\LicenseService;
 use Database\Seeders\FinancialStructureSeeder;
 use Database\Seeders\PermissionSeeder;
@@ -238,6 +241,145 @@ class PayrollWorkflowTest extends TestCase
 
         $this->getJson('/api/payroll-runs/preview?period=2026-12')->assertForbidden();
         $this->getJson('/api/payroll-runs')->assertForbidden();
+    }
+
+    public function test_employee_can_get_auto_created_purchases_customer_with_price_list(): void
+    {
+        $priceList = PriceList::create(['name' => 'أسعار الموظفين']);
+
+        $response = $this->postJson('/api/employees', [
+            'name'                   => 'ياسر',
+            'basic_salary'           => 1000,
+            'create_customer'        => true,
+            'customer_price_list_id' => $priceList->id,
+        ])->assertCreated();
+
+        $customer = Customer::findOrFail($response->json('data.customer_id'));
+        $this->assertSame('ياسر (موظف)', $customer->name);
+        $this->assertSame($priceList->id, (int) $customer->price_list_id);
+        $this->assertSame($customer->id, $response->json('data.customer.id'));
+
+        // تكرار create_customer في التعديل لا يُنشئ عميلاً ثانياً
+        $employeeId = $response->json('data.id');
+        $this->putJson("/api/employees/{$employeeId}", ['name' => 'ياسر', 'create_customer' => true])->assertOk();
+        $this->assertSame(1, Customer::count());
+
+        // فك الربط
+        $this->putJson("/api/employees/{$employeeId}", ['name' => 'ياسر', 'customer_id' => null])->assertOk();
+        $this->assertNull(Employee::find($employeeId)->customer_id);
+    }
+
+    public function test_purchases_are_deducted_on_payroll_run_and_restored_on_cancel(): void
+    {
+        $employee = $this->createEmployee('عمر', 1000);
+        $customer = $this->linkCustomer($employee);
+        $this->postCustomerPurchase($customer, 300, now()->toDateString());
+
+        $preview = $this->getJson('/api/payroll-runs/preview?period=2026-12&run_date=' . now()->toDateString())->assertOk();
+        $this->assertSame(300.0, (float) $preview->json('data.employees.0.purchases_due'));
+        $this->assertSame(700.0, (float) $preview->json('data.employees.0.net_after_run'));
+        $this->assertSame(300.0, (float) $preview->json('data.total_purchases'));
+
+        $run = $this->postJson('/api/payroll-runs', $this->runPayload([[$employee, 1000]]))->assertCreated();
+
+        $this->assertSame(300.0, (float) $run->json('data.lines.0.purchases_deduction'));
+        $this->assertSame(700.0, (float) $run->json('data.lines.0.net_amount'));
+        $this->assertSame(300.0, (float) $run->json('data.total_purchases_deduction'));
+        $this->assertSame(700.0, (float) $employee->fresh()->current_balance);
+        $this->assertSame(0.0, (float) $customer->fresh()->current_balance);
+
+        $entryLines = JournalEntryLine::where('journal_entry_id', $run->json('data.journal_entry_id'))->get();
+        $this->assertSame(round((float) $entryLines->sum('debit'), 2), round((float) $entryLines->sum('credit'), 2));
+
+        // إلغاء الترحيل يعيد المشتريات على العميل ويصفّر الموظف
+        $this->deleteJson('/api/payroll-runs/' . $run->json('data.id'))->assertOk();
+        $this->assertSame(300.0, (float) $customer->fresh()->current_balance);
+        $this->assertSame(0.0, (float) $employee->fresh()->current_balance);
+    }
+
+    public function test_purchases_after_run_date_are_not_deducted(): void
+    {
+        $employee = $this->createEmployee('مازن', 1000);
+        $customer = $this->linkCustomer($employee);
+
+        $runDate = now()->subDays(2)->toDateString();
+        $this->postCustomerPurchase($customer, 200, now()->subDays(3)->toDateString());
+        $this->postCustomerPurchase($customer, 50, now()->subDay()->toDateString());
+
+        $payload = $this->runPayload([[$employee, 1000]]);
+        $payload['run_date'] = $runDate;
+
+        $run = $this->postJson('/api/payroll-runs', $payload)->assertCreated();
+
+        $this->assertSame(200.0, (float) $run->json('data.lines.0.purchases_deduction'));
+        $this->assertSame(50.0, (float) $customer->fresh()->current_balance);
+        $this->assertSame(800.0, (float) $employee->fresh()->current_balance);
+    }
+
+    public function test_zero_salary_employee_with_purchases_is_still_deducted(): void
+    {
+        $employee = $this->createEmployee('نادر', 0);
+        $customer = $this->linkCustomer($employee);
+        $this->postCustomerPurchase($customer, 200, now()->toDateString());
+
+        $run = $this->postJson('/api/payroll-runs', $this->runPayload([[$employee, 0]]))->assertCreated();
+
+        $this->assertCount(1, $run->json('data.lines'));
+        $this->assertSame(-200.0, (float) $employee->fresh()->current_balance);
+        $this->assertSame(0.0, (float) $customer->fresh()->current_balance);
+    }
+
+    public function test_customer_cannot_be_linked_twice_or_deleted_while_linked(): void
+    {
+        $first = $this->createEmployee('الأول', 500);
+        $customer = $this->linkCustomer($first);
+        $second = $this->createEmployee('الثاني', 500);
+
+        $this->putJson("/api/employees/{$second->id}", ['name' => 'الثاني', 'customer_id' => $customer->id])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('customer_id');
+
+        $this->deleteJson("/api/customers/{$customer->id}")->assertUnprocessable();
+        $this->assertNotSoftDeleted('customers', ['id' => $customer->id]);
+    }
+
+    private function linkCustomer(Employee $employee): Customer
+    {
+        $response = $this->putJson("/api/employees/{$employee->id}", [
+            'name'            => $employee->name,
+            'create_customer' => true,
+        ])->assertOk();
+
+        return Customer::findOrFail($response->json('data.customer_id'));
+    }
+
+    /**
+     * محاكاة بيع آجل للموظف: مدين العميل المرتبط / دائن الخزينة (الطرف المقابل لا يؤثر على منطق الخصم)
+     */
+    private function postCustomerPurchase(Customer $customer, float $amount, string $date): void
+    {
+        app(JournalEntryService::class)->createEntry([
+            'entry_date' => $date,
+            'type'       => 'journal',
+            'notes'      => 'مشتريات موظف',
+            'user_id'    => $this->admin->id,
+            'lines'      => [
+                [
+                    'account_id'      => Account::where('code', Account::CODE_CUSTOMERS)->value('id'),
+                    'debit'           => $amount,
+                    'credit'          => 0,
+                    'sub_ledger_type' => Customer::class,
+                    'sub_ledger_id'   => $customer->id,
+                ],
+                [
+                    'account_id'      => $this->treasuryAccount->id,
+                    'debit'           => 0,
+                    'credit'          => $amount,
+                    'sub_ledger_type' => Treasury::class,
+                    'sub_ledger_id'   => $this->treasury->id,
+                ],
+            ],
+        ]);
     }
 
     private function createEmployee(string $name, float $salary, ?int $costCenterId = null): Employee

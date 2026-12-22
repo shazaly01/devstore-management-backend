@@ -23,6 +23,7 @@ class Employee extends Model
         'hire_date',
         'account_id',
         'cost_center_id',
+        'customer_id',
         'opening_balance',
         'current_balance',
         'is_active',
@@ -51,6 +52,14 @@ class Employee extends Model
     public function costCenter(): BelongsTo
     {
         return $this->belongsTo(CostCenter::class, 'cost_center_id');
+    }
+
+    /**
+     * العميل المرتبط بالموظف لتسجيل مشترياته الشخصية آجلاً (تُخصم من راتبه عند ترحيل الرواتب)
+     */
+    public function customer(): BelongsTo
+    {
+        return $this->belongsTo(Customer::class, 'customer_id');
     }
 
     /**

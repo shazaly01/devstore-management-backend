@@ -54,12 +54,14 @@ class PayrollRunController extends Controller
         $this->authorize('payroll', Employee::class);
 
         $validated = $request->validate([
-            'period' => ['required', 'date_format:Y-m'],
+            'period'   => ['required', 'date_format:Y-m'],
+            // تاريخ الترحيل المتوقع لاحتساب مشتريات الموظفين حتى هذا التاريخ (اختياري: آخر يوم في الشهر)
+            'run_date' => ['nullable', 'date'],
         ]);
 
         return response()->json([
             'success' => true,
-            'data'    => $this->payrollService->preview($validated['period']),
+            'data'    => $this->payrollService->preview($validated['period'], $validated['run_date'] ?? null),
         ]);
     }
 
@@ -70,9 +72,16 @@ class PayrollRunController extends Controller
     {
         $run = $this->payrollService->run($request->validated(), $request->user()->id);
 
+        $totalDeduction = round((float) $run->lines->sum('purchases_deduction'), 2);
+        $message = 'تم ترحيل رواتب شهر ' . $run->period_label . ' بنجاح.';
+
+        if ($totalDeduction > 0) {
+            $message .= ' وتم خصم مشتريات الموظفين بإجمالي ' . number_format($totalDeduction, 2) . '.';
+        }
+
         return response()->json([
             'success' => true,
-            'message' => 'تم ترحيل رواتب شهر ' . $run->period_label . ' بنجاح.',
+            'message' => $message,
             'data'    => new PayrollRunResource($run),
         ], 201);
     }

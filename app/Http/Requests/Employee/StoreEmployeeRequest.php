@@ -34,6 +34,24 @@ class StoreEmployeeRequest extends FormRequest
             'opening_balance_side' => ['nullable', Rule::in(['credit', 'debit'])],
             'is_active'            => ['sometimes', 'boolean'],
             'notes'                => ['nullable', 'string', 'max:1000'],
+
+            // الشراء على حساب الموظف: ربط عميل موجود أو إنشاء عميل تلقائياً باسم الموظف
+            'customer_id'            => [
+                'nullable',
+                'integer',
+                Rule::exists('customers', 'id')->whereNull('deleted_at'),
+                Rule::unique('employees', 'customer_id')->whereNull('deleted_at'),
+            ],
+            'create_customer'        => ['sometimes', 'boolean'],
+            'customer_price_list_id' => ['nullable', 'integer', Rule::exists('price_lists', 'id')->whereNull('deleted_at')],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'customer_id.unique' => 'هذا العميل مرتبط بموظف آخر؛ اختر عميلاً مختلفاً.',
+            'customer_id.exists' => 'العميل المختار غير موجود.',
         ];
     }
 
@@ -62,6 +80,10 @@ class StoreEmployeeRequest extends FormRequest
 
     public function attributes(): array
     {
-        return EmployeeCostCenterRule::attributes();
+        return array_merge(EmployeeCostCenterRule::attributes(), [
+            'customer_id'            => 'العميل المرتبط للمشتريات',
+            'create_customer'        => 'إنشاء عميل للمشتريات',
+            'customer_price_list_id' => 'قائمة أسعار الموظف',
+        ]);
     }
 }
