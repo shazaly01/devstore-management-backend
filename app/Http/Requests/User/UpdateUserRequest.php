@@ -60,10 +60,23 @@ class UpdateUserRequest extends FormRequest
             'treasury_id'             => 'nullable|exists:treasuries,id',
             'bank_id'                 => 'nullable|exists:banks,id',
             'cost_center_id'          => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
-            'sales_representative_id' => ['nullable', 'integer', Rule::exists('sales_representatives', 'id')->whereNull('deleted_at')],
+            'sales_representative_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('sales_representatives', 'id')->whereNull('deleted_at'),
+                // مستخدم واحد فقط لكل مندوب لضمان وضوح المسؤولية عن المسودات والنقد المحصّل
+                Rule::unique('users', 'sales_representative_id')->whereNull('deleted_at')->ignore($userId),
+            ],
 
             // ضبط التحكم بالمخزون
             'stock_control'  => 'nullable|boolean',
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'sales_representative_id.unique' => 'هذا المندوب مرتبط بمستخدم آخر بالفعل. لكل مندوب حساب مستخدم واحد فقط.',
         ];
     }
 

@@ -150,6 +150,37 @@ class VoucherPolicy
     }
 
     /**
+     * إنشاء مسودة تحصيل من بوابة المندوب
+     */
+    public function createAsRepresentative(User $user): bool
+    {
+        return $user->hasPermissionTo('rep_portal.receipt_draft')
+            && !empty($user->sales_representative_id);
+    }
+
+    /**
+     * عرض سند من بوابة المندوب: سندات القبض المسندة لمندوب المستخدم فقط
+     */
+    public function viewAsRepresentative(User $user, Voucher $voucher): bool
+    {
+        return $user->hasPermissionTo('rep_portal.access')
+            && !empty($user->sales_representative_id)
+            && $voucher->voucher_type === 'receipt'
+            && (int) $voucher->sales_representative_id === (int) $user->sales_representative_id;
+    }
+
+    /**
+     * تعديل أو حذف مسودة تحصيل من بوابة المندوب: مسوداته المرسلة من التطبيق فقط وقبل تأكيد المحاسب
+     */
+    public function manageAsRepresentative(User $user, Voucher $voucher): bool
+    {
+        return $user->hasPermissionTo('rep_portal.receipt_draft')
+            && $this->viewAsRepresentative($user, $voucher)
+            && $voucher->isDraft()
+            && $voucher->source === Voucher::SOURCE_REP_APP;
+    }
+
+    /**
      * تحديد من يستطيع حذف السند مالياً وأرشفته (Soft Delete) حسب نوعه
      */
     public function delete(User $user, Voucher $voucher): bool

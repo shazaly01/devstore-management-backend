@@ -27,6 +27,10 @@ class VoucherResource extends JsonResource
             'voucher_type_lbl'   => $this->voucher_type === 'payment' ? 'سند صرف مالي' : 'سند قبض مالي',
             'status'             => $status,
             'status_lbl'         => $status === Voucher::STATUS_DRAFT ? 'مسودة' : 'مؤكد',
+            'source'             => $this->source ?? Voucher::SOURCE_WEB,
+            'source_lbl'         => ($this->source ?? Voucher::SOURCE_WEB) === Voucher::SOURCE_REP_APP ? 'تطبيق المندوب' : 'النظام',
+            'target_sale_id'     => $this->target_sale_id,
+            'target_sale_number' => $this->whenLoaded('targetSale', fn () => $this->targetSale?->invoice_number),
             'voucher_sequence'   => $this->voucher_sequence,
             'voucher_number'     => $this->voucher_number,
 

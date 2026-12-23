@@ -13,6 +13,7 @@ use App\Models\Setting;
 use App\Models\Store;
 use App\Models\User;
 use App\Services\SaleService;
+use App\Services\Sales\SellingPriceResolver;
 use App\Services\StoreUnitPolicyService;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\PendingActionStoreService;
@@ -887,20 +888,8 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
 
     protected function resolveSellingPrice(ItemUnit $itemUnit, ?int $priceListId): float
     {
-        if ($priceListId) {
-            $listPrice = $itemUnit->prices->first(fn ($p) => (int) $p->price_list_id === $priceListId && (float) $p->price > 0);
-            if ($listPrice) {
-                return round((float) $listPrice->price, 2);
-            }
-        }
-
-        if ((float) ($itemUnit->price ?? 0) > 0) {
-            return round((float) $itemUnit->price, 2);
-        }
-
-        $fallbackPrice = $itemUnit->prices->first(fn ($p) => (float) $p->price > 0);
-
-        return $fallbackPrice ? round((float) $fallbackPrice->price, 2) : 0.0;
+        // مصدر تسعير موحد مع تطبيق المندوب
+        return app(SellingPriceResolver::class)->resolve($itemUnit, $priceListId);
     }
 
     /**

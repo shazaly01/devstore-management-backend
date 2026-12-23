@@ -18,9 +18,15 @@ class Voucher extends Model
     public const STATUS_DRAFT = 'draft';
     public const STATUS_CONFIRMED = 'confirmed';
 
+    // مصدر إنشاء السند (الويب الافتراضي / تطبيق المندوب على الجوال)
+    public const SOURCE_WEB = 'web';
+    public const SOURCE_REP_APP = 'rep_app';
+
     protected $fillable = [
+        'uuid',
         'voucher_type',
         'status',
+        'source',
         'voucher_sequence',
         'voucher_number',
         'account_id',
@@ -30,6 +36,7 @@ class Voucher extends Model
         'commission_amount',
         'sub_ledger_type',
         'sub_ledger_id',
+        'target_sale_id',
         'payment_method',
         'fund_account_id',
         'treasury_id',
@@ -49,6 +56,7 @@ class Voucher extends Model
         'voucher_sequence'         => 'integer',
         'cost_center_id'           => 'integer',
         'sales_representative_id'  => 'integer',
+        'target_sale_id'           => 'integer',
         'commission_rate'          => 'float',
         'commission_amount'        => 'float',
         'amount'                   => 'float',
@@ -103,6 +111,14 @@ class Voucher extends Model
     public function salesRepresentative(): BelongsTo
     {
         return $this->belongsTo(SalesRepresentative::class, 'sales_representative_id');
+    }
+
+    /**
+     * الفاتورة المستهدفة بالتحصيل (تُسدَّد أقساطها هي فقط عند تأكيد السند)
+     */
+    public function targetSale(): BelongsTo
+    {
+        return $this->belongsTo(Sale::class, 'target_sale_id');
     }
 
     /**

@@ -83,6 +83,36 @@ class SalePolicy
     }
 
 
+    /**
+     * إرسال مسودة فاتورة من بوابة المندوب: يشترط ربط المستخدم بمندوب
+     */
+    public function createAsRepresentative(User $user): bool
+    {
+        return $user->hasPermissionTo('rep_portal.sale_draft')
+            && !empty($user->sales_representative_id);
+    }
+
+    /**
+     * عرض فاتورة من بوابة المندوب: فواتير مبيعات مندوب المستخدم فقط
+     */
+    public function viewAsRepresentative(User $user, Sale $sale): bool
+    {
+        return $user->hasPermissionTo('rep_portal.access')
+            && !empty($user->sales_representative_id)
+            && (int) $sale->sales_representative_id === (int) $user->sales_representative_id;
+    }
+
+    /**
+     * تعديل أو حذف مسودة من بوابة المندوب: مسوداته المرسلة من التطبيق فقط وقبل اعتمادها
+     */
+    public function manageAsRepresentative(User $user, Sale $sale): bool
+    {
+        return $user->hasPermissionTo('rep_portal.sale_draft')
+            && $this->viewAsRepresentative($user, $sale)
+            && $sale->isDraft()
+            && $sale->source === Sale::SOURCE_REP_APP;
+    }
+
     public function swapRawMaterials(User $user, Sale $sale): bool
     {
         return $user->hasPermissionTo('sale.swap_raw_materials');

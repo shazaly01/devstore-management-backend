@@ -360,6 +360,36 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // -------------------------------------------------------------
 
+    // 10ب. بوابة المندوب على الجوال (معزولة: المندوب يُستنتج من المستخدم المسجّل ولا يُقبل من المدخلات)
+    Route::prefix('rep')
+        ->name('rep.')
+        ->middleware(['can:rep_portal.access', \App\Http\Middleware\EnsureActiveSalesRepresentative::class])
+        ->group(function () {
+            Route::get('summary', [\App\Http\Controllers\Api\RepPortal\RepDashboardController::class, 'summary'])->name('summary');
+            Route::get('statement', [\App\Http\Controllers\Api\RepPortal\RepDashboardController::class, 'statement'])->name('statement');
+            Route::get('customers', [\App\Http\Controllers\Api\RepPortal\RepCustomerController::class, 'index'])->name('customers.index');
+            Route::get('customers/{customer}', [\App\Http\Controllers\Api\RepPortal\RepCustomerController::class, 'show'])->name('customers.show');
+            Route::get('customers/{customer}/statement', [\App\Http\Controllers\Api\RepPortal\RepCustomerController::class, 'statement'])->name('customers.statement');
+
+            // تحصيلات المندوب (مسودات بانتظار تأكيد المحاسب)
+            Route::get('receipts', [\App\Http\Controllers\Api\RepPortal\RepReceiptController::class, 'index'])->name('receipts.index');
+            Route::post('receipts', [\App\Http\Controllers\Api\RepPortal\RepReceiptController::class, 'store'])->name('receipts.store');
+            Route::get('receipts/{voucher}', [\App\Http\Controllers\Api\RepPortal\RepReceiptController::class, 'show'])->name('receipts.show');
+            Route::put('receipts/{voucher}', [\App\Http\Controllers\Api\RepPortal\RepReceiptController::class, 'update'])->name('receipts.update');
+            Route::delete('receipts/{voucher}', [\App\Http\Controllers\Api\RepPortal\RepReceiptController::class, 'destroy'])->name('receipts.destroy');
+
+            // طلبات المندوب (مسودات فواتير بانتظار اعتماد مسؤول المبيعات)
+            Route::get('items', [\App\Http\Controllers\Api\RepPortal\RepSaleController::class, 'items'])->name('items.index');
+            Route::get('sales', [\App\Http\Controllers\Api\RepPortal\RepSaleController::class, 'index'])->name('sales.index');
+            Route::post('sales/preview', [\App\Http\Controllers\Api\RepPortal\RepSaleController::class, 'preview'])->name('sales.preview');
+            Route::post('sales', [\App\Http\Controllers\Api\RepPortal\RepSaleController::class, 'store'])->name('sales.store');
+            Route::get('sales/{sale}', [\App\Http\Controllers\Api\RepPortal\RepSaleController::class, 'show'])->name('sales.show');
+            Route::put('sales/{sale}', [\App\Http\Controllers\Api\RepPortal\RepSaleController::class, 'update'])->name('sales.update');
+            Route::delete('sales/{sale}', [\App\Http\Controllers\Api\RepPortal\RepSaleController::class, 'destroy'])->name('sales.destroy');
+        });
+
+    // -------------------------------------------------------------
+
     // 11. بيانات المستخدم الحالي وتسجيل الخروج
     Route::get('/user', function (Request $request) {
         $user = $request->user()->load(

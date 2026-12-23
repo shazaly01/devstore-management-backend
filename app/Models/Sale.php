@@ -25,6 +25,7 @@ class Sale extends Model
     public const STATUS_CONFIRMED = 'confirmed';
     public const SOURCE_WEB = 'web';
     public const SOURCE_WHATSAPP = 'whatsapp';
+    public const SOURCE_REP_APP = 'rep_app';
 
     protected $fillable = [
         'uuid',
@@ -157,6 +158,14 @@ class Sale extends Model
     {
         return $this->hasMany(SaleInstallment::class, 'sale_id')
             ->orderBy('installment_number');
+    }
+
+    /**
+     * سندات القبض المستهدفة لهذه الفاتورة تحديداً (تحصيلات المناديب المرتبطة بها)
+     */
+    public function targetedVouchers(): HasMany
+    {
+        return $this->hasMany(Voucher::class, 'target_sale_id');
     }
 
     /**

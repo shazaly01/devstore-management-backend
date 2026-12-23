@@ -99,7 +99,7 @@ class RoleController extends Controller
             ],
             'sales' => [
                 'display_name' => 'المبيعات والعملاء',
-                'groups'       => ['sale', 'installment', 'customer', 'sales_representative', 'pricing'],
+                'groups'       => ['sale', 'installment', 'customer', 'sales_representative', 'rep_portal', 'pricing'],
             ],
             'purchasing' => [
                 'display_name' => 'المشتريات والموردون',
@@ -140,6 +140,7 @@ class RoleController extends Controller
             'disassembly'          => 'تفكيك وتجزئة الأصناف',
             'customer'             => 'إدارة العملاء',
             'sales_representative' => 'إدارة المناديب',
+            'rep_portal'           => 'تطبيق المندوب (الجوال)',
             'supplier'             => 'إدارة الموردين',
             'employee'             => 'إدارة الموظفين',
             'account'              => 'شجرة الحسابات',
@@ -189,6 +190,9 @@ class RoleController extends Controller
             'reset'                 => 'تصفير البيانات',
             'collect'               => 'تحصيل قسط',
             'payroll'               => 'ترحيل وصرف الرواتب',
+            'access'                => 'دخول التطبيق وعرض العملاء والكشوف',
+            'sale_draft'            => 'إرسال مسودات الفواتير',
+            'receipt_draft'         => 'إرسال مسودات التحصيل',
         ];
 
         // خريطة عكسية سريعة لمعرفة الموديول التابع له كل groupKey

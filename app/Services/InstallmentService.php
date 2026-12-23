@@ -303,6 +303,13 @@ class InstallmentService
             ? Carbon::parse($voucher->voucher_date)->toDateString()
             : Carbon::today()->toDateString();
 
+        // سند مستهدف لفاتورة محددة (تحصيل المندوب): يُسدَّد من أقساط هذه الفاتورة فقط دون التوزيع على غيرها
+        if (!empty($voucher->target_sale_id)) {
+            $this->settleTargetSaleFromReceiptVoucher($voucher, $remainingToAllocate, $paymentDate);
+
+            return;
+        }
+
         $openInstallments = SaleInstallment::where('customer_id', (int) $voucher->sub_ledger_id)
             ->when($voucher->cost_center_id, fn ($q) => $q->whereHas('sale', fn ($sq) => $sq->where('cost_center_id', (int) $voucher->cost_center_id)))
             ->unpaid()
@@ -331,6 +338,58 @@ class InstallmentService
                 $voucher->notes
             );
 
+            $remainingToAllocate = round(max(0.0, $remainingToAllocate - $allocated), 2);
+        }
+    }
+
+    /**
+     * تسوية سند قبض مستهدف لفاتورة محددة: أقساط الفاتورة نفسها فقط (الأقدم استحقاقاً أولاً)،
+     * مع رفض أي مبلغ يتجاوز متبقيها حتى لا يختلط التحصيل بين الفواتير ويبقى تتبع التأخير دقيقاً.
+     * الفاتورة التي لا تملك جدول أقساط تبقى مرجعاً توضيحياً فقط (القيد يتم على رصيد العميل).
+     */
+    protected function settleTargetSaleFromReceiptVoucher(Voucher $voucher, float $amount, string $paymentDate): void
+    {
+        $sale = Sale::query()->whereKey((int) $voucher->target_sale_id)->first();
+
+        if (!$sale || (int) $sale->customer_id !== (int) $voucher->sub_ledger_id) {
+            throw ValidationException::withMessages([
+                'target_sale_id' => ['الفاتورة المستهدفة بالتحصيل غير موجودة أو لا تخص هذا العميل.'],
+            ]);
+        }
+
+        $saleInstallments = SaleInstallment::where('sale_id', $sale->id)
+            ->orderBy('due_date')
+            ->orderBy('installment_number')
+            ->lockForUpdate()
+            ->get();
+
+        if ($saleInstallments->isEmpty()) {
+            return;
+        }
+
+        $openInstallments = $saleInstallments->filter(
+            fn (SaleInstallment $installment) => in_array($installment->status, [SaleInstallment::STATUS_PENDING, SaleInstallment::STATUS_PARTIAL], true)
+                && (float) $installment->remaining_amount > 0.009
+        );
+        $openTotal = round((float) $openInstallments->sum('remaining_amount'), 2);
+
+        if (($amount - $openTotal) > 0.009) {
+            throw ValidationException::withMessages([
+                'amount' => [
+                    'المتبقي على الفاتورة رقم ' . $sale->invoice_number . ' الآن ' . number_format($openTotal, 2)
+                    . ' فقط، ومبلغ السند ' . number_format($amount, 2) . '. عدّل المبلغ أو الفاتورة قبل التأكيد.',
+                ],
+            ]);
+        }
+
+        $remainingToAllocate = $amount;
+        foreach ($openInstallments as $installment) {
+            if ($remainingToAllocate <= 0.009) {
+                break;
+            }
+
+            $allocated = round(min($remainingToAllocate, (float) $installment->remaining_amount), 2);
+            $this->applyPaymentToInstallment($installment, $voucher, $allocated, $paymentDate, $voucher->notes);
             $remainingToAllocate = round(max(0.0, $remainingToAllocate - $allocated), 2);
         }
     }
@@ -441,6 +500,22 @@ class InstallmentService
     }
 
     /**
+     * تحميل الفاتورة مع مجموع تحصيلات المناديب المستهدفة لها والتي لم يعتمدها المحاسب بعد،
+     * لتظهر شارة "تحصيل مندوب بانتظار الاعتماد" في شاشة السدادات والأقساط ومنع التحصيل المزدوج
+     *
+     * @return array<string, \Closure>
+     */
+    protected function saleWithPendingRepCollections(): array
+    {
+        return [
+            'sale' => fn ($q) => $q->withSum(
+                ['targetedVouchers as pending_rep_collection_amount' => fn ($vq) => $vq->draft()->where('voucher_type', 'receipt')],
+                'amount'
+            ),
+        ];
+    }
+
+    /**
      * جلب قائمة الأقساط مقسمة صفحات حسب التبويب والفلاتر (اليوم، المتأخرات، القادمة، المسددة جزئياً، المسددة، الكل)
      */
     public function getPaginatedInstallments(array $filters = [], int $perPage = 15): LengthAwarePaginator
@@ -448,7 +523,7 @@ class InstallmentService
         $today = Carbon::today()->toDateString();
         $tab = $filters['tab'] ?? 'today';
 
-        $query = SaleInstallment::with(['sale', 'customer', 'payments.voucher']);
+        $query = SaleInstallment::with(array_merge($this->saleWithPendingRepCollections(), ['customer', 'payments.voucher']));
 
         if (!empty($filters['customer_id'])) {
             $query->where('customer_id', (int) $filters['customer_id']);
@@ -600,7 +675,7 @@ class InstallmentService
         $todayStr = $today->toDateString();
         $weekEndStr = $today->copy()->addDays(7)->toDateString();
 
-        $query = SaleInstallment::with(['customer', 'sale', 'payments.voucher'])
+        $query = SaleInstallment::with(array_merge(['customer'], $this->saleWithPendingRepCollections(), ['payments.voucher']))
             ->unpaid()
             ->orderBy('due_date')
             ->orderBy('installment_number');
@@ -685,6 +760,7 @@ class InstallmentService
                     'status_label'     => $inst->status_label,
                     'is_overdue'       => $inst->is_overdue,
                     'overdue_days'     => $inst->overdue_days,
+                    'pending_rep_collection_amount' => round((float) ($inst->sale?->pending_rep_collection_amount ?? 0), 2),
                     'payments'         => $inst->payments->map(fn ($payment) => [
                         'id'             => $payment->id,
                         'voucher_id'     => $payment->voucher_id,

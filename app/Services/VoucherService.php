@@ -35,7 +35,7 @@ class VoucherService
      */
     public function getPaginatedVouchers(array $filters = [], int $perPage = 15)
     {
-        $relations = ['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'subLedger', 'user', 'confirmer', 'journalEntry'];
+        $relations = ['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'subLedger', 'user', 'confirmer', 'journalEntry', 'targetSale:id,invoice_number'];
 
         if (Setting::get('sales_enable_installments', false)) {
             $relations[] = 'installmentPayments.installment';
@@ -43,6 +43,9 @@ class VoucherService
         }
 
         return Voucher::with($relations)
+            ->when($filters['source'] ?? null, function ($query, $source) {
+                return $query->where('source', $source);
+            })
             ->when(array_key_exists('allowed_voucher_types', $filters), function ($query) use ($filters) {
                 $allowed = $filters['allowed_voucher_types'];
                 return empty($allowed)
@@ -298,7 +301,7 @@ class VoucherService
      */
     private function defaultRelations(): array
     {
-        $relations = ['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'subLedger', 'user', 'confirmer', 'journalEntry'];
+        $relations = ['account', 'costCenter', 'salesRepresentative', 'fundAccount', 'treasury', 'bank', 'subLedger', 'user', 'confirmer', 'journalEntry', 'targetSale:id,invoice_number'];
         if (Setting::get('sales_enable_installments', false)) {
             $relations[] = 'installmentPayments.installment';
             $relations[] = 'installmentPayments.sale';

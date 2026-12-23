@@ -18,6 +18,8 @@ class SaleInstallmentResource extends JsonResource
             'invoice_number'     => $this->sale->invoice_number ?? null,
             'invoice_date'       => $this->sale?->invoice_date?->format('Y-m-d'),
             'invoice_grand_total'=> $this->sale ? (float) $this->sale->grand_total : null,
+            // تحصيلات مناديب مستهدفة لفاتورة هذا القسط بانتظار اعتماد المحاسب (0 إن لم تُحمَّل)
+            'pending_rep_collection_amount' => round((float) ($this->sale?->pending_rep_collection_amount ?? 0), 2),
 
             'customer_id'        => $this->customer_id,
             'customer_name'      => $this->customer->name ?? null,

@@ -51,6 +51,11 @@ class PermissionSeeder extends Seeder
             // إدارة مناديب المبيعات والعمولات
             'sales_representative.view', 'sales_representative.create', 'sales_representative.update', 'sales_representative.delete',
 
+            // بوابة المندوب على الجوال (معزولة عن نقاط المبيعات والسندات العامة، والأسعار تُحتسب في الخادم)
+            'rep_portal.access',        // دخول تطبيق المندوب وقراءة عملائه وكشوفاته فقط
+            'rep_portal.sale_draft',    // إنشاء وتعديل مسودات فواتيره بانتظار اعتماد مسؤول المبيعات
+            'rep_portal.receipt_draft', // إنشاء وتعديل مسودات تحصيلاته بانتظار تأكيد المحاسب
+
             // إدارة بنود المصروفات التشغيلية
             'expense.view', 'expense.create', 'expense.update', 'expense.delete',
 
@@ -173,6 +178,15 @@ class PermissionSeeder extends Seeder
             ->pluck('name')
             ->all();
         $this->applyRolePermissionsSafely($auditorRole, $viewPermissions, $newlyCreatedPermissions);
+
+        // هـ. دور مندوب المبيعات (بوابة الجوال فقط دون أي صلاحية على الشاشات العامة)
+        $salesRepRole = Role::firstOrCreate(['name' => 'Sales Representative', 'guard_name' => $guardName]);
+        $salesRepPermissions = [
+            'rep_portal.access',
+            'rep_portal.sale_draft',
+            'rep_portal.receipt_draft',
+        ];
+        $this->applyRolePermissionsSafely($salesRepRole, $salesRepPermissions, $newlyCreatedPermissions);
 
         app()[PermissionRegistrar::class]->forgetCachedPermissions();
     }
