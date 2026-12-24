@@ -1,1 +1,0 @@
-import{N as r}from"./index-m4ykUeQA.js";const t="/vouchers",u={get(e=1,n={}){return r.get(t,{params:{page:e,...n}})},find(e){return r.get(`${t}/${e}`)},create(e){return r.post(t,e)},update(e,n){return r.put(`${t}/${e}`,n)},delete(e){return r.delete(`${t}/${e}`)},confirm(e){return r.post(`${t}/${e}/confirm`)}};export{u as v};
