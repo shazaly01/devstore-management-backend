@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\Reports;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
+use App\Models\Category;
 use App\Models\Item;
 use App\Models\ItemBatch;
 use App\Models\ItemStock;
@@ -53,10 +54,17 @@ class InventoryReportController extends Controller
             $query->where('store_id', $effectiveStoreId);
         }
 
-        // فلترة مخصصة حسب تصنيف الأصناف
+        // فلترة شجرية حسب التصنيف (تشمل التصنيف المحدد وكافة التصنيفات الفرعية تحته)
         if ($request->filled('category_id')) {
-            $query->whereHas('item', function ($q) use ($request) {
-                $q->where('category_id', $request->category_id);
+            $categoryId = (int) $request->category_id;
+            $categoryPath = Category::find($categoryId)?->path;
+
+            $query->whereHas('item', function ($q) use ($categoryId, $categoryPath) {
+                if (!empty($categoryPath)) {
+                    $q->whereHas('category', fn ($qc) => $qc->where('path', 'like', $categoryPath . '%'));
+                } else {
+                    $q->where('category_id', $categoryId);
+                }
             });
         }
 
@@ -73,12 +81,16 @@ class InventoryReportController extends Controller
 
         $stocks = $query->get();
         $unitPolicy = app(StoreUnitPolicyService::class);
+        $categoryPaths = $this->buildCategoryFullPaths();
 
-        $reportData = $stocks->map(function ($stock) use ($batchesEnabled, $blockExpired, $warningDays, $today, $unitPolicy) {
+        $reportData = $stocks->map(function ($stock) use ($batchesEnabled, $blockExpired, $warningDays, $today, $unitPolicy, $categoryPaths) {
             $item = $stock->item;
             if (!$item) {
                 return null;
             }
+
+            // التصنيف المحذوف أو غير المحدد يُعامل كصنف بدون تصنيف
+            $category = $item->category_id ? ($categoryPaths[$item->category_id] ?? null) : null;
 
             $baseQty = (float) $stock->current_quantity;
             $units = $item->units ?? collect();
@@ -176,6 +188,9 @@ class InventoryReportController extends Controller
                 'store_wholesale_only'    => (bool) ($stock->store?->wholesale_only ?? false),
                 'item_id'                 => $item->id,
                 'item_name'               => $item->name,
+                'category_id'             => $category['id'] ?? null,
+                'category_name'           => $category['name'] ?? null,
+                'category_full_path'      => $category['full_path'] ?? null,
                 'uses_batch_tracking'     => $usesBatchTracking,
                 'current_quantity_base'   => $baseQty,
                 'display_quantity'        => $display['quantity'],
@@ -246,6 +261,37 @@ class InventoryReportController extends Controller
             ],
             'data'    => $reportData
         ]);
+    }
+
+    /**
+     * بناء المسار النصي الكامل لكل تصنيف (مثال: مواد غذائية > عصائر) باستعلام واحد مهما بلغ عمق الشجرة
+     *
+     * @return array<int, array{id: int, name: string, full_path: string}>
+     */
+    private function buildCategoryFullPaths(): array
+    {
+        $categories = Category::query()->get(['id', 'parent_id', 'name'])->keyBy('id');
+        $result = [];
+
+        foreach ($categories as $category) {
+            $names = [];
+            $visited = [];
+            $current = $category;
+
+            while ($current && !isset($visited[$current->id])) {
+                $visited[$current->id] = true;
+                array_unshift($names, $current->name);
+                $current = $current->parent_id ? $categories->get($current->parent_id) : null;
+            }
+
+            $result[$category->id] = [
+                'id'        => $category->id,
+                'name'      => $category->name,
+                'full_path' => implode(' > ', $names),
+            ];
+        }
+
+        return $result;
     }
 
     /**
