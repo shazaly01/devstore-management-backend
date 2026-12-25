@@ -9,6 +9,7 @@ use App\Http\Requests\Category\UpdateCategoryRequest;
 use App\Http\Resources\Api\CategoryResource;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Facades\DB;
 
 class CategoryController extends Controller
 {
@@ -62,7 +63,8 @@ class CategoryController extends Controller
      */
     public function update(UpdateCategoryRequest $request, Category $category): JsonResponse
     {
-        $category->update($request->validated());
+        // نقل التصنيف وتحديث مسارات فروعه عملية واحدة: تكتمل كلها أو تُلغى كلها
+        DB::transaction(fn () => $category->update($request->validated()));
 
         return response()->json([
             'success' => true,

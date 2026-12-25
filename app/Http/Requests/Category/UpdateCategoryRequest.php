@@ -2,7 +2,9 @@
 
 namespace App\Http\Requests\Category;
 
+use App\Models\Category;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Validator;
 
 class UpdateCategoryRequest extends FormRequest
 {
@@ -23,6 +25,25 @@ class UpdateCategoryRequest extends FormRequest
                 'not_in:' . $categoryId
             ],
             'name'      => ['required', 'string', 'max:191', 'unique:categories,name,' . $categoryId],
+        ];
+    }
+
+    /**
+     * منع نقل التصنيف تحت أحد فروعه حتى لا تتكون حلقة مغلقة في الشجرة
+     */
+    public function after(): array
+    {
+        return [
+            function (Validator $validator) {
+                $category = $this->route('category');
+                if ($validator->errors()->has('parent_id') || !$this->filled('parent_id') || !$category instanceof Category) {
+                    return;
+                }
+
+                if (in_array((int) $this->input('parent_id'), $category->getSelfAndDescendantIds(), true)) {
+                    $validator->errors()->add('parent_id', 'لا يمكن نقل التصنيف ليكون تابعاً لأحد فروعه.');
+                }
+            },
         ];
     }
 

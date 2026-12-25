@@ -44,7 +44,7 @@ class Category extends Model
     }
 
     /**
-     * دالة داخلية لتحديث المسار الشجري الذكي (Materialized Path)
+     * دالة داخلية لتحديث المسار الشجري الذكي (Materialized Path) للتصنيف وجميع فروعه
      */
     public function updatePath(): void
     {
@@ -57,6 +57,60 @@ class Category extends Model
 
         // حفظ المسار بدون تشغيل الأحداث (Events) لتفادي الدوران اللانهائي
         $this->saveQuietly();
+
+        $this->updateDescendantPaths();
+    }
+
+    /**
+     * إعادة بناء مسارات الفروع بكل مستوياتها (بما فيها المحذوفة مؤقتاً) لأن مسار كل فرع يبدأ بمسار أبيه
+     */
+    private function updateDescendantPaths(): void
+    {
+        $descendantIds = array_slice($this->getSelfAndDescendantIds(), 1);
+        if (empty($descendantIds)) {
+            return;
+        }
+
+        $descendants = self::withTrashed()->whereKey($descendantIds)->get(['id', 'parent_id', 'path'])->keyBy('id');
+        $paths = [(int) $this->id => $this->path];
+
+        // المعرفات مرتبة من الأعلى للأسفل، فيكون مسار الأب محسوباً دائماً قبل أبنائه
+        foreach ($descendantIds as $id) {
+            $descendant = $descendants->get($id);
+            $paths[$id] = $paths[(int) $descendant->parent_id] . $id . '/';
+
+            if ($descendant->path !== $paths[$id]) {
+                self::withTrashed()->whereKey($id)->update(['path' => $paths[$id]]);
+            }
+        }
+    }
+
+    /**
+     * إرجاع معرف هذا التصنيف ومعرفات جميع فروعه مستوى بعد مستوى، اعتماداً على parent_id وليس على المسار
+     *
+     * @return array<int, int>
+     */
+    public function getSelfAndDescendantIds(): array
+    {
+        $childrenByParent = self::withTrashed()
+            ->whereNotNull('parent_id')
+            ->get(['id', 'parent_id'])
+            ->groupBy('parent_id');
+
+        $visited = [(int) $this->id => true];
+        $queue = [(int) $this->id];
+
+        for ($i = 0; $i < count($queue); $i++) {
+            foreach ($childrenByParent->get($queue[$i], collect()) as $child) {
+                $childId = (int) $child->id;
+                if (!isset($visited[$childId])) {
+                    $visited[$childId] = true;
+                    $queue[] = $childId;
+                }
+            }
+        }
+
+        return $queue;
     }
 
     /**
