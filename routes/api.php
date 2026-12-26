@@ -332,29 +332,42 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::prefix('reports')->group(function () {
 
         // أ. تقارير المخازن والمستودعات اللوجستية التفصيلية
-        Route::get('inventory/current-stock', [InventoryReportController::class, 'currentStock']);
-        Route::get('inventory/stock-card/items', [InventoryReportController::class, 'searchStockCardItems']);
-        Route::get('inventory/stock-card', [InventoryReportController::class, 'stockCard']);
-        Route::get('inventory/valuation', [InventoryReportController::class, 'stockValuation']);
-        Route::get('inventory/adjustments-summary', [InventoryReportController::class, 'adjustmentsSummary']);
+        Route::get('inventory/current-stock', [InventoryReportController::class, 'currentStock'])
+            ->middleware('can:report.current_stock');
+        Route::get('inventory/stock-card/items', [InventoryReportController::class, 'searchStockCardItems'])
+            ->middleware('can:report.stock_card');
+        Route::get('inventory/stock-card', [InventoryReportController::class, 'stockCard'])
+            ->middleware('can:report.stock_card');
+        Route::get('inventory/valuation', [InventoryReportController::class, 'stockValuation'])
+            ->middleware('can:report.stock_valuation');
+        Route::get('inventory/adjustments-summary', [InventoryReportController::class, 'adjustmentsSummary'])
+            ->middleware('can:report.adjustments_summary');
 
         // ب. التقارير الماليّة والمحاسبيّة الحركية والقوائم الختامية
-        Route::get('financial/account-ledger', [FinancialReportController::class, 'accountLedger']);
-        Route::get('financial/sub-ledger', [FinancialReportController::class, 'subLedgerStatement']);
-        Route::get('financial/sub-ledger-summary', [FinancialReportController::class, 'subLedgerSummary']);
-        Route::get('financial/trial-balance', [FinancialReportController::class, 'trialBalance']);
-        Route::get('financial/income-statement', [FinancialReportController::class, 'incomeStatement']);
-        Route::get('financial/profit-and-loss', [FinancialReportController::class, 'profitAndLoss']);
-        Route::get('financial/balance-sheet', [FinancialReportController::class, 'balanceSheet']);
-        Route::get('financial/cash-flow', [FinancialReportController::class, 'cashFlow']);
+        Route::get('financial/account-ledger', [FinancialReportController::class, 'accountLedger'])
+            ->middleware('can:report.account_statement');
+        Route::get('financial/sub-ledger', [FinancialReportController::class, 'subLedgerStatement'])
+            ->middleware('can:report.sub_ledger');
+        Route::get('financial/sub-ledger-summary', [FinancialReportController::class, 'subLedgerSummary'])
+            ->middleware('can:report.sub_ledger_summary');
+        Route::get('financial/trial-balance', [FinancialReportController::class, 'trialBalance'])
+            ->middleware('can:report.trial_balance');
+        Route::get('financial/income-statement', [FinancialReportController::class, 'incomeStatement'])
+            ->middleware('can:report.income_statement');
+        Route::get('financial/profit-and-loss', [FinancialReportController::class, 'profitAndLoss'])
+            ->middleware('can:report.profit_and_loss');
+        Route::get('financial/balance-sheet', [FinancialReportController::class, 'balanceSheet'])
+            ->middleware('can:report.balance_sheet');
+        Route::get('financial/cash-flow', [FinancialReportController::class, 'cashFlow'])
+            ->middleware('can:report.cash_flow');
 
         // جـ. تقارير المبيعات وتحليل الأصناف والخدمات وأداء المناديب
         Route::get('sales/items-search', [SalesReportController::class, 'searchItems'])
-            ->middleware('can:report.financial');
+            ->middleware('can:report.item_sales');
         Route::get('sales/items-summary', [SalesReportController::class, 'itemsSummary'])
-            ->middleware('can:report.financial');
+            ->middleware('can:report.item_sales');
         Route::get('sales/representatives-performance', [SalesReportController::class, 'representativesPerformance'])
-            ->middleware('can:report.financial');
+            ->middleware('can:report.representatives');
 
     });
 

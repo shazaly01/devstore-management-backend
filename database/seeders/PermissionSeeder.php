@@ -112,12 +112,30 @@ class PermissionSeeder extends Seeder
             // إدارة مراكز التكلفة
             'cost_center.view', 'cost_center.create', 'cost_center.update', 'cost_center.delete',
 
-            // --- قسم التقارير الموحد المعزول ---
-            'report.financial',         // التقارير المالية الإدارية الحساسة (ميزانية، أرباح وخسائر)
-            'report.inventory',         // التقارير المخزنية الإدارية (تقييم المخزون)
-            'report.account_statement', // تقرير كشف الحساب الرئيسي للشجرة
-            'report.trial_balance',     // تقرير ميزان المراجعة
-            'report.sub_ledger',        // صلاحية كشف الحساب المساعد المفتوح للجميع
+            // --- قسم التقارير الموحد المعزول (لكل تقرير صلاحيته المستقلة) ---
+            // استعلامات الواتساب فقط (لا تفتح أي شاشة تقرير)
+            'report.financial',           // استعلامات الواتساب المالية (مبيعات، سيولة، مصروفات، مديونيات)
+            'report.inventory',           // استعلامات الواتساب المخزنية (أرصدة، نواقص، تشغيلات)
+
+            // تقارير المبيعات
+            'report.item_sales',          // مبيعات الأصناف
+            'report.representatives',     // أداء المناديب والعمولات
+
+            // تقارير المخازن
+            'report.current_stock',       // المخزون الحالي
+            'report.stock_card',          // كارت الصنف
+            'report.stock_valuation',     // تقييم المخزون
+            'report.adjustments_summary', // ملخص التسويات الجردية
+
+            // التقارير المالية والختامية
+            'report.account_statement',   // دفتر الأستاذ العام (كشف الحساب الرئيسي للشجرة)
+            'report.sub_ledger',          // كشف الحساب المساعد
+            'report.sub_ledger_summary',  // أرصدة الأستاذ المساعد
+            'report.trial_balance',       // ميزان المراجعة
+            'report.income_statement',    // قائمة الدخل
+            'report.profit_and_loss',     // حساب الأرباح والخسائر
+            'report.balance_sheet',       // قائمة المركز المالي
+            'report.cash_flow',           // قائمة التدفقات النقدية
 
             // النسخ الاحتياطي والإعدادات العامة
             'backup.view', 'backup.create', 'backup.delete', 'backup.download', 'backup.restore',

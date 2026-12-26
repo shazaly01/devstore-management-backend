@@ -69,7 +69,7 @@ class SaleDraftAndWhatsAppRoleTest extends TestCase
         foreach ([
             'user.view', 'user.create', 'user.update',
             'sale.view', 'sale.create', 'sale.update', 'sale.delete', 'sale.draft', 'sale.confirm',
-            'item.view', 'customer.view', 'report.financial', 'dashboard.manager',
+            'item.view', 'customer.view', 'report.financial', 'report.item_sales', 'dashboard.manager',
         ] as $perm) {
             Permission::firstOrCreate(['name' => $perm, 'guard_name' => 'api']);
         }
@@ -322,7 +322,7 @@ class SaleDraftAndWhatsAppRoleTest extends TestCase
     public function test_draft_sale_is_isolated_from_dashboard_reports_daily_summary_and_whatsapp_queries(): void
     {
         $accountant = $this->makeUserWithPermissions([
-            'sale.view', 'sale.draft', 'sale.confirm', 'report.financial', 'dashboard.manager',
+            'sale.view', 'sale.draft', 'sale.confirm', 'report.financial', 'report.item_sales', 'dashboard.manager',
         ]);
         Sanctum::actingAs($accountant);
 
