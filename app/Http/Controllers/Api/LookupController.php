@@ -143,7 +143,12 @@ class LookupController extends Controller
         $this->authorizeLookup($request, ['customer.view']);
 
         $customers = Customer::query()
-            ->with(['priceList', 'salesRepresentative'])
+            ->with([
+                'priceList',
+                'salesRepresentative',
+                // الموظف النشط فقط: غير النشط لا يدخل ترحيل الرواتب فلا تُخصم مشترياته
+                'employee' => fn ($q) => $q->active()->select(['id', 'name', 'customer_id']),
+            ])
             ->when(
                 $request->filled('sales_representative_id'),
                 fn ($q) => $q->where('sales_representative_id', $request->input('sales_representative_id'))

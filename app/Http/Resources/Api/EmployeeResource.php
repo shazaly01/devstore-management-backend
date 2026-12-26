@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api;
 
+use App\Models\PayrollRun;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -16,6 +17,10 @@ class EmployeeResource extends JsonResource
     {
         $currentBalance = round((float) $this->current_balance, 2);
         $openingBalance = round((float) $this->opening_balance, 2);
+        $salaryPeriod = now()->format('Y-m');
+        $salaryDue = $this->is_active && !$this->isPeriodPosted($request, $salaryPeriod)
+            ? round((float) $this->basic_salary, 2)
+            : 0.00;
 
         return [
             'id'              => $this->id,
@@ -54,9 +59,12 @@ class EmployeeResource extends JsonResource
                     'current_balance' => round((float) $this->customer->current_balance, 2),
                 ] : null;
             }),
-            // مشتريات بانتظار الخصم والرصيد المتوقع للموظف بعد خصمها في الترحيل القادم
+            // راتب الشهر الحالي الذي لم يُرحَّل بعد (صفر إذا رُحّل الشهر لأنه أصبح ضمن الرصيد)
+            'salary_period'     => $salaryPeriod,
+            'salary_due'        => $salaryDue,
+            // مشتريات بانتظار الخصم والصافي المتوقع للموظف بعد إضافة راتبه وخصمها في الترحيل القادم
             'pending_purchases' => $this->whenLoaded('customer', fn () => $this->pendingPurchasesAmount()),
-            'expected_balance'  => $this->whenLoaded('customer', fn () => round($currentBalance - $this->pendingPurchasesAmount(), 2)),
+            'expected_balance'  => $this->whenLoaded('customer', fn () => $this->netAfterPayroll($salaryDue, $this->pendingPurchasesAmount())),
             'account'         => $this->whenLoaded('account', function () {
                 return [
                     'id'              => $this->account->id,
@@ -70,6 +78,20 @@ class EmployeeResource extends JsonResource
             'created_at'      => $this->created_at ? $this->created_at->toISOString() : null,
             'updated_at'      => $this->updated_at ? $this->updated_at->toISOString() : null,
         ];
+    }
+
+    /**
+     * هل رُحّلت رواتب الشهر؟ تُحفظ النتيجة على الطلب حتى لا يتكرر الاستعلام لكل موظف في القائمة
+     */
+    protected function isPeriodPosted(Request $request, string $period): bool
+    {
+        $key = "payroll_period_posted_{$period}";
+
+        if (!$request->attributes->has($key)) {
+            $request->attributes->set($key, PayrollRun::where('period', $period)->exists());
+        }
+
+        return $request->attributes->get($key);
     }
 
     /**

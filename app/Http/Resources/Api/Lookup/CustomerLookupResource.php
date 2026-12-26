@@ -22,6 +22,9 @@ class CustomerLookupResource extends JsonResource
             'price_list_id'           => $this->price_list_id,
             'sales_representative_id' => $this->sales_representative_id,
 
+            // اسم الموظف المرتبط بهذا العميل (إن وجد) لتوضيح أن الآجل سيُخصم من راتبه، بدون راتب أو رصيد
+            'employee_name'           => $this->whenLoaded('employee', fn () => $this->employee?->name),
+
             'sales_representative'    => $this->whenLoaded('salesRepresentative', function () {
                 return $this->salesRepresentative ? [
                     'id'        => $this->salesRepresentative->id,

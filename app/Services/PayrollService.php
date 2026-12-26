@@ -46,7 +46,7 @@ class PayrollService
             ->with(['costCenter:id,name', 'customer:id,name,current_balance'])
             ->orderBy('name')
             ->get()
-            ->map(function (Employee $employee) use ($asOfDate) {
+            ->map(function (Employee $employee) use ($asOfDate, $existingRun) {
                 $salary = round((float) $employee->basic_salary, 2);
                 $balance = round((float) $employee->current_balance, 2);
                 $purchasesDue = $employee->customer ? $this->purchasesDueAsOf($employee->customer, $asOfDate) : 0.00;
@@ -62,7 +62,10 @@ class PayrollService
                     'basic_salary'     => $salary,
                     'current_balance'  => $balance,
                     'purchases_due'    => $purchasesDue,
-                    'net_after_run'    => round($balance + $salary - $purchasesDue, 2),
+                    // الشهر المرحّل: راتبه وخصم مشترياته أصبحا ضمن الرصيد الحالي فلا يُحسبان مرة ثانية
+                    'net_after_run'    => $existingRun
+                        ? $employee->netAfterPayroll(0.00, 0.00)
+                        : $employee->netAfterPayroll($salary, $purchasesDue),
                 ];
             })
             ->values();

@@ -288,7 +288,12 @@ class PayrollWorkflowTest extends TestCase
         $this->assertSame(700.0, (float) $employee->fresh()->current_balance);
         $this->assertSame(0.0, (float) $customer->fresh()->current_balance);
 
-        $entryLines = JournalEntryLine::where('journal_entry_id', $run->json('data.journal_entry_id'))->get();
+        // معاينة شهر مرحّل: الصافي هو الرصيد الحالي دون إضافة الراتب مرة ثانية
+        $postedPreview = $this->getJson('/api/payroll-runs/preview?period=2026-12&run_date=' . now()->toDateString())->assertOk();
+        $this->assertTrue($postedPreview->json('data.already_posted'));
+        $this->assertSame(700.0, (float) $postedPreview->json('data.employees.0.net_after_run'));
+
+        $entryLines =JournalEntryLine::where('journal_entry_id', $run->json('data.journal_entry_id'))->get();
         $this->assertSame(round((float) $entryLines->sum('debit'), 2), round((float) $entryLines->sum('credit'), 2));
 
         // إلغاء الترحيل يعيد المشتريات على العميل ويصفّر الموظف
@@ -363,14 +368,21 @@ class PayrollWorkflowTest extends TestCase
 
         $list = $this->getJson('/api/employees')->assertOk();
         $this->assertSame(250.0, (float) $list->json('data.0.pending_purchases'));
-        $this->assertSame(-250.0, (float) $list->json('data.0.expected_balance'));
+        $this->assertSame(1000.0, (float) $list->json('data.0.salary_due'));
+        $this->assertSame(750.0, (float) $list->json('data.0.expected_balance'));
 
         // ترحيل بتاريخ قبل يومين ثم مشتريات بعده: لا يبقى في القسم إلا ما بعد الخصم
         $runDate = now()->subDays(2)->toDateString();
         $payload = $this->runPayload([[$employee, 1000]]);
         $payload['run_date'] = $runDate;
+        $payload['period'] = now()->format('Y-m');
         $this->postJson('/api/payroll-runs', $payload)->assertCreated();
         $this->postCustomerPurchase($customer, 40, now()->subDay()->toDateString());
+
+        // بعد ترحيل الشهر: الراتب أصبح ضمن الرصيد (750) فلا يُحسب مرتين، والباقي له 750 − 40
+        $posted = $this->getJson('/api/employees')->assertOk();
+        $this->assertSame(0.0, (float) $posted->json('data.0.salary_due'));
+        $this->assertSame(710.0, (float) $posted->json('data.0.expected_balance'));
 
         $after = $this->getJson("/api/employees/{$employee->id}/statement")->assertOk();
         $this->assertSame($runDate, $after->json('data.pending_purchases.since_date'));
@@ -378,6 +390,28 @@ class PayrollWorkflowTest extends TestCase
         $this->assertCount(1, $after->json('data.pending_purchases.lines'));
         $this->assertSame(40.0, (float) $after->json('data.pending_purchases.pending_amount'));
         $this->assertSame('purchases', $after->json('data.lines.1.kind'));
+    }
+
+    public function test_sales_customer_lookup_exposes_active_employee_name_only(): void
+    {
+        $employee = $this->createEmployee('أحمد', 1000);
+        $customer = $this->linkCustomer($employee);
+        $regular = Customer::create([
+            'name'            => 'عميل عادي',
+            'account_id'      => Account::where('code', Account::CODE_CUSTOMERS)->value('id'),
+            'opening_balance' => 0,
+            'current_balance' => 0,
+        ]);
+
+        $rows = collect($this->getJson('/api/lookups/customers')->assertOk()->json('data'))->keyBy('id');
+        $this->assertSame('أحمد', $rows[$customer->id]['employee_name']);
+        $this->assertNull($rows[$regular->id]['employee_name']);
+        $this->assertArrayNotHasKey('current_balance', $rows[$customer->id]);
+
+        // الموظف غير النشط لا يدخل ترحيل الرواتب، فلا تظهر رسالة الخصم من راتبه
+        $employee->update(['is_active' => false]);
+        $rows = collect($this->getJson('/api/lookups/customers')->assertOk()->json('data'))->keyBy('id');
+        $this->assertNull($rows[$customer->id]['employee_name']);
     }
 
     private function linkCustomer(Employee $employee): Customer

@@ -87,6 +87,15 @@ class Employee extends Model
     }
 
     /**
+     * الصافي المتوقع للموظف بعد ترحيل راتبه: رصيده الحالي + الراتب − مشترياته.
+     * المعادلة الوحيدة المعتمدة في معاينة الترحيل وقائمة الموظفين وكشف الحساب (موجب = له، سالب = عليه).
+     */
+    public function netAfterPayroll(float $salary, float $purchases): float
+    {
+        return round((float) $this->current_balance + $salary - $purchases, 2);
+    }
+
+    /**
      * فلترة الموظفين النشطين فقط
      */
     public function scopeActive($query)
