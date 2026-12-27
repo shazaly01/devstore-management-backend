@@ -83,6 +83,16 @@ class PriceRollbackService
                 }
             }
 
+            // الأسعار والتكاليف القديمة محسوبة على معامل الوحدة وقتها، فاستعادتها بعد تغييره تعطي تكلفة خاطئة
+            $currentFactors = ItemUnit::whereIn('id', $affectedUnitIds)->pluck('conversion_factor', 'id');
+            $factorChanged = $historyRecords->contains(fn ($history) => $history->conversion_factor !== null
+                && $currentFactors->has($history->item_unit_id)
+                && abs((float) $currentFactors->get($history->item_unit_id) - (float) $history->conversion_factor) > 0.0001);
+
+            if ($factorChanged) {
+                throw new Exception("لا يمكن التراجع عن الدفعة ({$mainBatch->batch_code}) لأن معامل تحويل إحدى الوحدات تغيّر، والأسعار القديمة محسوبة على المعامل السابق. عدّل الأسعار الحالية مباشرة من قائمة الأصناف.");
+            }
+
             $rollbackUuid = (string) Str::uuid();
             $rollbackBatchCode = 'RBK-' . date('Ymd') . '-' . strtoupper(Str::random(5));
             $now = now();
@@ -125,6 +135,7 @@ class PriceRollbackService
                             'new_cost'                   => (float) $history->old_cost,
                             'old_profit_margin'          => null,
                             'new_profit_margin'          => null,
+                            'conversion_factor'          => $currentFactors->get($history->item_unit_id),
                             'currency_id'                => $history->currency_id,
                             'exchange_rate'              => $history->exchange_rate,
                             'change_percentage'          => $currentPrice > 0
@@ -172,6 +183,7 @@ class PriceRollbackService
                             'new_cost'                   => $targetOldCost,
                             'old_profit_margin'          => $oldMarginForLog,
                             'new_profit_margin'          => $newMarginForLog,
+                            'conversion_factor'          => (float) $itemUnit->conversion_factor,
                             'currency_id'                => $history->currency_id,
                             'exchange_rate'              => $history->exchange_rate,
                             'change_percentage'          => $currentPrice > 0
@@ -184,10 +196,18 @@ class PriceRollbackService
                             'updated_at'                 => $now,
                         ];
 
-                        $itemUnit->update([
+                        $unitUpdates = [
                             'price' => $targetOldPrice,
                             'cost'  => $targetOldCost,
-                        ]);
+                        ];
+
+                        // الدفعات المرتبطة بعملة تغيّر سعر الصرف لا التكلفة الأجنبية، وما عداها تتبع فيه الأجنبية المحلية
+                        $currentCost = (float) $itemUnit->cost;
+                        if ($mainBatch->currency_id === null && $itemUnit->foreign_cost > 0 && $currentCost > 0 && abs($currentCost - $targetOldCost) > 0.00005) {
+                            $unitUpdates['foreign_cost'] = round((float) $itemUnit->foreign_cost * $targetOldCost / $currentCost, 4);
+                        }
+
+                        $itemUnit->update($unitUpdates);
 
                         $restoredCount++;
                     }

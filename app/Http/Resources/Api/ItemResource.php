@@ -130,6 +130,7 @@ class ItemResource extends JsonResource
                         ? $priceResolver->resolveForUser($itemUnit, $pricedUser)
                         : (float) $itemUnit->price,
                     'min_allowed_price' => $minAllowedPrice,
+                    ...(array_key_exists('is_used', $itemUnit->getAttributes()) ? ['is_used' => (bool) $itemUnit->is_used] : []),
 
                     // الباركودات اللانهائية التابعة لهذه الوحدة بالتحديد
                     'barcodes'          => $itemUnit->barcodes->pluck('barcode'),

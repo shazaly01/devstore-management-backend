@@ -118,7 +118,15 @@ class ItemController extends Controller
             };
         }
 
-        return new ItemResource($item->load($relations));
+        $item->load($relations);
+
+        // نافذة التسعير تحتاج معرفة الوحدات المستخدمة في مستندات لأن معاملها لا يتغير
+        if ($request->boolean('with_unit_usage')) {
+            $usedUnitIds = app(QuickItemPricingService::class)->usedUnitIds($item->units->modelKeys());
+            $item->units->each(fn ($unit) => $unit->setAttribute('is_used', in_array($unit->id, $usedUnitIds, true)));
+        }
+
+        return new ItemResource($item);
     }
 
     /**
@@ -140,13 +148,20 @@ class ItemController extends Controller
     }
 
     /**
-     * التعديل السريع لأسعار بيع الصنف فقط من قائمة الأصناف
+     * التعديل السريع لأسعار الصنف وتكلفته ومعاملات وحداته من قائمة الأصناف
      */
     public function updatePrices(UpdateItemPricesRequest $request, Item $item, QuickItemPricingService $pricingService): JsonResponse
     {
         $this->authorize('update', $item);
 
-        $updatedItem = $pricingService->update($item, $request->validated()['prices'], $request->user()->id);
+        $data = $request->validated();
+        $updatedItem = $pricingService->update(
+            $item,
+            $data['prices'] ?? [],
+            $request->user()->id,
+            $data['units'] ?? [],
+            isset($data['profit_margin']) ? (float) $data['profit_margin'] : null
+        );
 
         return response()->json([
             'status'  => true,
