@@ -3,6 +3,7 @@
 namespace App\Services\Sales;
 
 use App\Models\ItemUnit;
+use App\Models\User;
 
 /**
  * المصدر الموحد لسعر بيع وحدة الصنف لعميل معين في المسودات المبنية في الخادم
@@ -11,7 +12,20 @@ use App\Models\ItemUnit;
  */
 class SellingPriceResolver
 {
-    public function resolve(ItemUnit $itemUnit, ?int $priceListId): float
+    /**
+     * سعر البيع الذي يراه المستخدم: فئة السعر المرتبط بها أولاً ثم السعر الأساسي دون كشف أي فئة أخرى.
+     * والمستخدم غير المرتبط بفئة يبقى تسعيره حسب قائمة العميل كما هو.
+     */
+    public function resolveForUser(ItemUnit $itemUnit, ?User $user, ?int $customerPriceListId = null): float
+    {
+        $userPriceListId = $user?->scopedPriceListId();
+
+        return $userPriceListId
+            ? $this->resolve($itemUnit, $userPriceListId, false)
+            : $this->resolve($itemUnit, $customerPriceListId);
+    }
+
+    public function resolve(ItemUnit $itemUnit, ?int $priceListId, bool $allowOtherLists = true): float
     {
         $prices = $itemUnit->relationLoaded('prices') ? $itemUnit->prices : $itemUnit->prices()->get();
 
@@ -24,6 +38,10 @@ class SellingPriceResolver
 
         if ((float) ($itemUnit->price ?? 0) > 0) {
             return round((float) $itemUnit->price, 2);
+        }
+
+        if (!$allowOtherLists) {
+            return 0.0;
         }
 
         $fallbackPrice = $prices->first(fn ($p) => (float) $p->price > 0);

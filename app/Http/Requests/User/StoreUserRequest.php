@@ -51,6 +51,9 @@ class StoreUserRequest extends FormRequest
 
             // ضبط التحكم بالمخزون
             'stock_control'  => 'nullable|boolean',
+
+            // فئة سعر البيع الافتراضية (اختيارية)
+            'price_list_id'  => ['nullable', 'integer', Rule::exists('price_lists', 'id')->whereNull('deleted_at')],
         ];
     }
 

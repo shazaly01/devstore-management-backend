@@ -218,6 +218,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // جلب فئات الأسعار لتغذية مصفوفة الأصناف ديناميكياً
     Route::get('price-lists', [PriceListController::class, 'index']);
+    Route::apiResource('price-lists', PriceListController::class)->only(['store', 'update', 'destroy']);
 
     // 10. إدارة دليل الأصناف والخدمات والمواد الخام
     Route::post('items/refresh-stock', [ItemController::class, 'refreshStock'])->name('items.refresh_stock');
@@ -415,7 +416,7 @@ Route::middleware('auth:sanctum')->group(function () {
             'roles:id,name',
             'roles.permissions:id,name',
             'costCenter:id,code,name,is_active',
-            'store:id,name,is_active,wholesale_only',
+            'store:id,name,is_active,wholesale_only,default_to_largest_unit,barcode_invoice_enabled',
             'treasury:id,name,is_active',
             'bank:id,name,is_active'
         );

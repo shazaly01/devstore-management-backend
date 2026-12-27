@@ -21,6 +21,8 @@ class StoreResource extends JsonResource
             'is_active'      => (bool) $this->is_active,
             'wholesale_only' => (bool) $this->wholesale_only,
             'default_to_largest_unit' => (bool) $this->default_to_largest_unit,
+            'thermal_header_enabled' => (bool) ($this->thermal_header_enabled ?? true),
+            'barcode_invoice_enabled' => (bool) $this->barcode_invoice_enabled,
 
             // جلب تفاصيل الحساب المالي المرتبط بالمخزن في شجرة الحسابات مباشرة
             'account_id'     => $this->account_id,

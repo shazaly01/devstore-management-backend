@@ -26,6 +26,7 @@ class UserResource extends JsonResource
             'bank_id'                 => $this->bank_id,
             'cost_center_id'          => $this->cost_center_id,
             'sales_representative_id' => $this->sales_representative_id,
+            'price_list_id'           => $this->price_list_id,
             'stock_control'           => (bool) $this->stock_control,
             'created_at'              => $this->created_at?->toDateTimeString(),
 

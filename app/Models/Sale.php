@@ -65,6 +65,7 @@ class Sale extends Model
         'production_status',    // [إضافة]: الحالة التشغيلية الخاصة بفني الطباعة والورشة
         'sale_type',            // [إضافة جديدة]: نوع المبيعات لوجستياً (indoor / outdoor)
         'customer_name_text',   // [إضافة جديدة]: اسم العميل النصي الحر للطلبات الخارجية
+        'print_item_codes',     // طباعة باركود الصنف بدل اسمه في الفاتورة الحرارية
     ];
 
     protected $casts = [
@@ -93,6 +94,7 @@ class Sale extends Model
         'design_commission'    => 'float',
         'production_status'    => 'string',
         'sale_type'            => 'string',
+        'print_item_codes'     => 'boolean',
     ];
 
     protected static function boot()

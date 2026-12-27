@@ -81,7 +81,7 @@ class RepSaleDraftService
 
         return $this->itemService
             ->searchWithStock($filters, (int) $store->id)
-            ->through(fn (Item $item) => $this->describeItem($item, $store, $priceListId));
+            ->through(fn (Item $item) => $this->describeItem($item, $store, $user, $priceListId));
     }
 
     /**
@@ -204,7 +204,7 @@ class RepSaleDraftService
             }
 
             $quantity = round((float) $row['quantity'], 4);
-            $unitPrice = $this->priceResolver->resolve($itemUnit, $priceListId);
+            $unitPrice = $this->priceResolver->resolveForUser($itemUnit, $user, $priceListId);
             $lineTotal = round($quantity * $unitPrice, 2);
             $factor = (float) ($itemUnit->conversion_factor > 0 ? $itemUnit->conversion_factor : 1.0);
 
@@ -347,7 +347,7 @@ class RepSaleDraftService
      *
      * @return array<string, mixed>
      */
-    protected function describeItem(Item $item, Store $store, ?int $priceListId): array
+    protected function describeItem(Item $item, Store $store, User $user, ?int $priceListId): array
     {
         $units = $this->allowedUnits($item, $store);
         $defaultUnit = $this->defaultUnit($item, $store, $units);
@@ -362,14 +362,14 @@ class RepSaleDraftService
             'stock_label'      => $sellable !== null ? $this->unitPolicy->formatErrorStockLabel($store, $item, max(0.0, $sellable)) : null,
             'nearest_expiry'   => $this->nearestExpiry($item),
             'default_unit_id'  => $defaultUnit?->id,
-            'units'            => $units->map(function (ItemUnit $unit) use ($priceListId, $sellable) {
+            'units'            => $units->map(function (ItemUnit $unit) use ($user, $priceListId, $sellable) {
                 $factor = (float) ($unit->conversion_factor > 0 ? $unit->conversion_factor : 1.0);
 
                 return [
                     'id'                => (int) $unit->id,
                     'unit_name'         => (string) ($unit->unit?->name ?? 'وحدة'),
                     'conversion_factor' => $factor,
-                    'price'             => $this->priceResolver->resolve($unit, $priceListId),
+                    'price'             => $this->priceResolver->resolveForUser($unit, $user, $priceListId),
                     'available'         => $sellable !== null ? round(max(0.0, $sellable) / $factor, 2) : null,
                 ];
             })->values()->all(),

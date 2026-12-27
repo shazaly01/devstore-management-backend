@@ -7,6 +7,7 @@ use App\Models\ItemBatch;
 use App\Models\ItemUnit;
 use App\Models\Setting;
 use App\Models\User;
+use App\Services\Sales\SellingPriceResolver;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
 use App\Services\WhatsApp\WhatsAppCostCenterResolverService;
@@ -126,7 +127,7 @@ class ItemPriceInquiryHandler implements QueryHandlerInterface
                 $lines        = ['▫️ ' . $this->fmt->bold((string) $item->name)];
 
                 // 1. أسعار البيع فقط (ممنوع إظهار سعر التكلفة)
-                $priceLines = $this->formatSellingPrices($item);
+                $priceLines = $this->formatSellingPrices($item, $user);
                 if (count($priceLines) === 1) {
                     $lines[] = "السعر: {$priceLines[0]}";
                 } elseif (count($priceLines) > 1) {
@@ -200,17 +201,24 @@ class ItemPriceInquiryHandler implements QueryHandlerInterface
      *
      * @return array<int, string>
      */
-    protected function formatSellingPrices(Item $item): array
+    protected function formatSellingPrices(Item $item, ?User $user = null): array
     {
         $lines = [];
 
         foreach ($item->units as $itemUnit) {
             /** @var ItemUnit $itemUnit */
             $unitName     = $itemUnit->unit?->name ?? 'وحدة';
-            $defaultPrice = (float) ($itemUnit->price ?? 0);
+            $hasOwnList   = (bool) $user?->scopedPriceListId();
+            $defaultPrice = $hasOwnList
+                ? app(SellingPriceResolver::class)->resolveForUser($itemUnit, $user)
+                : (float) ($itemUnit->price ?? 0);
 
             if ($defaultPrice > 0) {
                 $lines[] = $this->fmt->bold($this->fmt->money($defaultPrice)) . " / {$unitName}";
+                continue;
+            }
+
+            if ($hasOwnList) {
                 continue;
             }
 

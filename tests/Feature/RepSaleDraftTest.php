@@ -139,6 +139,22 @@ class RepSaleDraftTest extends TestCase
         $this->repUser->assignRole(Role::where('name', 'Sales Representative')->where('guard_name', 'api')->firstOrFail());
     }
 
+    public function test_linked_price_list_of_the_rep_user_wins_over_the_customer_list(): void
+    {
+        $repList = PriceList::create(['name' => 'سعر المندوب', 'is_default' => false]);
+        ItemUnitPrice::create([
+            'item_id' => $this->item->id, 'item_unit_id' => $this->pieceUnit->id, 'price_list_id' => $repList->id,
+            'discount_percentage' => 0, 'price' => 90,
+        ]);
+        $this->repUser->update(['price_list_id' => $repList->id]);
+        Sanctum::actingAs($this->repUser->fresh(), ['*']);
+
+        $units = collect($this->getJson('/api/rep/items?customer_id=' . $this->customer->id . '&search=بنادول')
+            ->assertOk()->json('data.0.units'))->keyBy('id');
+        $this->assertEquals(90, $units[$this->pieceUnit->id]['price']);
+        $this->assertEquals(1000, $units[$this->boxUnit->id]['price']);
+    }
+
     public function test_catalog_suggests_largest_unit_when_store_prefers_it(): void
     {
         Sanctum::actingAs($this->repUser, ['*']);

@@ -107,7 +107,7 @@ class RoleController extends Controller
             ],
             'inventory' => [
                 'display_name' => 'المخازن والأصناف',
-                'groups'       => ['item', 'batch', 'category', 'unit', 'store', 'stock_transfer', 'opening_stock', 'stock_adjustment', 'disassembly'],
+                'groups'       => ['item', 'batch', 'category', 'unit', 'price_list', 'store', 'stock_transfer', 'opening_stock', 'stock_adjustment', 'disassembly'],
             ],
             'accounting' => [
                 'display_name' => 'المالية والمحاسبة',
@@ -133,6 +133,7 @@ class RoleController extends Controller
             'backup'           => 'النسخ الاحتياطي',
             'category'         => 'مجموعات الأصناف',
             'unit'             => 'وحدات القياس',
+            'price_list'       => 'فئات الأسعار',
             'store'            => 'المخازن والمستودعات',
             'stock_transfer'   => 'التحويل بين المخازن',
             'item'                 => 'دليل الأصناف والخدمات',

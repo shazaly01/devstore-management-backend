@@ -17,6 +17,8 @@ class User extends Authenticatable
 
     protected string $guard_name = 'api';
 
+    private ?bool $managesItemPrices = null;
+
     /**
      * The attributes that are mass assignable.
      *
@@ -34,6 +36,7 @@ class User extends Authenticatable
         'bank_id',
         'cost_center_id',
         'sales_representative_id',
+        'price_list_id',
         'stock_control',
     ];
 
@@ -108,6 +111,14 @@ class User extends Authenticatable
     }
 
     /**
+     * فئة سعر البيع الافتراضية للمستخدم (اختيارية)
+     */
+    public function priceList(): BelongsTo
+    {
+        return $this->belongsTo(PriceList::class, 'price_list_id');
+    }
+
+    /**
      * توحيد صيغة رقم هاتف الواتساب إلى أرقام دولية فقط بدون + أو 00
      */
     public static function normalizePhoneNumber(?string $raw): string
@@ -141,6 +152,27 @@ class User extends Authenticatable
     public function scopedStoreId(): ?int
     {
         return !empty($this->store_id) ? (int) $this->store_id : null;
+    }
+
+    /**
+     * إرجاع معرف فئة سعر البيع المرتبط بها المستخدم إن وُجدت
+     */
+    public function scopedPriceListId(): ?int
+    {
+        return !empty($this->price_list_id) ? (int) $this->price_list_id : null;
+    }
+
+    /**
+     * هل يعمل المستخدم على شاشات تكتب أسعار البيع؟ يحتاج هؤلاء للأسعار الأصلية كاملة
+     * حتى لا يُحفظ سعر فئته مكان السعر الأساسي للصنف.
+     */
+    public function managesItemPrices(): bool
+    {
+        return $this->managesItemPrices ??= $this->canAny([
+            'item.create', 'item.update',
+            'purchase.create', 'purchase.draft', 'purchase.confirm', 'purchase.update',
+            'pricing.bulk-reprice', 'pricing.rollback',
+        ]);
     }
 
     /**

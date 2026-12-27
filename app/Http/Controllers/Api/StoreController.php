@@ -59,6 +59,8 @@ class StoreController extends Controller
             'is_active'      => true,
             'wholesale_only' => (bool) ($validatedData['wholesale_only'] ?? false),
             'default_to_largest_unit' => (bool) ($validatedData['default_to_largest_unit'] ?? false),
+            'thermal_header_enabled' => (bool) ($validatedData['thermal_header_enabled'] ?? true),
+            'barcode_invoice_enabled' => (bool) ($validatedData['barcode_invoice_enabled'] ?? false),
         ]);
 
         // [تعديل]: جلب علاقة الحساب فوراً بعد الحفظ لتضمينها في الـ Resource الراجع للاستجابة الفورية في الواجهة

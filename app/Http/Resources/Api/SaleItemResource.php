@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api;
 
+use App\Services\Sales\SellingPriceResolver;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -19,12 +20,19 @@ class SaleItemResource extends JsonResource
         $batchNumber = $this->batch_number ?? $firstAllocation?->batch_number;
         $expiryDate = $this->expiry_date ?? $firstAllocation?->expiry_date;
 
+        // أسعار الوحدات البديلة عند تعديل الفاتورة بنفس سعر المستخدم في شاشة البيع
+        $pricedUser = $request->user()?->scopedPriceListId() ? $request->user() : null;
+        if ($pricedUser) {
+            $this->item?->units?->loadMissing('prices');
+        }
+
         return [
             'id'                  => $this->id,
             'sale_id'             => $this->sale_id,
             'item_id'             => $this->item_id,
             'item_name'           => $this->item->name ?? null,
             'item_code'           => $this->item->code ?? null,
+            'print_code'          => $this->item?->relationLoaded('barcodes') ? $this->printCode() : null,
             'item_type'           => $this->item->item_type ?? null,
             'uses_batch_tracking' => $this->item ? $this->item->usesBatchTracking() : false,
 
@@ -60,13 +68,15 @@ class SaleItemResource extends JsonResource
 
             // الأرصدة والوحدات المتاحة ديناميكياً لتحديث واجهة الكاشير التفاعلية
             'current_stock'       => (float) ($this->item?->stocks?->where('store_id', $this->sale?->store_id)->first()?->current_quantity ?? 0),
-            'available_units'     => $this->item?->units?->map(function ($itemUnit) {
+            'available_units'     => $this->item?->units?->map(function ($itemUnit) use ($pricedUser) {
                 return [
                     'id'                => $itemUnit->id,
                     'unit_id'           => $itemUnit->unit_id,
                     'unit_name'         => $itemUnit->unit?->name,
                     'conversion_factor' => (float) $itemUnit->conversion_factor,
-                    'price'             => (float) $itemUnit->price,
+                    'price'             => $pricedUser
+                        ? app(SellingPriceResolver::class)->resolveForUser($itemUnit, $pricedUser)
+                        : (float) $itemUnit->price,
                 ];
             }) ?? [],
         ];

@@ -68,6 +68,9 @@ class PermissionSeeder extends Seeder
             // إدارة وحدات القياس
             'unit.view', 'unit.create', 'unit.update', 'unit.delete',
 
+            // إدارة فئات أسعار البيع
+            'price_list.view', 'price_list.create', 'price_list.update', 'price_list.delete',
+
             // إدارة دليل الأصناف والخدمات والتشغيلات
             'item.view', 'item.create', 'item.update', 'item.delete',
             'batch.view',

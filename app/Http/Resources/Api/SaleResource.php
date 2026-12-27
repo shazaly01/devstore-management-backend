@@ -43,6 +43,11 @@ class SaleResource extends JsonResource
             $paymentParts[] = 'آجل';
         }
 
+        // أكواد الأصناف تُحمّل فقط للفواتير المعلّمة بالباركود، فلا يزيد أي استعلام على غيرها
+        if ($this->print_item_codes && $this->resource->relationLoaded('items')) {
+            $this->items->loadMissing('item.barcodes');
+        }
+
         $paymentSummaryLabel = !empty($paymentParts)
             ? implode(' + ', $paymentParts)
             : ($paymentTypeLabels[$this->payment_type] ?? $this->payment_type);
@@ -67,6 +72,10 @@ class SaleResource extends JsonResource
             // روابط الحسابات والقنوات اللوجستية والمالية
             'store_id'            => $this->store_id,
             'store_name'          => $this->store->name ?? null,
+
+            // إعدادات الفاتورة الحرارية: ترويسة مخزن الفاتورة، والباركود بدل اسم الصنف
+            'store_thermal_header_enabled' => (bool) ($this->store?->thermal_header_enabled ?? true),
+            'print_item_codes'    => (bool) $this->print_item_codes,
 
             'cost_center_id'      => $this->cost_center_id,
             'cost_center_name'    => $this->whenLoaded('costCenter', fn () => $this->costCenter?->name),

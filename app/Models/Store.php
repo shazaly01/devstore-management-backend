@@ -19,6 +19,8 @@ class Store extends Model
         'is_active',
         'wholesale_only',
         'default_to_largest_unit',
+        'thermal_header_enabled',
+        'barcode_invoice_enabled',
     ];
 
     protected $casts = [
@@ -26,6 +28,8 @@ class Store extends Model
         'is_active'      => 'boolean',
         'wholesale_only' => 'boolean',
         'default_to_largest_unit' => 'boolean',
+        'thermal_header_enabled' => 'boolean',
+        'barcode_invoice_enabled' => 'boolean',
     ];
 
     /**

@@ -20,6 +20,7 @@ class StoreLookupResource extends JsonResource
             'is_active'      => (bool) $this->is_active,
             'wholesale_only' => (bool) $this->wholesale_only,
             'default_to_largest_unit' => (bool) $this->default_to_largest_unit,
+            'barcode_invoice_enabled' => (bool) $this->barcode_invoice_enabled,
         ];
     }
 }

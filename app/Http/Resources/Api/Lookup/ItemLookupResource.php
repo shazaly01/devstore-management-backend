@@ -4,6 +4,7 @@ namespace App\Http\Resources\Api\Lookup;
 
 use App\Models\Setting;
 use App\Models\Store;
+use App\Services\Sales\SellingPriceResolver;
 use App\Services\StoreUnitPolicyService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -20,6 +21,10 @@ class ItemLookupResource extends JsonResource
     {
         $currentStoreId = $request->input('store_id');
         $minMargin = (float) $this->min_margin_percentage;
+
+        // المستخدم المرتبط بفئة سعر يستلم سعره وحده دون بقية الفئات
+        $pricedUser = $request->user()?->scopedPriceListId() ? $request->user() : null;
+        $priceResolver = app(SellingPriceResolver::class);
 
         $currentStockRow = $this->stocks->where('store_id', $currentStoreId)->first();
         $currentStock = (float) ($currentStockRow?->current_quantity ?? 0);
@@ -86,6 +91,8 @@ class ItemLookupResource extends JsonResource
             $sanitizedBatches = collect();
         }
 
+        $itemHasBarcode = $this->units->contains(fn ($itemUnit) => $itemUnit->barcodes->isNotEmpty());
+
         return [
             'id'                  => $this->id,
             'name'                => $this->name,
@@ -123,7 +130,7 @@ class ItemLookupResource extends JsonResource
                 });
             }),
 
-            'units'               => $this->units->map(function ($itemUnit) use ($minMargin) {
+            'units'               => $this->units->map(function ($itemUnit) use ($minMargin, $pricedUser, $priceResolver, $itemHasBarcode) {
                 $cost = (float) $itemUnit->cost;
                 $minAllowedPrice = round($cost * (1 + ($minMargin / 100)), 2);
 
@@ -132,12 +139,16 @@ class ItemLookupResource extends JsonResource
                     'unit_id'           => $itemUnit->unit_id,
                     'unit_name'         => $itemUnit->unit?->name,
                     'conversion_factor' => (float) $itemUnit->conversion_factor,
-                    'price'             => (float) $itemUnit->price,
+                    'price'             => $pricedUser
+                        ? $priceResolver->resolveForUser($itemUnit, $pricedUser)
+                        : (float) $itemUnit->price,
                     'min_allowed_price' => $minAllowedPrice,
 
                     'barcodes'          => $itemUnit->barcodes->pluck('barcode'),
+                    // على مستوى الصنف: تبقى صحيحة حتى لو استُبعدت الوحدة صاحبة الباركود في مخزن الجملة
+                    'item_has_barcode'  => $itemHasBarcode,
 
-                    'prices'            => $itemUnit->prices->map(function ($unitPrice) {
+                    'prices'            => $pricedUser ? [] : $itemUnit->prices->map(function ($unitPrice) {
                         return [
                             'id'                  => $unitPrice->id,
                             'price_list_id'       => $unitPrice->price_list_id,

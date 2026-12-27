@@ -38,4 +38,20 @@ class PriceList extends Model
     {
         return $this->hasMany(ItemUnitPrice::class, 'price_list_id');
     }
+
+    /**
+     * العملاء المعتمدة لهم هذه الفئة
+     */
+    public function customers(): HasMany
+    {
+        return $this->hasMany(Customer::class, 'price_list_id');
+    }
+
+    /**
+     * المستخدمون المرتبطون بهذه الفئة كسعر بيع افتراضي
+     */
+    public function users(): HasMany
+    {
+        return $this->hasMany(User::class, 'price_list_id');
+    }
 }

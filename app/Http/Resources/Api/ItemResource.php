@@ -4,6 +4,7 @@ namespace App\Http\Resources\Api;
 
 use App\Models\Setting;
 use App\Models\Store;
+use App\Services\Sales\SellingPriceResolver;
 use App\Services\StoreUnitPolicyService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -21,6 +22,11 @@ class ItemResource extends JsonResource
         // التقاط معرف المخزن الحالي المرسل من فلاتر الواجهة الأمامية
         $currentStoreId = $request->input('store_id');
         $minMargin = (float) $this->min_margin_percentage;
+
+        // المستخدم المرتبط بفئة سعر يستلم سعره وحده، إلا من يعمل على شاشات تحفظ أسعار الأصناف
+        $user = $request->user();
+        $pricedUser = $user?->scopedPriceListId() && !$user->managesItemPrices() ? $user : null;
+        $priceResolver = app(SellingPriceResolver::class);
 
         $currentStockRow = $this->stocks->where('store_id', $currentStoreId)->first();
         $currentStock = (float) ($currentStockRow?->current_quantity ?? 0);
@@ -109,7 +115,7 @@ class ItemResource extends JsonResource
             }),
 
             // تجميع الهيكل الشجري اللانهائي والمصفوفة السعرية بالكامل للفرونت إند
-            'units'                  => $this->units->map(function ($itemUnit) use ($minMargin) {
+            'units'                  => $this->units->map(function ($itemUnit) use ($minMargin, $pricedUser, $priceResolver) {
                 $cost = (float) $itemUnit->cost;
                 $minAllowedPrice = round($cost * (1 + ($minMargin / 100)), 2);
 
@@ -120,14 +126,16 @@ class ItemResource extends JsonResource
                     'conversion_factor' => (float) $itemUnit->conversion_factor,
                     'cost'              => $cost,
                     'foreign_cost'      => $itemUnit->foreign_cost !== null ? (float) $itemUnit->foreign_cost : null,
-                    'price'             => (float) $itemUnit->price,
+                    'price'             => $pricedUser
+                        ? $priceResolver->resolveForUser($itemUnit, $pricedUser)
+                        : (float) $itemUnit->price,
                     'min_allowed_price' => $minAllowedPrice,
 
                     // الباركودات اللانهائية التابعة لهذه الوحدة بالتحديد
                     'barcodes'          => $itemUnit->barcodes->pluck('barcode'),
 
                     // مصفوفة الأسعار والخصومات التابعة لهذه الوحدة (Pricing Matrix)
-                    'prices'            => $itemUnit->prices->map(function ($unitPrice) {
+                    'prices'            => $pricedUser ? [] : $itemUnit->prices->map(function ($unitPrice) {
                         return [
                             'id'                  => $unitPrice->id,
                             'price_list_id'       => $unitPrice->price_list_id,

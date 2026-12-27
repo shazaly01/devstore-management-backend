@@ -64,6 +64,18 @@ class SaleItem extends Model
     }
 
     /**
+     * الكود المطبوع بدل اسم الصنف: باركود الوحدة المباعة، ثم أي باركود للصنف، ثم رقم الصنف.
+     * لا يُرجع اسم الصنف أبداً حتى لا ينكشف في الفاتورة
+     */
+    public function printCode(): string
+    {
+        $barcodes = $this->item?->barcodes ?? collect();
+        $barcode = $barcodes->firstWhere('item_unit_id', $this->item_unit_id) ?? $barcodes->first();
+
+        return $barcode?->barcode ?: "صنف {$this->item_id}";
+    }
+
+    /**
      * ارتباط السطر بالتشغيلة المحددة يدوياً أو الأساسية (Batch)
      */
     public function batch(): BelongsTo

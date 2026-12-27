@@ -231,7 +231,7 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
                 }
             }
 
-            $unitPrice = $this->resolveSellingPrice($itemUnit, $customer->price_list_id);
+            $unitPrice = $this->resolveSellingPrice($itemUnit, $customer->price_list_id, $user);
             $unitName = $itemUnit->unit?->name ?? 'وحدة';
             $unitFactor = (float) ($itemUnit->conversion_factor > 0 ? $itemUnit->conversion_factor : 1.0);
             $lineKey = $item->id . ':' . $itemUnit->id;
@@ -603,7 +603,7 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         $currency   = $this->fmt->currency();
         $preview    = app(WhatsAppDraftItemsPreviewService::class);
 
-        $pricer = function (Item $item, ?string $requestedUnit) use ($storeModel): ?array {
+        $pricer = function (Item $item, ?string $requestedUnit) use ($storeModel, $user): ?array {
             $itemUnit = $this->resolveItemUnit($item, $requestedUnit, $storeModel);
             if (!$itemUnit) {
                 return null;
@@ -611,7 +611,7 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
 
             return [
                 'unit_name'  => $itemUnit->unit?->name ?? 'وحدة',
-                'unit_price' => $this->resolveSellingPrice($itemUnit, null),
+                'unit_price' => $this->resolveSellingPrice($itemUnit, null, $user),
             ];
         };
 
@@ -886,10 +886,10 @@ class SaleDraftWhatsAppHandler implements QueryHandlerInterface
         return $baseUnit ?? $item->units->first();
     }
 
-    protected function resolveSellingPrice(ItemUnit $itemUnit, ?int $priceListId): float
+    protected function resolveSellingPrice(ItemUnit $itemUnit, ?int $priceListId, ?User $user = null): float
     {
         // مصدر تسعير موحد مع تطبيق المندوب
-        return app(SellingPriceResolver::class)->resolve($itemUnit, $priceListId);
+        return app(SellingPriceResolver::class)->resolveForUser($itemUnit, $user, $priceListId);
     }
 
     /**

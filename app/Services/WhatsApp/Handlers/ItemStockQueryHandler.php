@@ -4,7 +4,10 @@ namespace App\Services\WhatsApp\Handlers;
 
 use App\Models\Item;
 use App\Models\ItemBatch;
+use App\Models\ItemUnit;
 use App\Models\Setting;
+use App\Models\User;
+use App\Services\Sales\SellingPriceResolver;
 use App\Services\WhatsApp\Contracts\QueryHandlerInterface;
 use App\Services\WhatsApp\WhatsAppCatalogMatcherService;
 use App\Services\WhatsApp\WhatsAppCostCenterResolverService;
@@ -64,7 +67,7 @@ class ItemStockQueryHandler implements QueryHandlerInterface
         }
 
         try {
-            $results = $this->searchItems($search, $storeIds);
+            $results = $this->searchItems($search, $storeIds, $parsedIntent['user'] ?? null);
 
             if ($results['items']->isEmpty()) {
                 return $this->fmt->joinSections([
@@ -123,7 +126,7 @@ class ItemStockQueryHandler implements QueryHandlerInterface
      * @param  array<int, int>  $storeIds
      * @return array{total_count: int, has_more: bool, items: \Illuminate\Support\Collection}
      */
-    protected function searchItems(string $rawSearch, array $storeIds = []): array
+    protected function searchItems(string $rawSearch, array $storeIds = [], ?User $user = null): array
     {
         $maxResults       = 5;
         $normalizedSearch = $this->normalizeArabic($rawSearch);
@@ -199,7 +202,7 @@ class ItemStockQueryHandler implements QueryHandlerInterface
             $totalMatches = $items->count();
         }
 
-        $mappedItems = $items->map(function (Item $item) use ($batchesEnabled, $warningDays, $blockExpired, $today): array {
+        $mappedItems = $items->map(function (Item $item) use ($batchesEnabled, $warningDays, $blockExpired, $today, $user): array {
             $baseUnitName = $item->baseUnit->name ?? 'قطعة';
 
             $storesStock = $item->stocks->map(function ($stock) use ($item): array {
@@ -213,7 +216,7 @@ class ItemStockQueryHandler implements QueryHandlerInterface
             });
 
             $totalBaseQty = (float) $storesStock->sum('base_qty');
-            $price        = $this->resolveItemBasePrice($item);
+            $price        = $this->resolveItemBasePrice($item, $user);
 
             $usesBatches            = $batchesEnabled && $item->usesBatchTracking();
             $batchLines             = [];
@@ -286,8 +289,16 @@ class ItemStockQueryHandler implements QueryHandlerInterface
     /**
      * استخراج سعر بيع الوحدة الأساسية للصنف بدقة.
      */
-    protected function resolveItemBasePrice(Item $item): ?float
+    protected function resolveItemBasePrice(Item $item, ?User $user = null): ?float
     {
+        // المستخدم المرتبط بفئة سعر يرى سعر فئته للوحدة الأساسية فقط
+        if ($user?->scopedPriceListId()) {
+            $ownUnit = $item->units->first(fn (ItemUnit $u): bool => (int) $u->unit_id === (int) $item->base_unit_id);
+            $ownPrice = $ownUnit ? app(SellingPriceResolver::class)->resolveForUser($ownUnit, $user) : 0.0;
+
+            return $ownPrice > 0 ? $ownPrice : null;
+        }
+
         if (!$item->prices || $item->prices->isEmpty()) {
             return null;
         }

@@ -8,30 +8,18 @@ use Illuminate\Support\Facades\DB;
 class PriceListSeeder extends Seeder
 {
     /**
-     * Run the database seeds.
+     * إضافة الفئتين الافتراضيتين إن لم تُنشآ من قبل فقط، حتى لا يُلغى تعديل العميل لأسمائهما أو حذفه لهما.
      */
     public function run(): void
     {
-        DB::table('price_lists')->updateOrInsert(
-            ['id' => 1],
-            [
-                'name' => 'قائمة عملاء A',
+        foreach ([1 => 'قائمة عملاء A', 2 => 'قائمة عملاء B'] as $id => $name) {
+            DB::table('price_lists')->insertOrIgnore([
+                'id'         => $id,
+                'name'       => $name,
                 'is_default' => 0,
                 'created_at' => now(),
                 'updated_at' => now(),
-                'deleted_at' => null,
-            ]
-        );
-
-        DB::table('price_lists')->updateOrInsert(
-            ['id' => 2],
-            [
-                'name' => 'قائمة عملاء B',
-                'is_default' => 0,
-                'created_at' => now(),
-                'updated_at' => now(),
-                'deleted_at' => null,
-            ]
-        );
+            ]);
+        }
     }
 }

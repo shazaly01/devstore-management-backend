@@ -144,6 +144,7 @@ class StoreSaleRequest extends FormRequest
             'grand_total'        => ['required', 'numeric', 'min:0'],
             'notes'              => ['nullable', 'string', 'max:1000'],
             'customer_name_text' => ['nullable', 'string', 'max:255'],
+            'print_item_codes'   => ['sometimes', 'boolean'],
 
             // --- قواعد جدول الأقساط الاختيارية (تُفعّل فقط عند تفعيل النظام ووجود رصيد آجل) ---
             'installments'            => ['nullable', 'array', 'max:60'],

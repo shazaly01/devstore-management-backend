@@ -51,6 +51,7 @@ class UserController extends Controller
                 'bank_id'                 => $validated['bank_id'] ?? null,
                 'cost_center_id'          => $validated['cost_center_id'] ?? null,
                 'sales_representative_id' => $validated['sales_representative_id'] ?? null,
+                'price_list_id'           => $validated['price_list_id'] ?? null,
                 'stock_control'           => (bool) ($validated['stock_control'] ?? false),
             ];
 
@@ -92,6 +93,9 @@ class UserController extends Controller
                 'sales_representative_id' => array_key_exists('sales_representative_id', $validated)
                     ? $validated['sales_representative_id']
                     : $user->sales_representative_id,
+                'price_list_id'  => array_key_exists('price_list_id', $validated)
+                    ? $validated['price_list_id']
+                    : $user->price_list_id,
                 'stock_control'  => isset($validated['stock_control']) 
                     ? (bool) $validated['stock_control'] 
                     : (bool) $user->stock_control,
