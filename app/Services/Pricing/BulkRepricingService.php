@@ -391,9 +391,12 @@ class BulkRepricingService
                 foreach ($itemUnit->prices as $unitPrice) {
                     $oldCategoryPrice = (float) $unitPrice->price;
                     $discount = (float) $unitPrice->discount_percentage;
-                    $rawCategoryPrice = $discount > 0
-                        ? $newPrice * (1 - ($discount / 100))
-                        : $newPrice;
+                    // النسبة المحفوظة مقرّبة لخانتين؛ فإن كانت مطابقة للسعرين الحاليين تُستخدم نسبتهما الدقيقة
+                    $matchesCurrentPrices = $oldPrice > 0 && $oldCategoryPrice > 0
+                        && abs((($oldPrice - $oldCategoryPrice) / $oldPrice) * 100 - $discount) < 0.0051;
+                    $rawCategoryPrice = $matchesCurrentPrices
+                        ? $newPrice * $oldCategoryPrice / $oldPrice
+                        : $newPrice * (1 - ($discount / 100));
                     $newCategoryPrice = $requestedRoundingRule
                         ? $this->roundingService->apply($rawCategoryPrice, $effectiveRoundingRule)
                         : round($rawCategoryPrice, 2);

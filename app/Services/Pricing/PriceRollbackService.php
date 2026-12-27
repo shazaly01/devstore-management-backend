@@ -194,6 +194,11 @@ class PriceRollbackService
                 }
             }
 
+            // التعديل اليدوي قد يغيّر نسبة الفئة إلى السعر الأساسي، فتُعاد مطابقتها مع الأسعار المسترجعة
+            if ($mainBatch->change_type === 'manual') {
+                app(QuickItemPricingService::class)->syncDiscounts($affectedUnitIds);
+            }
+
             // 5. حفظ سجلات التراجع التفصيلية مجمعة
             if (!empty($rollbackHistories)) {
                 foreach (array_chunk($rollbackHistories, 250) as $chunk) {

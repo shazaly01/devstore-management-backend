@@ -4,11 +4,13 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Item\StoreItemRequest;
+use App\Http\Requests\Item\UpdateItemPricesRequest;
 use App\Http\Requests\Item\UpdateItemRequest; // [تعديل التوافق]: استيراد ريكويست التحديث المطور
 use App\Http\Resources\Api\ItemResource;
 use App\Models\Item;
 use App\Models\Setting;
 use App\Services\ItemService;
+use App\Services\Pricing\QuickItemPricingService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use App\Http\Requests\Item\RefreshStockRequest;
@@ -135,6 +137,22 @@ class ItemController extends Controller
             'message' => 'تم تحديث بيانات الصنف ومزامنة مصفوفة أسعاره بنجاح.',
             'data'    => new ItemResource($updatedItem)
         ], 200);
+    }
+
+    /**
+     * التعديل السريع لأسعار بيع الصنف فقط من قائمة الأصناف
+     */
+    public function updatePrices(UpdateItemPricesRequest $request, Item $item, QuickItemPricingService $pricingService): JsonResponse
+    {
+        $this->authorize('update', $item);
+
+        $updatedItem = $pricingService->update($item, $request->validated()['prices'], $request->user()->id);
+
+        return response()->json([
+            'status'  => true,
+            'message' => 'تم تحديث أسعار الصنف بنجاح.',
+            'data'    => new ItemResource($updatedItem)
+        ]);
     }
 
     /**

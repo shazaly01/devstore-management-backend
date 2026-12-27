@@ -223,6 +223,7 @@ Route::middleware('auth:sanctum')->group(function () {
     // 10. إدارة دليل الأصناف والخدمات والمواد الخام
     Route::post('items/refresh-stock', [ItemController::class, 'refreshStock'])->name('items.refresh_stock');
     Route::put('items/{id}/reorder-level', [ItemController::class, 'updateReorderLevel']);
+    Route::put('items/{item}/prices', [ItemController::class, 'updatePrices'])->name('items.prices.update');
     Route::apiResource('items', ItemController::class);
 
     // إدارة تشغيلات الأصناف وتواريخ الصلاحية (Batch & FEFO)

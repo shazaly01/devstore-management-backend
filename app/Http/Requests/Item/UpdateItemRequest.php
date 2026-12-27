@@ -70,7 +70,8 @@ class UpdateItemRequest extends FormRequest
             // مصفوفة فئات الأسعار والخصومات التابعة لكل وحدة (Pricing Matrix)
             'units.*.prices'                       => ['nullable', 'array'],
             'units.*.prices.*.price_list_id'       => ['required', 'exists:price_lists,id'],
-            'units.*.prices.*.discount_percentage' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            // النسبة السالبة تعني أن سعر الفئة أعلى من السعر الأساسي
+            'units.*.prices.*.discount_percentage' => ['nullable', 'numeric', 'min:-999.99', 'max:100'],
             'units.*.prices.*.price'               => ['required', 'numeric', 'min:0'],
         ];
     }
@@ -128,7 +129,7 @@ class UpdateItemRequest extends FormRequest
             // فئات الأسعار البيعية
             'units.*.prices.*.price_list_id.required'  => 'فئة السعر (مثل: جملة، جمهور) مطلوبة.',
             'units.*.prices.*.price_list_id.exists'    => 'فئة السعر المحددة غير موجودة بالنظام.',
-            'units.*.prices.*.discount_percentage.min' => 'نسبة الخصم لفئة السعر لا يمكن أن تقل عن 0%.',
+            'units.*.prices.*.discount_percentage.min' => 'سعر الفئة أعلى بكثير من السعر الأساسي؛ يرجى مراجعة السعرين.',
             'units.*.prices.*.discount_percentage.max' => 'نسبة الخصم لفئة السعر لا يمكن أن تتجاوز 100%.',
             'units.*.prices.*.price.required'          => 'السعر الفعلي النهائي لهذه الفئة مطلوب.',
         ];
