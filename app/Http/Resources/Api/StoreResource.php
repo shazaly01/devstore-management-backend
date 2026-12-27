@@ -20,6 +20,7 @@ class StoreResource extends JsonResource
             'location'       => $this->location,
             'is_active'      => (bool) $this->is_active,
             'wholesale_only' => (bool) $this->wholesale_only,
+            'default_to_largest_unit' => (bool) $this->default_to_largest_unit,
 
             // جلب تفاصيل الحساب المالي المرتبط بالمخزن في شجرة الحسابات مباشرة
             'account_id'     => $this->account_id,

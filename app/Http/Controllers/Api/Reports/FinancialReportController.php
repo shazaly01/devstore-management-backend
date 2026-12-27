@@ -558,7 +558,7 @@ class FinancialReportController extends Controller
         $openingQuery = JournalEntryLine::query()
             ->join('journal_entries', 'journal_entry_lines.journal_entry_id', '=', 'journal_entries.id')
             ->whereNull('journal_entries.deleted_at')
-            ->when($costCenterIds, fn ($q) => $q->whereIn('journal_entry_lines.cost_center_id', $costCenterIds));
+            ->when($costCenterIds, fn ($q) => $this->applyCostCenterEntryScope($q, $costCenterIds));
 
         $this->applyOpeningEntryScope($openingQuery, $openingCutoff, $periodEnd, $fiscalYearId);
 
@@ -582,7 +582,7 @@ class FinancialReportController extends Controller
             ->when($fiscalYearId, fn ($q) => $q->where('journal_entries.fiscal_year_id', $fiscalYearId))
             ->when($fromDate, fn ($q) => $q->whereDate('journal_entries.entry_date', '>=', $fromDate->toDateString()))
             ->when($toDate, fn ($q) => $q->whereDate('journal_entries.entry_date', '<=', $toDate->toDateString()))
-            ->when($costCenterIds, fn ($q) => $q->whereIn('journal_entry_lines.cost_center_id', $costCenterIds))
+            ->when($costCenterIds, fn ($q) => $this->applyCostCenterEntryScope($q, $costCenterIds))
             ->groupBy('journal_entry_lines.account_id')
             ->selectRaw('journal_entry_lines.account_id, COALESCE(SUM(journal_entry_lines.debit), 0) as total_debit, COALESCE(SUM(journal_entry_lines.credit), 0) as total_credit')
             ->get();

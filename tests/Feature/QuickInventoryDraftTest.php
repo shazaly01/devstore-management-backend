@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Account;
+use App\Models\CostCenter;
 use App\Models\Item;
 use App\Models\ItemBatch;
 use App\Models\ItemStock;
@@ -367,5 +368,520 @@ class QuickInventoryDraftTest extends TestCase
 
         $this->assertEquals(17.0, (float) $batch->refresh()->current_quantity);
         $this->assertEquals(17.0, (float) ItemStock::where('store_id', $this->store->id)->where('item_id', $this->product->id)->value('current_quantity'));
+    }
+
+    public function test_opening_stock_sums_mixed_units_into_one_base_balance(): void
+    {
+        Sanctum::actingAs($this->admin);
+        [$item, $carton, $dozen, $piece] = $this->createThreeUnitItem(48, 12, 4800, 1200, 100);
+
+        $draftId = $this->openDraft('opening-stocks', $this->store);
+        $this->postJson("/api/opening-stocks/{$draftId}/draft-items", [
+            'item_id' => $item->id,
+            'mode'    => 'replace',
+            'lines'   => [
+                ['item_unit_id' => $carton->id, 'quantity' => 10, 'unit_cost' => 4800],
+                ['item_unit_id' => $dozen->id, 'quantity' => 2, 'unit_cost' => 1200],
+                ['item_unit_id' => $piece->id, 'quantity' => 5, 'unit_cost' => 100],
+            ],
+        ])->assertOk();
+
+        $this->postJson("/api/opening-stocks/{$draftId}/confirm")->assertOk();
+
+        $this->assertSame(509.0, $this->stockOf($item, $this->store));
+        $this->assertEquals(1, JournalEntry::count());
+    }
+
+    public function test_opening_stock_confirm_fills_only_missing_unit_costs_in_wholesale_store(): void
+    {
+        Sanctum::actingAs($this->admin);
+        $this->store->update(['wholesale_only' => true]);
+
+        [$unpriced, $carton, $dozen, $piece] = $this->createThreeUnitItem(48, 12, 0, 0, 0);
+        [$partlyPriced, $carton2, $dozen2, $piece2] = $this->createThreeUnitItem(48, 12, 0, 0, 90);
+
+        $draftId = $this->openDraft('opening-stocks', $this->store);
+        foreach ([[$unpriced, $carton], [$partlyPriced, $carton2]] as [$item, $unit]) {
+            $this->postJson("/api/opening-stocks/{$draftId}/draft-items", [
+                'item_id' => $item->id,
+                'mode'    => 'replace',
+                'lines'   => [['item_unit_id' => $unit->id, 'quantity' => 1, 'unit_cost' => 4800]],
+            ])->assertOk();
+        }
+
+        // المسودة لا تغيّر كرت الصنف
+        $this->assertEquals(0.0, $piece->refresh()->cost);
+
+        $this->postJson("/api/opening-stocks/{$draftId}/confirm")->assertOk();
+
+        $this->assertEquals(4800.0, $carton->refresh()->cost);
+        $this->assertEquals(1200.0, $dozen->refresh()->cost);
+        $this->assertEquals(100.0, $piece->refresh()->cost);
+
+        // التكلفة القائمة لا تُمس
+        $this->assertEquals(90.0, $piece2->refresh()->cost);
+        $this->assertEquals(4800.0, $carton2->refresh()->cost);
+        $this->assertEquals(1200.0, $dozen2->refresh()->cost);
+    }
+
+    public function test_adjustment_counted_in_cartons_leaves_no_fraction_when_book_is_not_a_multiple(): void
+    {
+        Sanctum::actingAs($this->admin);
+        $this->setStock($this->product, $this->store, 29);
+
+        $draftId = $this->openDraft('stock-adjustments', $this->store);
+        $this->countItem($draftId, $this->product, [[$this->productCarton, 3]])
+            ->assertJsonPath('data.items.0.item_unit_id', $this->productPiece->id)
+            ->assertJsonPath('data.items.0.physical_quantity', 36)
+            ->assertJsonPath('data.items.0.snapshot_book_quantity', 29);
+
+        // الفائض 7 حبات × 10
+        $this->getJson("/api/stock-adjustments/{$draftId}/review")
+            ->assertOk()
+            ->assertJsonPath('data.summary.total_surplus_value', 70);
+
+        $this->postJson("/api/stock-adjustments/{$draftId}/confirm", ['movement_resolution' => 'adjust_by_delta'])
+            ->assertOk();
+
+        $this->assertSame(36.0, $this->stockOf($this->product, $this->store));
+    }
+
+    public function test_adjustment_applies_sales_during_count_exactly(): void
+    {
+        Sanctum::actingAs($this->admin);
+        $this->setStock($this->product, $this->store, 36);
+
+        $draftId = $this->openDraft('stock-adjustments', $this->store);
+        $this->countItem($draftId, $this->product, [[$this->productCarton, 3]])
+            ->assertJsonPath('data.items.0.item_unit_id', $this->productCarton->id);
+
+        // بيع 5 حبات بعد العدّ
+        $this->setStock($this->product, $this->store, 31);
+
+        $this->postJson("/api/stock-adjustments/{$draftId}/confirm", ['movement_resolution' => 'adjust_by_delta'])
+            ->assertOk();
+
+        $this->assertSame(31.0, $this->stockOf($this->product, $this->store));
+        $this->assertEquals(0, JournalEntry::count());
+    }
+
+    public function test_wholesale_adjustment_mixing_carton_and_dozen_is_exact(): void
+    {
+        Sanctum::actingAs($this->admin);
+        $this->store->update(['wholesale_only' => true]);
+        [$item, $carton, $dozen] = $this->createThreeUnitItem(36, 12, 360, 120, 10);
+        $this->setStock($item, $this->store, 72);
+
+        $draftId = $this->openDraft('stock-adjustments', $this->store);
+        $this->countItem($draftId, $item, [[$carton, 2], [$dozen, 1]])
+            ->assertJsonPath('data.items.0.item_unit_id', $dozen->id)
+            ->assertJsonPath('data.items.0.physical_quantity', 7);
+
+        $this->postJson("/api/stock-adjustments/{$draftId}/confirm", ['movement_resolution' => 'adjust_by_delta'])
+            ->assertOk();
+
+        $this->assertSame(84.0, $this->stockOf($item, $this->store));
+    }
+
+    public function test_recount_repairs_old_fractional_balance(): void
+    {
+        Sanctum::actingAs($this->admin);
+        $this->setStock($this->product, $this->store, 35.9996);
+
+        $draftId = $this->openDraft('stock-adjustments', $this->store);
+        $this->countItem($draftId, $this->product, [[$this->productCarton, 3]]);
+
+        $this->postJson("/api/stock-adjustments/{$draftId}/confirm", ['movement_resolution' => 'adjust_by_delta'])
+            ->assertOk();
+
+        $this->assertSame(36.0, $this->stockOf($this->product, $this->store));
+    }
+
+    public function test_directly_confirmed_adjustment_in_cartons_is_exact(): void
+    {
+        Sanctum::actingAs($this->admin);
+        $this->setStock($this->product, $this->store, 29);
+
+        $this->postJson('/api/stock-adjustments', [
+            'store_id'        => $this->store->id,
+            'adjustment_date' => now()->format('Y-m-d H:i:s'),
+            'items'           => [
+                [
+                    'item_id'           => $this->product->id,
+                    'item_unit_id'      => $this->productCarton->id,
+                    'book_quantity'     => 2.4167,
+                    'physical_quantity' => 3,
+                    'unit_cost'         => 120,
+                ],
+            ],
+        ])->assertCreated();
+
+        $this->assertSame(36.0, $this->stockOf($this->product, $this->store));
+    }
+
+    public function test_new_batch_in_adjustment_is_not_inflated_by_total_item_stock(): void
+    {
+        Setting::set('inventory_enable_batches', true);
+        Sanctum::actingAs($this->admin);
+
+        $expiry = now()->addMonths(6)->format('Y-m-d');
+        ItemBatch::create([
+            'item_id'          => $this->product->id,
+            'store_id'         => $this->store->id,
+            'batch_number'     => 'OLD-1',
+            'expiry_date'      => $expiry,
+            'unit_cost'        => 10,
+            'current_quantity' => 20,
+            'is_active'        => true,
+        ]);
+        $this->setStock($this->product, $this->store, 20);
+
+        $draftId = $this->openDraft('stock-adjustments', $this->store);
+        $this->postJson("/api/stock-adjustments/{$draftId}/draft-items", [
+            'item_id' => $this->product->id,
+            'mode'    => 'replace',
+            'lines'   => [
+                [
+                    'item_unit_id'      => $this->productPiece->id,
+                    'physical_quantity' => 5,
+                    'unit_cost'         => 10,
+                    'batch_number'      => 'NEW-1',
+                    'expiry_date'       => $expiry,
+                ],
+            ],
+        ])->assertOk()
+            ->assertJsonPath('data.items.0.live_book_quantity', 0)
+            ->assertJsonPath('data.items.0.stock_changed_since_count', false);
+
+        $this->getJson("/api/stock-adjustments/{$draftId}/review")
+            ->assertOk()
+            ->assertJsonPath('data.summary.moved_items_count', 0);
+
+        $this->postJson("/api/stock-adjustments/{$draftId}/confirm", ['movement_resolution' => 'adjust_by_delta'])
+            ->assertOk();
+
+        $batchQty = fn (string $number) => (float) ItemBatch::where('item_id', $this->product->id)
+            ->where('batch_number', $number)
+            ->value('current_quantity');
+
+        $this->assertSame(5.0, $batchQty('NEW-1'));
+        $this->assertSame(20.0, $batchQty('OLD-1'));
+        $this->assertSame(25.0, $this->stockOf($this->product, $this->store));
+    }
+
+    public function test_opening_and_adjustment_journals_carry_store_cost_center(): void
+    {
+        Sanctum::actingAs($this->admin);
+        $center = CostCenter::create(['code' => 'MAIN', 'name' => 'المخزن الرئيسي', 'is_active' => true]);
+        $this->store->update(['cost_center_id' => $center->id]);
+
+        $centersOf = fn (int $entryId) => JournalEntry::with('lines')->findOrFail($entryId)
+            ->lines->pluck('cost_center_id')->all();
+
+        $openStock = function (Store $store): int {
+            $draftId = $this->openDraft('opening-stocks', $store);
+            $this->postJson("/api/opening-stocks/{$draftId}/draft-items", [
+                'item_id' => $this->product->id,
+                'mode'    => 'replace',
+                'lines'   => [['item_unit_id' => $this->productCarton->id, 'quantity' => 2, 'unit_cost' => 120]],
+            ])->assertOk();
+
+            return (int) $this->postJson("/api/opening-stocks/{$draftId}/confirm")
+                ->assertOk()
+                ->json('data.journal_entry_id');
+        };
+
+        $adjustStock = function (Store $store, int $pieces): int {
+            $draftId = $this->openDraft('stock-adjustments', $store);
+            $this->countItem($draftId, $this->product, [[$this->productPiece, $pieces]]);
+
+            return (int) $this->postJson("/api/stock-adjustments/{$draftId}/confirm")
+                ->assertOk()
+                ->json('data.journal_entry_id');
+        };
+
+        // مخزن مرتبط بمركز: أول المدة ثم عجز ثم فائض
+        $this->assertSame([$center->id, $center->id], $centersOf($openStock($this->store)));
+        $this->assertSame([$center->id, $center->id], $centersOf($adjustStock($this->store, 22)));
+        $this->assertSame([$center->id, $center->id], $centersOf($adjustStock($this->store, 25)));
+
+        // مخزن بدون مركز يبقى سلوكه كما هو
+        $this->assertSame([null, null], $centersOf($openStock($this->otherStore)));
+        $this->assertSame([null, null], $centersOf($adjustStock($this->otherStore, 22)));
+    }
+
+    public function test_material_consumption_journal_carries_store_cost_center(): void
+    {
+        Sanctum::actingAs($this->admin);
+        $center = CostCenter::create(['code' => 'MAIN', 'name' => 'المخزن الرئيسي', 'is_active' => true]);
+        $this->store->update(['cost_center_id' => $center->id]);
+
+        foreach ([[$this->store, $center->id], [$this->otherStore, null]] as [$store, $expectedCenterId]) {
+            $this->setStock($this->product, $store, 10);
+
+            $entryId = $this->postJson('/api/material-consumptions', [
+                'store_id'     => $store->id,
+                'item_id'      => $this->product->id,
+                'item_unit_id' => $this->productPiece->id,
+                'quantity'     => 2,
+            ])->assertCreated()->json('data.journal_entry_id');
+
+            $lines = JournalEntry::with('lines')->findOrFail($entryId)->lines;
+
+            $this->assertSame([$expectedCenterId, $expectedCenterId], $lines->pluck('cost_center_id')->all());
+            $this->assertEquals(20.0, (float) $lines->sum('debit'));
+            $this->assertSame(8.0, $this->stockOf($this->product, $store));
+        }
+    }
+
+    public function test_draft_opens_with_first_item_only_and_is_not_reopened_after_confirm(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        foreach ($this->quickCountResources() as $resource => [$model, $dateColumn, $quantityKey]) {
+            // الدخول لوضع الجرد قراءة فقط ولا ينشئ مستنداً
+            $this->travelTo('2026-12-22 10:00:00');
+            $this->assertNull($this->currentDraftId($resource, $this->store));
+            $this->assertSame(0, $model::withTrashed()->count());
+
+            // المسودة تُفتح مع أول صنف وبتاريخ حفظه
+            $this->travelTo('2026-12-27 10:00:00');
+            $draftId = $this->saveFirstItem($resource, $this->store, $this->product, $this->productPiece, $quantityKey, 5)
+                ->assertOk()
+                ->assertJsonPath('data.status', 'draft')
+                ->assertJsonCount(1, 'data.items')
+                ->json('data.id');
+            $this->assertSame('2026-12-27', $model::findOrFail($draftId)->{$dateColumn}->toDateString());
+
+            // الصنف الثاني يدخل في نفس المسودة، ومخزن آخر لا يراها
+            $this->saveFirstItem($resource, $this->store, $this->secondProduct, $this->secondProductPiece, $quantityKey, 3)
+                ->assertOk()
+                ->assertJsonPath('data.id', $draftId)
+                ->assertJsonCount(2, 'data.items');
+            $this->assertSame($draftId, $this->currentDraftId($resource, $this->store));
+            $this->assertNull($this->currentDraftId($resource, $this->otherStore));
+
+            // بعد الاعتماد يبقى المستند المعتمد وحده دون مسودة جديدة
+            $this->postJson("/api/{$resource}/{$draftId}/confirm")
+                ->assertOk()
+                ->assertJsonPath('data.status', 'confirmed');
+            $this->assertNull($this->currentDraftId($resource, $this->store));
+            $this->assertSame(1, $model::withTrashed()->count());
+        }
+    }
+
+    public function test_failed_first_item_leaves_no_empty_draft(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        foreach ($this->quickCountResources() as $resource => [$model, , $quantityKey]) {
+            $this->saveFirstItem($resource, $this->store, $this->serviceItem, $this->serviceItemUnit, $quantityKey, 5)
+                ->assertStatus(422);
+
+            $this->assertSame(0, $model::withTrashed()->count());
+        }
+    }
+
+    public function test_removing_last_item_cancels_the_draft(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        foreach ($this->quickCountResources() as $resource => [$model, , $quantityKey]) {
+            $this->saveFirstItem($resource, $this->store, $this->product, $this->productPiece, $quantityKey, 5)->assertOk();
+            $draft = $this->saveFirstItem($resource, $this->store, $this->secondProduct, $this->secondProductPiece, $quantityKey, 3)
+                ->assertOk()
+                ->json('data');
+            [$firstLineId, $secondLineId] = array_column($draft['items'], 'id');
+
+            $this->deleteJson("/api/{$resource}/{$draft['id']}/draft-items/{$firstLineId}")
+                ->assertOk()
+                ->assertJsonPath('data.id', $draft['id'])
+                ->assertJsonCount(1, 'data.items');
+
+            $this->deleteJson("/api/{$resource}/{$draft['id']}/draft-items/{$secondLineId}")
+                ->assertOk()
+                ->assertJsonPath('data', null);
+
+            $this->assertSoftDeleted($model::withTrashed()->findOrFail($draft['id']));
+            $this->assertNull($this->currentDraftId($resource, $this->store));
+        }
+    }
+
+    public function test_old_empty_draft_is_ignored_when_counting_starts(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        foreach ($this->quickCountResources() as $resource => [, , $quantityKey]) {
+            $emptyDraftId = $this->openDraft($resource, $this->store);
+            $this->assertNull($this->currentDraftId($resource, $this->store));
+
+            $newDraftId = $this->saveFirstItem($resource, $this->store, $this->product, $this->productPiece, $quantityKey, 5)
+                ->assertOk()
+                ->json('data.id');
+
+            $this->assertNotSame($emptyDraftId, $newDraftId);
+            $this->assertSame($newDraftId, $this->currentDraftId($resource, $this->store));
+        }
+    }
+
+    public function test_store_clerk_first_item_is_forced_to_own_store_and_requires_permission(): void
+    {
+        foreach ($this->quickCountResources() as $resource => [$model, , $quantityKey]) {
+            Sanctum::actingAs($this->admin);
+            $this->saveFirstItem($resource, $this->otherStore, $this->product, $this->productPiece, $quantityKey, 7)->assertOk();
+
+            // يطلب مخزناً آخر فيُجبر على مخزنه في القراءة والحفظ
+            Sanctum::actingAs($this->draftClerk);
+            $this->assertNull($this->currentDraftId($resource, $this->otherStore));
+            $ownDraftId = $this->saveFirstItem($resource, $this->otherStore, $this->product, $this->productPiece, $quantityKey, 5)
+                ->assertOk()
+                ->json('data.id');
+            $this->assertSame($this->store->id, (int) $model::findOrFail($ownDraftId)->store_id);
+
+            Sanctum::actingAs(User::factory()->create());
+            $this->getJson("/api/{$resource}/active-draft?store_id={$this->store->id}")->assertForbidden();
+            $this->saveFirstItem($resource, $this->store, $this->product, $this->productPiece, $quantityKey, 5)->assertForbidden();
+        }
+    }
+
+    public function test_saving_into_draft_confirmed_by_another_user_does_not_open_a_new_one(): void
+    {
+        foreach ($this->quickCountResources() as $resource => [$model, , $quantityKey]) {
+            Sanctum::actingAs($this->draftClerk);
+            $draftId = $this->saveFirstItem($resource, $this->store, $this->product, $this->productPiece, $quantityKey, 5)
+                ->assertOk()
+                ->json('data.id');
+
+            Sanctum::actingAs($this->admin);
+            $this->postJson("/api/{$resource}/{$draftId}/confirm")->assertOk();
+            $stockAfterConfirm = $this->stockOf($this->product, $this->store);
+
+            $payload = [
+                'item_id' => $this->product->id,
+                'mode'    => 'replace',
+                'lines'   => [[
+                    'item_unit_id' => $this->productPiece->id,
+                    $quantityKey   => 9,
+                    'unit_cost'    => 10,
+                ]],
+            ];
+
+            $this->postJson("/api/{$resource}/{$draftId}/draft-items", $payload)->assertStatus(422);
+            Sanctum::actingAs($this->draftClerk);
+            $this->postJson("/api/{$resource}/{$draftId}/draft-items", $payload)->assertForbidden();
+
+            $this->assertSame(1, $model::withTrashed()->count());
+            $this->assertSame($stockAfterConfirm, $this->stockOf($this->product, $this->store));
+        }
+    }
+
+    /**
+     * @return array<string, array{0: class-string, 1: string, 2: string}> المسار => [الموديل، عمود التاريخ، حقل الكمية]
+     */
+    private function quickCountResources(): array
+    {
+        return [
+            'opening-stocks'    => [OpeningStock::class, 'opening_date', 'quantity'],
+            'stock-adjustments' => [StockAdjustment::class, 'adjustment_date', 'physical_quantity'],
+        ];
+    }
+
+    private function currentDraftId(string $resource, Store $store): ?int
+    {
+        return $this->getJson("/api/{$resource}/active-draft?store_id={$store->id}")
+            ->assertOk()
+            ->json('data.id');
+    }
+
+    private function saveFirstItem(
+        string $resource,
+        Store $store,
+        Item $item,
+        ItemUnit $unit,
+        string $quantityKey,
+        float $quantity
+    ): \Illuminate\Testing\TestResponse {
+        return $this->postJson("/api/{$resource}/draft-items", [
+            'store_id' => $store->id,
+            'item_id'  => $item->id,
+            'mode'     => 'replace',
+            'lines'    => [[
+                'item_unit_id' => $unit->id,
+                $quantityKey   => $quantity,
+                'unit_cost'    => (float) $unit->cost,
+            ]],
+        ]);
+    }
+
+    /**
+     * @return array{0: Item, 1: ItemUnit, 2: ItemUnit, 3: ItemUnit} الصنف ثم الكرتونة ثم الدستة ثم الحبة
+     */
+    private function createThreeUnitItem(
+        float $cartonFactor,
+        float $dozenFactor,
+        float $cartonCost,
+        float $dozenCost,
+        float $pieceCost
+    ): array {
+        $dozenUnit = Unit::firstOrCreate(['name' => 'دستة']);
+        $item = Item::create([
+            'name'         => 'صنف ثلاثي الوحدات ' . (Item::count() + 1),
+            'item_type'    => 'product',
+            'base_unit_id' => $this->pieceUnit->id,
+            'is_active'    => true,
+            'is_composite' => false,
+        ]);
+
+        $createUnit = fn (Unit $unit, float $factor, float $cost) => ItemUnit::create([
+            'item_id'           => $item->id,
+            'unit_id'           => $unit->id,
+            'conversion_factor' => $factor,
+            'cost'              => $cost,
+            'price'             => 0,
+        ]);
+
+        $piece = $createUnit($this->pieceUnit, 1, $pieceCost);
+        $dozen = $createUnit($dozenUnit, $dozenFactor, $dozenCost);
+        $carton = $createUnit($this->cartonUnit, $cartonFactor, $cartonCost);
+
+        return [$item, $carton, $dozen, $piece];
+    }
+
+    private function openDraft(string $resource, Store $store): int
+    {
+        return (int) $this->postJson("/api/{$resource}/active-draft", ['store_id' => $store->id])
+            ->assertOk()
+            ->json('data.id');
+    }
+
+    /**
+     * @param  array<int, array{0: ItemUnit, 1: float|int}>  $counts
+     */
+    private function countItem(int $draftId, Item $item, array $counts): \Illuminate\Testing\TestResponse
+    {
+        return $this->postJson("/api/stock-adjustments/{$draftId}/draft-items", [
+            'item_id' => $item->id,
+            'mode'    => 'replace',
+            'lines'   => array_map(fn (array $count) => [
+                'item_unit_id'      => $count[0]->id,
+                'physical_quantity' => $count[1],
+                'unit_cost'         => $count[0]->cost,
+            ], $counts),
+        ])->assertOk();
+    }
+
+    private function setStock(Item $item, Store $store, float $quantity): void
+    {
+        ItemStock::updateOrCreate(
+            ['item_id' => $item->id, 'store_id' => $store->id],
+            ['current_quantity' => $quantity]
+        );
+    }
+
+    private function stockOf(Item $item, Store $store): float
+    {
+        return (float) ItemStock::where('store_id', $store->id)
+            ->where('item_id', $item->id)
+            ->value('current_quantity');
     }
 }

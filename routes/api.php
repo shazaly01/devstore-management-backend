@@ -293,7 +293,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('material-consumptions', MaterialConsumptionController::class);
 
     // مسارات بضاعة أول المدة (مع مسارات مسودات الجرد السريع والاعتماد)
+    Route::get('opening-stocks/active-draft', [OpeningStockController::class, 'currentDraft'])->name('opening-stocks.current-draft');
     Route::post('opening-stocks/active-draft', [OpeningStockController::class, 'activeDraft'])->name('opening-stocks.active-draft');
+    Route::post('opening-stocks/draft-items', [OpeningStockController::class, 'saveItemToActiveDraft'])->name('opening-stocks.draft-items.save');
     Route::post('opening-stocks/{opening_stock}/draft-items', [OpeningStockController::class, 'upsertDraftItem'])->name('opening-stocks.draft-items.upsert');
     Route::delete('opening-stocks/{opening_stock}/draft-items/{line}', [OpeningStockController::class, 'removeDraftItem'])->name('opening-stocks.draft-items.remove');
     Route::post('opening-stocks/{opening_stock}/confirm', [OpeningStockController::class, 'confirm'])->name('opening-stocks.confirm');
@@ -305,8 +307,12 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('vouchers', \App\Http\Controllers\Api\VoucherController::class);
 
     // موديول التسويات الجردية المستقل لإدارة كميات المستودعات وفروقات جرد الأصناف (مع مسارات الجرد السريع والاعتماد)
+    Route::get('stock-adjustments/active-draft', [\App\Http\Controllers\Api\StockAdjustmentController::class, 'currentDraft'])
+        ->name('stock-adjustments.current-draft');
     Route::post('stock-adjustments/active-draft', [\App\Http\Controllers\Api\StockAdjustmentController::class, 'activeDraft'])
         ->name('stock-adjustments.active-draft');
+    Route::post('stock-adjustments/draft-items', [\App\Http\Controllers\Api\StockAdjustmentController::class, 'saveItemToActiveDraft'])
+        ->name('stock-adjustments.draft-items.save');
     Route::post('stock-adjustments/{stock_adjustment}/draft-items', [\App\Http\Controllers\Api\StockAdjustmentController::class, 'upsertDraftItem'])
         ->name('stock-adjustments.draft-items.upsert');
     Route::delete('stock-adjustments/{stock_adjustment}/draft-items/{line}', [\App\Http\Controllers\Api\StockAdjustmentController::class, 'removeDraftItem'])

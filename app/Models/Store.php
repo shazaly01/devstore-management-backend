@@ -18,13 +18,23 @@ class Store extends Model
         'cost_center_id',
         'is_active',
         'wholesale_only',
+        'default_to_largest_unit',
     ];
 
     protected $casts = [
         'cost_center_id' => 'integer',
         'is_active'      => 'boolean',
         'wholesale_only' => 'boolean',
+        'default_to_largest_unit' => 'boolean',
     ];
+
+    /**
+     * هل تُقترح أكبر وحدة افتراضياً عند اختيار الصنف؟ تلقائي لمخازن الجملة، واختياري لغيرها
+     */
+    public function prefersLargestUnit(): bool
+    {
+        return $this->wholesale_only || $this->default_to_largest_unit;
+    }
 
     /**
      * الحساب المالي المقابل لهذا المخزن في شجرة الحسابات الرئيسية (الأصول المتداولة)

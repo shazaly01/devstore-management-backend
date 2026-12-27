@@ -182,6 +182,7 @@ class ItemLookupResource extends JsonResource
 
         return [
             'store_wholesale_only'   => (bool) ($store?->wholesale_only ?? false),
+            'store_default_to_largest_unit' => (bool) ($store?->default_to_largest_unit ?? false),
             'display_item_unit_id'   => $displayStock['item_unit_id'],
             'display_unit_id'        => $displayStock['unit_id'],
             'display_unit_name'      => $displayStock['unit_name'],

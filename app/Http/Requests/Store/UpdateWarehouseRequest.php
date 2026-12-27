@@ -29,6 +29,7 @@ class UpdateWarehouseRequest extends FormRequest
             'location'       => ['nullable', 'string', 'max:255'],
             'cost_center_id' => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
             'wholesale_only' => ['nullable', 'boolean'],
+            'default_to_largest_unit' => ['sometimes', 'boolean'],
         ];
     }
 

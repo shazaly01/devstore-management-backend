@@ -118,9 +118,13 @@ class MaterialConsumptionService
         $inventoryAccount = Account::where('code', Account::CODE_INVENTORY)->firstOrFail();
         $cogsAccount      = Account::where('code', Account::CODE_COGS)->firstOrFail();
 
+        // طرفا القيد يُنسبان لمركز تكلفة المخزن المصروف منه (إن وُجد) حتى يبقى القيد متوازناً داخل المركز نفسه
+        $costCenterId = Store::whereKey($consumption->store_id)->value('cost_center_id');
+
         // السطر الأول: مدين لحساب تكلفة التشغيل (تحميل المصروف بالخامات المستهلكة فعلياً)
         $lines[] = [
             'account_id'      => $cogsAccount->id,
+            'cost_center_id'  => $costCenterId,
             'sub_ledger_type' => null,
             'sub_ledger_id'   => null,
             'debit'           => $totalCost,
@@ -131,6 +135,7 @@ class MaterialConsumptionService
         // السطر الثاني: دائن لحساب المخزن (تخفيض قيمة المخزون الحالية بسعر التكلفة)
         $lines[] = [
             'account_id'      => $inventoryAccount->id,
+            'cost_center_id'  => $costCenterId,
             'sub_ledger_type' => Store::class,
             'sub_ledger_id'   => $consumption->store_id,
             'debit'           => 0.00,

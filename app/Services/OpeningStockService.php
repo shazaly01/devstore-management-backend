@@ -178,16 +178,54 @@ class OpeningStockService
             ->first();
 
         if (!$draft) {
-            $draft = OpeningStock::create([
-                'store_id'     => $storeId,
-                'opening_date' => now(),
-                'status'       => OpeningStock::STATUS_DRAFT,
-                'notes'        => 'جلسة جرد سريع - بضاعة أول المدة',
-                'user_id'      => $userId,
-            ]);
+            $draft = $this->createQuickCountDraft($storeId, $userId);
         }
 
         return $draft->load($this->defaultRelations());
+    }
+
+    /**
+     * جلب مسودة أول المدة الجارية للمخزن (التي بها أصناف فقط) دون إنشاء أي مستند
+     */
+    public function findActiveDraft(int $storeId): ?OpeningStock
+    {
+        return OpeningStock::where('store_id', $storeId)
+            ->where('status', OpeningStock::STATUS_DRAFT)
+            ->whereHas('items')
+            ->with($this->defaultRelations())
+            ->latest('id')
+            ->first();
+    }
+
+    /**
+     * حفظ صنف في المسودة الجارية للمخزن، وفتح المسودة مع أول صنف فقط ضمن نفس العملية
+     *
+     * @return array{opening_stock: OpeningStock, warnings: array<int, string>}
+     */
+    public function saveItemToActiveDraft(int $storeId, array $data, int $userId): array
+    {
+        return DB::transaction(function () use ($storeId, $data, $userId) {
+            // قفل المخزن يمنع فتح مسودتين إذا بدأ مستخدمان الجرد في نفس اللحظة
+            Store::lockForUpdate()->findOrFail($storeId);
+
+            $draft = $this->findActiveDraft($storeId) ?? $this->createQuickCountDraft($storeId, $userId);
+
+            return $this->upsertDraftItem($draft, $data, $userId);
+        });
+    }
+
+    /**
+     * إنشاء رأس مسودة أول المدة لجلسة الجرد السريع بتاريخ لحظة بدء العدّ
+     */
+    private function createQuickCountDraft(int $storeId, int $userId): OpeningStock
+    {
+        return OpeningStock::create([
+            'store_id'     => $storeId,
+            'opening_date' => now(),
+            'status'       => OpeningStock::STATUS_DRAFT,
+            'notes'        => 'جلسة جرد سريع - بضاعة أول المدة',
+            'user_id'      => $userId,
+        ]);
     }
 
     /**
@@ -251,9 +289,9 @@ class OpeningStockService
     }
 
     /**
-     * حذف سطر صنف محدد من مسودة بضاعة أول المدة
+     * حذف سطر صنف محدد من مسودة بضاعة أول المدة (وتُحذف المسودة نفسها ويُعاد null عند حذف آخر سطر)
      */
-    public function removeDraftItem(OpeningStock $draft, int $lineId): OpeningStock
+    public function removeDraftItem(OpeningStock $draft, int $lineId): ?OpeningStock
     {
         return DB::transaction(function () use ($draft, $lineId) {
             /** @var OpeningStock $lockedDraft */
@@ -264,6 +302,12 @@ class OpeningStockService
 
             $line = $lockedDraft->items()->where('id', $lineId)->firstOrFail();
             $line->delete();
+
+            if ($lockedDraft->items()->doesntExist()) {
+                $lockedDraft->delete();
+
+                return null;
+            }
 
             return $lockedDraft->refresh()->load($this->defaultRelations());
         });
@@ -440,10 +484,6 @@ class OpeningStockService
                 'subtotal'      => $lineSubtotal,
             ]);
 
-            if ($updateZeroCost && (float) $itemUnit->cost == 0 && $cost > 0) {
-                $itemUnit->update(['cost' => $cost]);
-            }
-
             $this->stockService->recordMovement(
                 $item->id,
                 $openingStock->store_id,
@@ -458,6 +498,10 @@ class OpeningStockService
                 $userId,
                 $resolvedBatchId
             );
+        }
+
+        if ($updateZeroCost) {
+            $this->fillMissingUnitCosts($items);
         }
 
         if (!empty($affectedBatchIds) || !empty($newlyTouchedBatchIds)) {
@@ -475,6 +519,53 @@ class OpeningStockService
         ]);
 
         return $openingStock->refresh()->load($this->defaultRelations());
+    }
+
+    /**
+     * إكمال تكلفة وحدات الصنف الصفرية من التكلفة المدخلة في أول المدة دون المساس بأي تكلفة قائمة
+     *
+     * تكلفة المبيعات وتقرير المخزون تُحسب من الوحدة الصغرى، وهي لا تظهر في مخازن الجملة؛
+     * لذلك تُشتق بقية الوحدات من تكلفة أكبر وحدة مدخلة (الأدق عند القسمة على معامل التحويل).
+     */
+    private function fillMissingUnitCosts(array $items): void
+    {
+        $pricedLines = collect($items)
+            ->filter(fn (array $line) => (float) $line['unit_cost'] > 0)
+            ->groupBy(fn (array $line) => (int) $line['item_id']);
+
+        if ($pricedLines->isEmpty()) {
+            return;
+        }
+
+        $unitsByItem = ItemUnit::whereIn('item_id', $pricedLines->keys()->all())
+            ->get()
+            ->groupBy('item_id');
+
+        foreach ($pricedLines as $itemId => $lines) {
+            $units = $unitsByItem->get($itemId, collect());
+            $factors = $units->mapWithKeys(fn (ItemUnit $unit) => [
+                $unit->id => (float) ($unit->conversion_factor > 0 ? $unit->conversion_factor : 1.0),
+            ]);
+
+            $enteredCosts = $lines
+                ->unique(fn (array $line) => (int) $line['item_unit_id'])
+                ->mapWithKeys(fn (array $line) => [(int) $line['item_unit_id'] => (float) $line['unit_cost']]);
+
+            $referenceUnitId = $enteredCosts->keys()
+                ->sortByDesc(fn (int $unitId) => $factors->get($unitId, 1.0))
+                ->first();
+            $baseCost = $enteredCosts->get($referenceUnitId) / $factors->get($referenceUnitId, 1.0);
+
+            foreach ($units as $unit) {
+                if ((float) $unit->cost != 0) {
+                    continue;
+                }
+
+                $unit->update([
+                    'cost' => $enteredCosts->get($unit->id, round($baseCost * $factors->get($unit->id), 4)),
+                ]);
+            }
+        }
     }
 
     /**
@@ -708,9 +799,13 @@ class OpeningStockService
         $inventoryAccount = Account::where('code', Account::CODE_INVENTORY)->firstOrFail();
         $assetCapitalAccount = Account::where('code', '2202')->firstOrFail();
 
+        // طرفا القيد يُنسبان لمركز تكلفة المخزن (إن وُجد) حتى يبقى القيد متوازناً داخل المركز نفسه
+        $costCenterId = Store::whereKey($openingStock->store_id)->value('cost_center_id');
+
         $lines = [
             [
                 'account_id'      => $inventoryAccount->id,
+                'cost_center_id'  => $costCenterId,
                 'sub_ledger_type' => Store::class,
                 'sub_ledger_id'   => $openingStock->store_id,
                 'debit'           => $totalValue,
@@ -718,10 +813,11 @@ class OpeningStockService
                 'line_notes'      => 'قيد مدين لإثبات قيمة بضاعة أول المدة الواردة للمستودع بموجب مستند: ' . $openingStock->opening_number,
             ],
             [
-                'account_id' => $assetCapitalAccount->id,
-                'debit'      => 0.00,
-                'credit'     => $totalValue,
-                'line_notes' => 'قيد دائن لحساب رأس مال الأصول المخزنية التأسيسية بموجب مستند: ' . $openingStock->opening_number,
+                'account_id'     => $assetCapitalAccount->id,
+                'cost_center_id' => $costCenterId,
+                'debit'          => 0.00,
+                'credit'         => $totalValue,
+                'line_notes'     => 'قيد دائن لحساب رأس مال الأصول المخزنية التأسيسية بموجب مستند: ' . $openingStock->opening_number,
             ]
         ];
 

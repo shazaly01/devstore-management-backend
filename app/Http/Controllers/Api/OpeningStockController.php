@@ -203,17 +203,8 @@ class OpeningStockController extends Controller
     {
         $this->authorize('createDraft', OpeningStock::class);
 
-        $scopedStoreId = $request->user()?->scopedStoreId();
-        if ($scopedStoreId) {
-            $request->merge(['store_id' => $scopedStoreId]);
-        }
-
-        $validated = $request->validate([
-            'store_id' => ['required', 'integer', 'exists:stores,id'],
-        ]);
-
         $draft = $this->openingStockService->getOrCreateActiveDraft(
-            (int) $validated['store_id'],
+            $this->resolveQuickCountStoreId($request),
             (int) $request->user()->id
         );
 
@@ -221,6 +212,62 @@ class OpeningStockController extends Controller
             ->additional(['success' => true])
             ->response()
             ->setStatusCode(200);
+    }
+
+    /**
+     * قراءة مسودة أول المدة الجارية للمخزن دون إنشاء أي مستند (data = null عند عدم وجود جرد جارٍ)
+     */
+    public function currentDraft(Request $request): JsonResponse
+    {
+        $this->authorize('createDraft', OpeningStock::class);
+
+        $draft = $this->openingStockService->findActiveDraft($this->resolveQuickCountStoreId($request));
+
+        return response()->json([
+            'success' => true,
+            'data'    => $draft ? new OpeningStockResource($draft) : null,
+        ]);
+    }
+
+    /**
+     * حفظ صنف في مسودة أول المدة الجارية للمخزن، وفتح المسودة تلقائياً مع أول صنف
+     */
+    public function saveItemToActiveDraft(UpsertOpeningStockDraftItemRequest $request): JsonResponse
+    {
+        // نفس صلاحية حفظ بقية الأصناف في المسودة حتى لا يتوقف المستخدم بعد أول صنف
+        $this->authorize('update', new OpeningStock(['status' => OpeningStock::STATUS_DRAFT]));
+
+        $storeId = $this->resolveQuickCountStoreId($request);
+
+        try {
+            $result = $this->openingStockService->saveItemToActiveDraft(
+                $storeId,
+                $request->validated(),
+                (int) $request->user()->id
+            );
+
+            return (new OpeningStockResource($result['opening_stock']))
+                ->additional([
+                    'success'  => true,
+                    'message'  => 'تم حفظ الصنف في مسودة بضاعة أول المدة بنجاح.',
+                    'warnings' => $result['warnings'],
+                ])
+                ->response()
+                ->setStatusCode(200);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
     }
 
     /**
@@ -271,6 +318,14 @@ class OpeningStockController extends Controller
 
         try {
             $updated = $this->openingStockService->removeDraftItem($openingStock, $line);
+
+            if (!$updated) {
+                return response()->json([
+                    'success' => true,
+                    'message' => 'تم حذف آخر صنف وإلغاء مسودة بضاعة أول المدة الفارغة.',
+                    'data'    => null,
+                ]);
+            }
 
             return (new OpeningStockResource($updated))
                 ->additional([
@@ -337,5 +392,22 @@ class OpeningStockController extends Controller
         if ($scopedStoreId && (int) $openingStock->store_id !== $scopedStoreId) {
             abort(403, 'عفواً، لا يمكنك الوصول إلى مستند بضاعة أول مدة تابع لمخزن آخر.');
         }
+    }
+
+    /**
+     * تحديد مخزن جلسة الجرد السريع مع إلزام المستخدم المقيّد بمخزنه
+     */
+    private function resolveQuickCountStoreId(Request $request): int
+    {
+        $scopedStoreId = $request->user()?->scopedStoreId();
+        if ($scopedStoreId) {
+            $request->merge(['store_id' => $scopedStoreId]);
+        }
+
+        $validated = $request->validate([
+            'store_id' => ['required', 'integer', 'exists:stores,id'],
+        ]);
+
+        return (int) $validated['store_id'];
     }
 }

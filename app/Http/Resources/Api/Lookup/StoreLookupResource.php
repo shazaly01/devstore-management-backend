@@ -19,6 +19,7 @@ class StoreLookupResource extends JsonResource
             'name'           => $this->name,
             'is_active'      => (bool) $this->is_active,
             'wholesale_only' => (bool) $this->wholesale_only,
+            'default_to_largest_unit' => (bool) $this->default_to_largest_unit,
         ];
     }
 }

@@ -127,6 +127,44 @@ class WholesaleStorePolicyTest extends TestCase
         Sanctum::actingAs($this->superAdmin);
     }
 
+    public function test_largest_unit_default_is_optional_and_does_not_restrict_base_unit(): void
+    {
+        // المخازن القائمة لا تتغير، ومخازن الجملة تعمل بأكبر وحدة تلقائياً
+        $this->assertFalse($this->retailStore->fresh()->prefersLargestUnit());
+        $this->assertTrue($this->wholesaleStore->fresh()->prefersLargestUnit());
+
+        $storeId = $this->postJson('/api/stores', [
+            'name'                    => 'المخزن الرئيسي',
+            'default_to_largest_unit' => true,
+        ])->assertCreated()
+            ->assertJsonPath('data.default_to_largest_unit', true)
+            ->assertJsonPath('data.wholesale_only', false)
+            ->json('data.id');
+
+        $lookup = collect($this->getJson('/api/lookups/stores')->assertOk()->json('data'))->keyBy('id');
+        $this->assertTrue($lookup[$storeId]['default_to_largest_unit']);
+        $this->assertFalse($lookup[$this->retailStore->id]['default_to_largest_unit']);
+
+        $this->getJson('/api/items/' . $this->item->id . '?store_id=' . $storeId)
+            ->assertOk()
+            ->assertJsonPath('data.store_default_to_largest_unit', true)
+            ->assertJsonPath('data.store_wholesale_only', false);
+
+        // الخيار اقتراح فقط: الحبة تبقى مقبولة في هذا المخزن
+        $this->postJson('/api/opening-stocks/draft-items', [
+            'store_id' => $storeId,
+            'item_id'  => $this->item->id,
+            'mode'     => 'replace',
+            'lines'    => [['item_unit_id' => $this->pieceItemUnit->id, 'quantity' => 5, 'unit_cost' => 10]],
+        ])->assertSuccessful();
+
+        // تعديل لا يرسل الحقل (واجهة قديمة) لا يغيّر قيمته
+        $this->putJson('/api/stores/' . $storeId, ['name' => 'الرئيسي'])->assertOk()
+            ->assertJsonPath('data.default_to_largest_unit', true);
+        $this->putJson('/api/stores/' . $storeId, ['name' => 'الرئيسي', 'default_to_largest_unit' => false])->assertOk()
+            ->assertJsonPath('data.default_to_largest_unit', false);
+    }
+
     public function test_default_store_remains_non_wholesale_for_existing_clients(): void
     {
         $this->assertFalse($this->retailStore->fresh()->wholesale_only);

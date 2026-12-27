@@ -46,9 +46,12 @@ class StockAdjustmentResource extends JsonResource
                     ? (float) $line->batch->current_quantity
                     : null;
 
+                // تشغيلة جديدة في المسودة لم تُنشأ بعد، فرصيدها الدفتري صفر وليس رصيد الصنف الكلي
+                $isNewDraftBatch = $isDraft && $usesBatch && $line->item_batch_id === null;
+
                 $liveBookQty = $usesBatch && $batchBaseStock !== null
                     ? round($batchBaseStock / $unitFactor, 4)
-                    : round($currentBaseStock / $unitFactor, 4);
+                    : round(($isNewDraftBatch ? 0.0 : $currentBaseStock) / $unitFactor, 4);
 
                 $snapshotBookQty = $line->snapshot_book_quantity !== null
                     ? (float) $line->snapshot_book_quantity

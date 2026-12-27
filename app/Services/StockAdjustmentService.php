@@ -184,16 +184,52 @@ class StockAdjustmentService
             ->first();
 
         if (!$draft) {
-            $draft = StockAdjustment::create([
-                'store_id'        => $storeId,
-                'adjustment_date' => now(),
-                'status'          => StockAdjustment::STATUS_DRAFT,
-                'notes'           => 'جلسة جرد سريع - تسوية جردية',
-                'user_id'         => $userId,
-            ]);
+            $draft = $this->createQuickCountDraft($storeId, $userId);
         }
 
         return $draft->load($this->defaultRelations());
+    }
+
+    /**
+     * جلب مسودة التسوية الجارية للمخزن (التي بها أصناف فقط) دون إنشاء أي مستند
+     */
+    public function findActiveDraft(int $storeId): ?StockAdjustment
+    {
+        return StockAdjustment::where('store_id', $storeId)
+            ->where('status', StockAdjustment::STATUS_DRAFT)
+            ->whereHas('items')
+            ->with($this->defaultRelations())
+            ->latest('id')
+            ->first();
+    }
+
+    /**
+     * حفظ عدّ صنف في المسودة الجارية للمخزن، وفتح المسودة مع أول صنف فقط ضمن نفس العملية
+     */
+    public function saveItemToActiveDraft(int $storeId, array $data, int $userId): StockAdjustment
+    {
+        return DB::transaction(function () use ($storeId, $data, $userId) {
+            // قفل المخزن يمنع فتح مسودتين إذا بدأ مستخدمان الجرد في نفس اللحظة
+            Store::lockForUpdate()->findOrFail($storeId);
+
+            $draft = $this->findActiveDraft($storeId) ?? $this->createQuickCountDraft($storeId, $userId);
+
+            return $this->upsertDraftItem($draft, $data, $userId);
+        });
+    }
+
+    /**
+     * إنشاء رأس مسودة التسوية لجلسة الجرد السريع بتاريخ لحظة بدء العدّ
+     */
+    private function createQuickCountDraft(int $storeId, int $userId): StockAdjustment
+    {
+        return StockAdjustment::create([
+            'store_id'        => $storeId,
+            'adjustment_date' => now(),
+            'status'          => StockAdjustment::STATUS_DRAFT,
+            'notes'           => 'جلسة جرد سريع - تسوية جردية',
+            'user_id'         => $userId,
+        ]);
     }
 
     /**
@@ -248,9 +284,9 @@ class StockAdjustmentService
     }
 
     /**
-     * حذف سطر صنف محدد من مسودة التسوية الجردية
+     * حذف سطر صنف محدد من مسودة التسوية الجردية (وتُحذف المسودة نفسها ويُعاد null عند حذف آخر سطر)
      */
-    public function removeDraftItem(StockAdjustment $draft, int $lineId): StockAdjustment
+    public function removeDraftItem(StockAdjustment $draft, int $lineId): ?StockAdjustment
     {
         return DB::transaction(function () use ($draft, $lineId) {
             /** @var StockAdjustment $lockedDraft */
@@ -261,6 +297,12 @@ class StockAdjustmentService
 
             $line = $lockedDraft->items()->where('id', $lineId)->firstOrFail();
             $line->delete();
+
+            if ($lockedDraft->items()->doesntExist()) {
+                $lockedDraft->delete();
+
+                return null;
+            }
 
             return $lockedDraft->refresh()->load($this->defaultRelations());
         });
@@ -289,16 +331,15 @@ class StockAdjustmentService
             if ($unitFactor <= 0) {
                 $unitFactor = 1.0;
             }
-            $usesBatch = $line->item ? $line->item->usesBatchTracking() : false;
             $storeStock = (float) ($line->item?->stocks->where('store_id', $draft->store_id)->first()?->current_quantity ?? 0);
-            $liveBaseQty = $usesBatch && $line->batch ? (float) $line->batch->current_quantity : $storeStock;
+            $liveBaseQty = $this->resolveLiveBaseQuantity($line, $storeStock);
             $liveBookQty = round($liveBaseQty / $unitFactor, 4);
 
-            $diff = round((float) $line->physical_quantity - $liveBookQty, 4);
-            $value = abs($diff * (float) $line->unit_cost);
-            if ($diff < 0) {
+            $baseDiff = round($this->toBaseQuantity((float) $line->physical_quantity, $unitFactor) - $liveBaseQty, 4);
+            $value = abs($baseDiff * (float) $line->unit_cost / $unitFactor);
+            if ($baseDiff < 0) {
                 $totalShortage += $value;
-            } elseif ($diff > 0) {
+            } elseif ($baseDiff > 0) {
                 $totalSurplus += $value;
             }
 
@@ -381,19 +422,19 @@ class StockAdjustmentService
                     $countedBatchIds[] = $line->item_batch_id;
                 }
 
+                $factor = (float) ($line->itemUnit?->conversion_factor ?? 1.0);
+                if ($factor <= 0) {
+                    $factor = 1.0;
+                }
                 $physicalQty = (float) $line->physical_quantity;
+                $physicalBase = $this->toBaseQuantity($physicalQty, $factor);
                 if ($movementResolution === 'adjust_by_delta' && $line->snapshot_book_quantity !== null) {
-                    $factor = (float) ($line->itemUnit?->conversion_factor ?? 1.0);
-                    if ($factor <= 0) {
-                        $factor = 1.0;
-                    }
-                    $usesBatch = $line->item ? $line->item->usesBatchTracking() : false;
                     $storeStock = (float) ($line->item?->stocks->first()?->current_quantity ?? 0);
-                    $liveBase = $usesBatch && $line->batch ? (float) $line->batch->current_quantity : $storeStock;
-                    $liveBook = round($liveBase / $factor, 4);
-                    $delta = round($liveBook - (float) $line->snapshot_book_quantity, 4);
-                    if (abs($delta) >= 0.0001) {
-                        $physicalQty = max(0.0, round($physicalQty + $delta, 4));
+                    $liveBase = $this->resolveLiveBaseQuantity($line, $storeStock);
+                    $baseDelta = round($liveBase - $this->toBaseQuantity((float) $line->snapshot_book_quantity, $factor), 4);
+                    if (abs($baseDelta) > $this->roundingTolerance($factor)) {
+                        $physicalBase = max(0.0, round($physicalBase + $baseDelta, 4));
+                        $physicalQty = round($physicalBase / $factor, 4);
                     }
                 }
 
@@ -404,6 +445,7 @@ class StockAdjustmentService
                     'batch_number'           => $line->batch_number,
                     'expiry_date'            => $line->expiry_date?->format('Y-m-d'),
                     'physical_quantity'      => $physicalQty,
+                    'physical_base_quantity' => $physicalBase,
                     'snapshot_book_quantity' => $line->snapshot_book_quantity,
                     'counted_at'             => $line->counted_at,
                     'unit_cost'              => (float) $line->unit_cost,
@@ -570,11 +612,6 @@ class StockAdjustmentService
             $normalizedBatch = null;
             $expiryStr = null;
 
-            $movementQty = 0.0;
-            $movementFactor = $unitFactor;
-            $movementUnitName = $unitName;
-            $movementCostPrice = $unitCost;
-
             if ($item->usesBatchTracking()) {
                 if (!empty($itemData['item_batch_id'])) {
                     $batch = $this->batchService->resolveExistingBatch(
@@ -601,30 +638,6 @@ class StockAdjustmentService
                 $newlyTouchedBatchIds[] = $resolvedBatchId;
 
                 $baseBookQty = (float) $batch->current_quantity;
-                $bookQty = round($baseBookQty / $unitFactor, 4);
-
-                if (abs($physicalQty - $bookQty) < 0.0001) {
-                    $baseDiff = 0.0000;
-                    $qtyDifference = 0.0000;
-                } else {
-                    $targetBaseQty = round($physicalQty * $unitFactor, 4);
-                    $baseDiff = round($targetBaseQty - $baseBookQty, 4);
-                    $qtyDifference = round($baseDiff / $unitFactor, 4);
-                }
-
-                $movementPayload = $this->resolveMovementPayloadForBatch(
-                    $qtyDifference,
-                    $baseDiff,
-                    $unitFactor,
-                    $unitName,
-                    $baseUnitName,
-                    $unitCost
-                );
-
-                $movementQty = $movementPayload['quantity'];
-                $movementFactor = $movementPayload['unit_factor'];
-                $movementUnitName = $movementPayload['unit_name'];
-                $movementCostPrice = $movementPayload['unit_cost'];
             } else {
                 $stock = ItemStock::where('item_id', $item->id)
                     ->where('store_id', $adjustment->store_id)
@@ -632,13 +645,33 @@ class StockAdjustmentService
                     ->first();
 
                 $baseBookQty = $stock ? (float) $stock->current_quantity : 0.00;
-                $bookQty = $unitFactor > 0 ? ($baseBookQty / $unitFactor) : $baseBookQty;
-                $qtyDifference = round($physicalQty - $bookQty, 4);
-                $movementQty = $qtyDifference;
             }
 
-            $lineValue = abs($qtyDifference * $unitCost);
-            if ($qtyDifference < 0) {
+            // الفرق يُحسب بالوحدة الصغرى مباشرة حتى لا يتحول تقريب الوحدة الكبرى إلى كسر في الرصيد
+            $bookQty = round($baseBookQty / $unitFactor, 4);
+            $targetBaseQty = isset($itemData['physical_base_quantity'])
+                ? (float) $itemData['physical_base_quantity']
+                : $this->toBaseQuantity($physicalQty, $unitFactor);
+            $baseDiff = round($targetBaseQty - $baseBookQty, 4);
+
+            // كمية وزنية كسرية تطابق الدفتري بعد التقريب لا تُعد فرقاً جردياً
+            $isWholeTarget = abs($targetBaseQty - round($targetBaseQty)) < 0.0001;
+            if (!$isWholeTarget && abs($physicalQty - $bookQty) < 0.0001) {
+                $baseDiff = 0.0000;
+            }
+            $qtyDifference = round($baseDiff / $unitFactor, 4);
+
+            $movementPayload = $this->resolveMovementPayload(
+                $qtyDifference,
+                $baseDiff,
+                $unitFactor,
+                $unitName,
+                $baseUnitName,
+                $unitCost
+            );
+
+            $lineValue = abs($baseDiff * $unitCost / $unitFactor);
+            if ($baseDiff < 0) {
                 $totalShortageValue += $lineValue;
             } else {
                 $totalSurplusValue += $lineValue;
@@ -664,10 +697,10 @@ class StockAdjustmentService
                 $itemUnit->id,
                 'adjustment',
                 $adjustment->adjustment_number,
-                $movementUnitName,
-                $movementQty,
-                $movementFactor,
-                $movementCostPrice,
+                $movementPayload['unit_name'],
+                $movementPayload['quantity'],
+                $movementPayload['unit_factor'],
+                $movementPayload['unit_cost'],
                 $movementNote ?? ('حركة تسوية تلقائية ناتجة عن مستند رقم: ' . $adjustment->adjustment_number),
                 $userId,
                 $resolvedBatchId
@@ -734,10 +767,10 @@ class StockAdjustmentService
         if ($mode === 'add' && $existingLine) {
             $existingUnit = $unitsById->get($existingLine->item_unit_id) ?? $baseItemUnit;
             $existingFactor = (float) ($existingUnit->conversion_factor > 0 ? $existingUnit->conversion_factor : 1.0);
-            $incomingBaseQty += (float) $existingLine->physical_quantity * $existingFactor;
+            $incomingBaseQty += $this->toBaseQuantity((float) $existingLine->physical_quantity, $existingFactor);
 
             if ($existingLine->snapshot_book_quantity !== null) {
-                $snapshotBookBase = (float) $existingLine->snapshot_book_quantity * $existingFactor;
+                $snapshotBookBase = $this->toBaseQuantity((float) $existingLine->snapshot_book_quantity, $existingFactor);
             }
             $countedAt = $existingLine->counted_at ?? now();
 
@@ -750,13 +783,12 @@ class StockAdjustmentService
                 : $baseItemUnit;
         }
 
+        $targetUnit = $this->resolveExactCountingUnit($item, $targetUnit, $baseItemUnit, $incomingBaseQty, $snapshotBookBase);
         $targetFactor = (float) ($targetUnit->conversion_factor > 0 ? $targetUnit->conversion_factor : 1.0);
         $physicalQty = round($incomingBaseQty / $targetFactor, 4);
         $bookQty = round($snapshotBookBase / $targetFactor, 4);
         $diffQty = round($physicalQty - $bookQty, 4);
-        $unitCost = (count($distinctUnitIds) === 1 && (int) $distinctUnitIds[0] === $targetUnit->id && $singleCost !== null)
-            ? $singleCost
-            : (float) $targetUnit->cost;
+        $unitCost = $this->resolveDraftUnitCost($targetUnit, $distinctUnitIds, $singleCost, $unitsById);
 
         $draft->items()->where('item_id', $item->id)->delete();
 
@@ -854,10 +886,10 @@ class StockAdjustmentService
             if ($existing) {
                 $existingUnit = $unitsById->get($existing->item_unit_id) ?? $baseItemUnit;
                 $existingFactor = (float) ($existingUnit->conversion_factor > 0 ? $existingUnit->conversion_factor : 1.0);
-                $totalBaseQty += (float) $existing->physical_quantity * $existingFactor;
+                $totalBaseQty += $this->toBaseQuantity((float) $existing->physical_quantity, $existingFactor);
 
                 if ($existing->snapshot_book_quantity !== null) {
-                    $snapshotBookBase = (float) $existing->snapshot_book_quantity * $existingFactor;
+                    $snapshotBookBase = $this->toBaseQuantity((float) $existing->snapshot_book_quantity, $existingFactor);
                 }
                 $countedAt = $existing->counted_at ?? now();
 
@@ -870,13 +902,12 @@ class StockAdjustmentService
                     : $baseItemUnit;
             }
 
+            $targetUnit = $this->resolveExactCountingUnit($item, $targetUnit, $baseItemUnit, $totalBaseQty, $snapshotBookBase);
             $targetFactor = (float) ($targetUnit->conversion_factor > 0 ? $targetUnit->conversion_factor : 1.0);
             $physicalQty = round($totalBaseQty / $targetFactor, 4);
             $bookQty = round($snapshotBookBase / $targetFactor, 4);
             $diffQty = round($physicalQty - $bookQty, 4);
-            $unitCost = (count($distinctUnits) === 1 && (int) $distinctUnits[0] === $targetUnit->id && $data['single_cost'] !== null)
-                ? $data['single_cost']
-                : (float) $targetUnit->cost;
+            $unitCost = $this->resolveDraftUnitCost($targetUnit, $distinctUnits, $data['single_cost'], $unitsById);
 
             $payload = [
                 'item_id'                => $item->id,
@@ -1015,11 +1046,106 @@ class StockAdjustmentService
     }
 
     /**
-     * ضمان عدم نشوء فروقات كسرية في رصيد التشغيلة عند تسوية أو إتلاف كمية بالوحدة الكبرى
+     * الرصيد الدفتري الحالي المقابل لسطر المسودة بالوحدة الصغرى
+     *
+     * التشغيلة الجديدة لم تُنشأ بعد فرصيدها الدفتري صفر، ولا تُقارن برصيد الصنف الكلي في المخزن
+     */
+    private function resolveLiveBaseQuantity(StockAdjustmentItem $line, float $storeStock): float
+    {
+        if (!$line->item || !$line->item->usesBatchTracking()) {
+            return $storeStock;
+        }
+
+        if ($line->item_batch_id === null) {
+            return 0.0;
+        }
+
+        return $line->batch ? (float) $line->batch->current_quantity : $storeStock;
+    }
+
+    /**
+     * أقصى فرق بالوحدة الصغرى يمكن أن ينتج عن حفظ الكمية بأربع خانات عشرية بوحدة أكبر
+     */
+    private function roundingTolerance(float $factor): float
+    {
+        return ($factor * 0.00005) + 0.000001;
+    }
+
+    /**
+     * تحويل كمية محفوظة بوحدة ما إلى الوحدة الصغرى مع إزالة أثر التقريب (2.4167 كرتونة × 12 = 29 وليس 29.0004)
+     */
+    private function toBaseQuantity(float $quantity, float $factor): float
+    {
+        $raw = $quantity * $factor;
+        $nearestWhole = round($raw);
+
+        return abs($raw - $nearestWhole) <= $this->roundingTolerance($factor)
+            ? $nearestWhole
+            : round($raw, 4);
+    }
+
+    /**
+     * اختيار وحدة تمثل المعدود والدفتري معاً بدون كسور: الوحدة المدخلة إن أمكن،
+     * وإلا الوحدة الصغرى، أو أكبر وحدة جملة مناسبة داخل مخازن الجملة
+     */
+    private function resolveExactCountingUnit(
+        Item $item,
+        ItemUnit $preferredUnit,
+        ItemUnit $baseItemUnit,
+        float $physicalBase,
+        float $bookBase
+    ): ItemUnit {
+        $unitPolicy = app(StoreUnitPolicyService::class);
+        $fits = fn (ItemUnit $unit) => $unitPolicy->isExactMultiple($physicalBase, (float) $unit->conversion_factor)
+            && $unitPolicy->isExactMultiple($bookBase, (float) $unit->conversion_factor);
+
+        if ($fits($preferredUnit)) {
+            return $preferredUnit;
+        }
+
+        if ((float) $baseItemUnit->conversion_factor <= 1.0) {
+            return $baseItemUnit;
+        }
+
+        $allowedUnits = $unitPolicy->resolveAllowedWholesaleUnits($item)
+            ->sortByDesc('conversion_factor')
+            ->values();
+
+        return $allowedUnits->first($fits) ?? $allowedUnits->last() ?? $baseItemUnit;
+    }
+
+    /**
+     * تكلفة سطر المسودة بالوحدة المعتمدة: المدخلة إن كانت لنفس الوحدة، ثم تكلفة الكرت، ثم المشتقة بمعامل التحويل
+     *
+     * @param  array<int, int>  $enteredUnitIds
+     */
+    private function resolveDraftUnitCost(ItemUnit $targetUnit, array $enteredUnitIds, ?float $enteredCost, $unitsById): float
+    {
+        $enteredUnit = count($enteredUnitIds) === 1 ? $unitsById->get($enteredUnitIds[0]) : null;
+        if (!$enteredUnit || $enteredCost === null) {
+            return (float) $targetUnit->cost;
+        }
+
+        if ((int) $enteredUnit->id === (int) $targetUnit->id) {
+            return $enteredCost;
+        }
+
+        if ((float) $targetUnit->cost > 0) {
+            return (float) $targetUnit->cost;
+        }
+
+        $enteredFactor = (float) ($enteredUnit->conversion_factor > 0 ? $enteredUnit->conversion_factor : 1.0);
+        $targetFactor = (float) ($targetUnit->conversion_factor > 0 ? $targetUnit->conversion_factor : 1.0);
+
+        return round($enteredCost / $enteredFactor * $targetFactor, 4);
+    }
+
+    /**
+     * ضمان عدم نشوء فروقات كسرية في الرصيد عند تسوية أو إتلاف كمية بالوحدة الكبرى
      *
      * @return array{quantity: float, unit_factor: float, unit_name: string, unit_cost: float}
      */
-    protected function resolveMovementPayloadForBatch(
+    protected function resolveMovementPayload(
         float $qtyDifference,
         float $baseDiff,
         float $unitFactor,
@@ -1064,11 +1190,15 @@ class StockAdjustmentService
             throw new Exception('فشل التوجيه المحاسبي: يجب تهيئة أكواد الحسابات السيادية للمخازن والمصروفات والإيرادات أولاً.');
         }
 
+        // العجز والفائض يُنسبان لمركز تكلفة المخزن المجرود (إن وُجد) مع بقاء القيد متوازناً داخل المركز نفسه
+        $costCenterId = Store::whereKey($adjustment->store_id)->value('cost_center_id');
+
         $lines = [];
 
         if ($shortage > 0) {
             $lines[] = [
                 'account_id'      => $shortageExpenseAccount->id,
+                'cost_center_id'  => $costCenterId,
                 'sub_ledger_type' => null,
                 'sub_ledger_id'   => null,
                 'debit'           => $shortage,
@@ -1078,6 +1208,7 @@ class StockAdjustmentService
 
             $lines[] = [
                 'account_id'      => $inventoryAccount->id,
+                'cost_center_id'  => $costCenterId,
                 'sub_ledger_type' => Store::class,
                 'sub_ledger_id'   => $adjustment->store_id,
                 'debit'           => 0.00,
@@ -1089,6 +1220,7 @@ class StockAdjustmentService
         if ($surplus > 0) {
             $lines[] = [
                 'account_id'      => $inventoryAccount->id,
+                'cost_center_id'  => $costCenterId,
                 'sub_ledger_type' => Store::class,
                 'sub_ledger_id'   => $adjustment->store_id,
                 'debit'           => $surplus,
@@ -1098,6 +1230,7 @@ class StockAdjustmentService
 
             $lines[] = [
                 'account_id'      => $surplusIncomeAccount->id,
+                'cost_center_id'  => $costCenterId,
                 'sub_ledger_type' => null,
                 'sub_ledger_id'   => null,
                 'debit'           => 0.00,

@@ -58,6 +58,7 @@ class StoreController extends Controller
             'cost_center_id' => $validatedData['cost_center_id'] ?? null,
             'is_active'      => true,
             'wholesale_only' => (bool) ($validatedData['wholesale_only'] ?? false),
+            'default_to_largest_unit' => (bool) ($validatedData['default_to_largest_unit'] ?? false),
         ]);
 
         // [تعديل]: جلب علاقة الحساب فوراً بعد الحفظ لتضمينها في الـ Resource الراجع للاستجابة الفورية في الواجهة

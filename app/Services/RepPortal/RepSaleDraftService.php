@@ -419,14 +419,14 @@ class RepSaleDraftService
     }
 
     /**
-     * الوحدة الافتراضية: أول وحدة جملة في مخازن الجملة، وإلا الوحدة الأساسية
+     * الوحدة الافتراضية: أكبر وحدة في المخازن التي تعمل بها، وإلا الوحدة الأساسية
      *
      * @param  Collection<int, ItemUnit>  $units
      */
     protected function defaultUnit(Item $item, Store $store, Collection $units): ?ItemUnit
     {
-        if ($store->wholesale_only && $item->item_type !== 'service') {
-            return $units->first();
+        if ($store->prefersLargestUnit() && $item->item_type !== 'service') {
+            return $this->unitPolicy->resolveWholesaleUnit($item);
         }
 
         return $units->first(fn (ItemUnit $u) => (int) $u->unit_id === (int) $item->base_unit_id || (float) $u->conversion_factor === 1.0)

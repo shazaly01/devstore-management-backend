@@ -3,9 +3,12 @@
 namespace Tests\Feature;
 
 use App\Models\Account;
+use App\Models\CostCenter;
 use App\Models\Customer;
 use App\Models\Expense;
 use App\Models\FiscalYear;
+use App\Models\Item;
+use App\Models\ItemUnit;
 use App\Models\JournalEntry;
 use App\Models\OpeningStock;
 use App\Models\Purchase;
@@ -15,6 +18,7 @@ use App\Models\StockTransfer;
 use App\Models\Store;
 use App\Models\Supplier;
 use App\Models\Treasury;
+use App\Models\Unit;
 use App\Models\User;
 use App\Models\Voucher;
 use App\Services\LicenseService;
@@ -612,6 +616,161 @@ class FiscalYearTest extends TestCase
         $this->assertEquals(300.0, (float) $this->expenseAccount->fresh()->current_balance);
         $this->assertEquals(300.0, (float) $rentExpense->fresh()->current_balance);
         $this->assertEquals(13950.0, (float) $this->treasuryAccount->fresh()->current_balance);
+    }
+
+    public function test_trial_balance_and_retained_earnings_are_split_by_cost_center(): void
+    {
+        $inventoryAccount = Account::where('code', Account::CODE_INVENTORY)->firstOrFail();
+        $supplier = Supplier::create([
+            'name'            => 'المصنع',
+            'account_id'      => Account::where('code', Account::CODE_SUPPLIERS)->firstOrFail()->id,
+            'opening_balance' => 0,
+            'current_balance' => 0,
+        ]);
+        $customer = Customer::create([
+            'name'            => 'عميل الفرعين',
+            'account_id'      => $this->customerAccount->id,
+            'opening_balance' => 0,
+            'current_balance' => 0,
+        ]);
+        $unit = Unit::create(['name' => 'حبة']);
+        $item = Item::create([
+            'name'         => 'صنف الفروع',
+            'item_type'    => 'product',
+            'base_unit_id' => $unit->id,
+            'is_active'    => true,
+            'is_composite' => false,
+        ]);
+        $itemUnit = ItemUnit::create([
+            'item_id'           => $item->id,
+            'unit_id'           => $unit->id,
+            'conversion_factor' => 1,
+            'cost'              => 50,
+            'price'             => 100,
+        ]);
+
+        [$centerA, $centerB] = array_map(
+            fn (string $code) => CostCenter::create(['code' => $code, 'name' => "فرع {$code}", 'is_active' => true]),
+            ['BR-A', 'BR-B']
+        );
+        [$storeA, $storeB] = array_map(
+            fn (CostCenter $center) => Store::create([
+                'name'            => "مخزن {$center->code}",
+                'account_id'      => $inventoryAccount->id,
+                'cost_center_id'  => $center->id,
+                'opening_balance' => 0,
+                'current_balance' => 0,
+            ]),
+            [$centerA, $centerB]
+        );
+
+        [$fy2026Id, $fy2027Id] = array_map(
+            fn (string $year) => $this->postJson('/api/fiscal-years', [
+                'name'       => $year,
+                'start_date' => "{$year}-01-01",
+                'end_date'   => "{$year}-12-31",
+            ])->assertCreated()->json('data.id'),
+            ['2026', '2027']
+        );
+
+        $invoice = function (string $resource, Store $store, float $quantity, float $price, array $extra) use ($item, $itemUnit): int {
+            $total = $quantity * $price;
+
+            return (int) $this->postJson("/api/{$resource}", array_merge([
+                'store_id'       => $store->id,
+                'cost_center_id' => $store->cost_center_id,
+                'invoice_date'   => '2026-12-10',
+                'payment_type'   => 'credit',
+                'subtotal'       => $total,
+                'grand_total'    => $total,
+                'items'          => [[
+                    'item_id'      => $item->id,
+                    'item_unit_id' => $itemUnit->id,
+                    'quantity'     => $quantity,
+                    'unit_price'   => $price,
+                    'unit_cost'    => $price,
+                    'subtotal'     => $total,
+                    'grand_total'  => $total,
+                ]],
+            ], $extra))->assertCreated()->json('data.id');
+        };
+
+        // الفرع أ: شراء آجل 1000، بيع نقدي 800، مرتجع نقدي 200 => ربح 300
+        $cash = ['customer_id' => $customer->id, 'payment_type' => 'cash', 'treasury_id' => $this->treasury->id];
+        $invoice('purchases', $storeA, 20, 50, ['invoice_type' => 'purchase', 'supplier_id' => $supplier->id]);
+        $saleId = $invoice('sales', $storeA, 8, 100, ['invoice_type' => 'sale'] + $cash);
+        $invoice('sales', $storeA, 2, 100, ['invoice_type' => 'return', 'parent_id' => $saleId] + $cash);
+
+        // الفرع ب: شراء آجل 500، بيع آجل 400، مصروف نقدي 250 => خسارة 50
+        $invoice('purchases', $storeB, 10, 50, ['invoice_type' => 'purchase', 'supplier_id' => $supplier->id]);
+        $invoice('sales', $storeB, 4, 100, ['invoice_type' => 'sale', 'customer_id' => $customer->id]);
+        $this->postJson('/api/journal-entries', [
+            'entry_date' => '2026-12-11',
+            'type'       => 'journal',
+            'lines'      => [
+                ['account_id' => $this->expenseAccount->id, 'cost_center_id' => $centerB->id, 'debit' => 250, 'credit' => 0],
+                [
+                    'account_id'      => $this->treasuryAccount->id,
+                    'debit'           => 0,
+                    'credit'          => 250,
+                    'sub_ledger_type' => Treasury::class,
+                    'sub_ledger_id'   => $this->treasury->id,
+                ],
+            ],
+        ])->assertCreated();
+
+        // أرصدة الإغلاق بإشارتها (المدين موجب) للحسابات النهائية غير الصفرية
+        $balances = function (int $fiscalYearId, ?CostCenter $center = null): array {
+            $response = $this->getJson('/api/reports/financial/trial-balance?' . http_build_query(array_filter([
+                'fiscal_year_id' => $fiscalYearId,
+                'cost_center_id' => $center?->id,
+            ])))->assertOk()
+                ->assertJsonPath('totals.is_balanced', true)
+                ->assertJsonPath('totals.is_balances_balanced', true);
+
+            return collect($response->json('data'))
+                ->where('is_parent', false)
+                ->mapWithKeys(fn ($row) => [$row['code'] => (float) $row['closing_debit'] - (float) $row['closing_credit']])
+                ->filter(fn ($balance) => $balance != 0.0)
+                ->all();
+        };
+
+        $this->assertEquals([
+            Account::CODE_TREASURY  => 600.0,
+            Account::CODE_INVENTORY => 700.0,
+            Account::CODE_SUPPLIERS => -1000.0,
+            Account::CODE_INCOME    => -600.0,
+            Account::CODE_COGS      => 300.0,
+        ], $balances($fy2026Id, $centerA));
+
+        $branchB = $balances($fy2026Id, $centerB);
+        $this->assertSame(300.0, $branchB[Account::CODE_INVENTORY]);
+        $this->assertSame(400.0, $branchB[Account::CODE_CUSTOMERS]);
+        $this->assertSame(-250.0, $branchB[Account::CODE_TREASURY]);
+        $this->assertSame(-500.0, $branchB[Account::CODE_SUPPLIERS]);
+
+        // الميزان العام يساوي مجموع الفرعين
+        $this->assertSame(1000.0, $balances($fy2026Id)[Account::CODE_INVENTORY]);
+
+        // الإقفال: سطر أرباح مرحلة لكل فرع بصافيه
+        $closingEntryId = $this->postJson("/api/fiscal-years/{$fy2026Id}/close")
+            ->assertOk()
+            ->json('data.closing_journal_entry_id');
+
+        $retainedAccount = Account::where('code', Account::CODE_RETAINED_EARNINGS)->firstOrFail();
+        $closingLines = JournalEntry::with('lines')->findOrFail($closingEntryId)->lines;
+        $retainedByCenter = $closingLines->where('account_id', $retainedAccount->id)
+            ->mapWithKeys(fn ($line) => [(int) $line->cost_center_id => (float) $line->credit - (float) $line->debit])
+            ->all();
+
+        $this->assertEquals([$centerA->id => 300.0, $centerB->id => -50.0], $retainedByCenter);
+        $this->assertEquals((float) $closingLines->sum('debit'), (float) $closingLines->sum('credit'));
+        $this->assertEquals(250.0, (float) $retainedAccount->fresh()->current_balance);
+
+        // السنة الجديدة تبدأ بأرباح كل فرع وحده
+        $this->assertSame(-300.0, $balances($fy2027Id, $centerA)[Account::CODE_RETAINED_EARNINGS]);
+        $this->assertSame(50.0, $balances($fy2027Id, $centerB)[Account::CODE_RETAINED_EARNINGS]);
+        $this->assertSame(-250.0, $balances($fy2027Id)[Account::CODE_RETAINED_EARNINGS]);
     }
 
     public function test_closing_preview_and_close_block_all_pending_draft_types(): void

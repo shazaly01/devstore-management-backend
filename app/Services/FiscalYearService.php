@@ -748,21 +748,24 @@ class FiscalYearService
     }
 
     /**
-     * توليد قيد إقفال السنة المالية لتصفير حسابات الإيرادات (3*) والمصروفات (4*) وترحيل الصافي إلى 2203
+     * توليد قيد إقفال السنة المالية لتصفير حسابات الإيرادات (3*) والمصروفات (4*) وترحيل صافي كل مركز تكلفة إلى 2203
      */
     protected function generateClosingEntry(FiscalYear $fiscalYear, ?int $actorUserId = null): ?JournalEntry
     {
         $pnlBalances = $this->queryFiscalYearPnlBalances($fiscalYear);
 
         $lines = [];
-        $totalClosingDebit = 0.00;
-        $totalClosingCredit = 0.00;
+        $netByCostCenter = [];
 
         foreach ($pnlBalances as $row) {
             $netDebit = round((float) $row->total_debit - (float) $row->total_credit, 2);
             if ($netDebit == 0.0) {
                 continue;
             }
+
+            // صافي النتيجة لكل مركز تكلفة (الموجب ربح والسالب خسارة، والمفتاح 0 للأسطر بلا مركز)
+            $costCenterKey = (int) $row->cost_center_id;
+            $netByCostCenter[$costCenterKey] = ($netByCostCenter[$costCenterKey] ?? 0.00) - $netDebit;
 
             $subLedgerType = !empty($row->sub_ledger_type) ? (string) $row->sub_ledger_type : null;
             $subLedgerId = !empty($row->sub_ledger_id) ? (int) $row->sub_ledger_id : null;
@@ -777,7 +780,6 @@ class FiscalYearService
                     'credit'          => $netDebit,
                     'line_notes'      => "إقفال حساب ({$row->account_name}) للسنة المالية {$fiscalYear->name}",
                 ];
-                $totalClosingCredit += $netDebit;
             } else {
                 $amount = abs($netDebit);
                 $lines[] = [
@@ -789,7 +791,6 @@ class FiscalYearService
                     'credit'          => 0.00,
                     'line_notes'      => "إقفال حساب ({$row->account_name}) للسنة المالية {$fiscalYear->name}",
                 ];
-                $totalClosingDebit += $amount;
             }
         }
 
@@ -797,25 +798,27 @@ class FiscalYearService
             return null;
         }
 
-        $netResult = round($totalClosingDebit - $totalClosingCredit, 2);
-        if ($netResult != 0.0) {
+        $netByCostCenter = array_filter(
+            array_map(fn (float $net) => round($net, 2), $netByCostCenter),
+            fn (float $net) => $net != 0.0
+        );
+
+        if (!empty($netByCostCenter)) {
             $retainedAccount = $this->ensureRetainedEarningsAccount();
 
-            if ($netResult > 0) {
-                // صافي ربح: يُرحّل دائناً إلى حساب الأرباح والخسائر المرحلة (2203)
+            // سطر مستقل لكل مركز حتى تحمل أرباح كل فرع المرحلة مركزه بدلاً من سطر إجمالي بلا مركز
+            foreach ($netByCostCenter as $costCenterKey => $netResult) {
+                $isProfit = $netResult > 0;
+
+                // الربح يُرحّل دائناً والخسارة مدينة إلى حساب الأرباح والخسائر المرحلة (2203)
                 $lines[] = [
-                    'account_id' => $retainedAccount->id,
-                    'debit'      => 0.00,
-                    'credit'     => $netResult,
-                    'line_notes' => "ترحيل صافي أرباح السنة المالية ({$fiscalYear->name}) إلى الأرباح المرحلة",
-                ];
-            } else {
-                // صافي خسارة: يُرحّل مديناً إلى حساب الأرباح والخسائر المرحلة (2203)
-                $lines[] = [
-                    'account_id' => $retainedAccount->id,
-                    'debit'      => abs($netResult),
-                    'credit'     => 0.00,
-                    'line_notes' => "ترحيل صافي خسائر السنة المالية ({$fiscalYear->name}) إلى الأرباح والخسائر المرحلة",
+                    'account_id'     => $retainedAccount->id,
+                    'cost_center_id' => $costCenterKey ?: null,
+                    'debit'          => $isProfit ? 0.00 : abs($netResult),
+                    'credit'         => $isProfit ? $netResult : 0.00,
+                    'line_notes'     => $isProfit
+                        ? "ترحيل صافي أرباح السنة المالية ({$fiscalYear->name}) إلى الأرباح المرحلة"
+                        : "ترحيل صافي خسائر السنة المالية ({$fiscalYear->name}) إلى الأرباح والخسائر المرحلة",
                 ];
             }
         }

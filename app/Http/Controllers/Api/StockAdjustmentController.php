@@ -197,17 +197,8 @@ class StockAdjustmentController extends Controller
     {
         $this->authorize('createDraft', StockAdjustment::class);
 
-        $scopedStoreId = $request->user()?->scopedStoreId();
-        if ($scopedStoreId) {
-            $request->merge(['store_id' => $scopedStoreId]);
-        }
-
-        $validated = $request->validate([
-            'store_id' => ['required', 'integer', 'exists:stores,id'],
-        ]);
-
         $draft = $this->adjustmentService->getOrCreateActiveDraft(
-            (int) $validated['store_id'],
+            $this->resolveQuickCountStoreId($request),
             (int) $request->user()->id
         );
 
@@ -215,6 +206,59 @@ class StockAdjustmentController extends Controller
             'success' => true,
             'data'    => new StockAdjustmentResource($draft),
         ]);
+    }
+
+    /**
+     * قراءة مسودة التسوية الجارية للمخزن دون إنشاء أي مستند (data = null عند عدم وجود جرد جارٍ)
+     */
+    public function currentDraft(Request $request): JsonResponse
+    {
+        $this->authorize('createDraft', StockAdjustment::class);
+
+        $draft = $this->adjustmentService->findActiveDraft($this->resolveQuickCountStoreId($request));
+
+        return response()->json([
+            'success' => true,
+            'data'    => $draft ? new StockAdjustmentResource($draft) : null,
+        ]);
+    }
+
+    /**
+     * حفظ عدّ صنف في مسودة التسوية الجارية للمخزن، وفتح المسودة تلقائياً مع أول صنف
+     */
+    public function saveItemToActiveDraft(UpsertStockAdjustmentDraftItemRequest $request): JsonResponse
+    {
+        // نفس صلاحية حفظ بقية الأصناف في المسودة حتى لا يتوقف المستخدم بعد أول صنف
+        $this->authorize('update', new StockAdjustment(['status' => StockAdjustment::STATUS_DRAFT]));
+
+        $storeId = $this->resolveQuickCountStoreId($request);
+
+        try {
+            $updated = $this->adjustmentService->saveItemToActiveDraft(
+                $storeId,
+                $request->validated(),
+                (int) $request->user()->id
+            );
+
+            return response()->json([
+                'success' => true,
+                'message' => 'تم حفظ عدّ الصنف في مسودة الجرد بنجاح.',
+                'data'    => new StockAdjustmentResource($updated),
+            ]);
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors'  => $e->errors(),
+            ], 422);
+        } catch (Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
     }
 
     /**
@@ -263,6 +307,14 @@ class StockAdjustmentController extends Controller
 
         try {
             $updated = $this->adjustmentService->removeDraftItem($stockAdjustment, $line);
+
+            if (!$updated) {
+                return response()->json([
+                    'success' => true,
+                    'message' => 'تم حذف آخر صنف وإلغاء مسودة الجرد الفارغة.',
+                    'data'    => null,
+                ]);
+            }
 
             return response()->json([
                 'success' => true,
@@ -343,5 +395,22 @@ class StockAdjustmentController extends Controller
         if ($scopedStoreId && (int) $stockAdjustment->store_id !== $scopedStoreId) {
             abort(403, 'عفواً، لا يمكنك الوصول إلى تسوية جردية تابعة لمخزن آخر.');
         }
+    }
+
+    /**
+     * تحديد مخزن جلسة الجرد السريع مع إلزام المستخدم المقيّد بمخزنه
+     */
+    private function resolveQuickCountStoreId(Request $request): int
+    {
+        $scopedStoreId = $request->user()?->scopedStoreId();
+        if ($scopedStoreId) {
+            $request->merge(['store_id' => $scopedStoreId]);
+        }
+
+        $validated = $request->validate([
+            'store_id' => ['required', 'integer', 'exists:stores,id'],
+        ]);
+
+        return (int) $validated['store_id'];
     }
 }

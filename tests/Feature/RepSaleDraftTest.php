@@ -139,6 +139,17 @@ class RepSaleDraftTest extends TestCase
         $this->repUser->assignRole(Role::where('name', 'Sales Representative')->where('guard_name', 'api')->firstOrFail());
     }
 
+    public function test_catalog_suggests_largest_unit_when_store_prefers_it(): void
+    {
+        Sanctum::actingAs($this->repUser, ['*']);
+        $url = '/api/rep/items?customer_id=' . $this->customer->id . '&search=بنادول';
+
+        $this->store->update(['default_to_largest_unit' => true]);
+        $response = $this->getJson($url)->assertOk()
+            ->assertJsonPath('data.0.default_unit_id', $this->boxUnit->id);
+        $this->assertCount(2, $response->json('data.0.units'));
+    }
+
     public function test_catalog_shows_customer_prices_and_store_stock_without_costs(): void
     {
         Sanctum::actingAs($this->repUser, ['*']);
