@@ -302,6 +302,41 @@ class PayrollWorkflowTest extends TestCase
         $this->assertSame(0.0, (float) $employee->fresh()->current_balance);
     }
 
+    public function test_posted_month_preview_shows_posted_amounts_even_for_deactivated_or_deleted_employees(): void
+    {
+        $accountant = $this->createEmployee('المحاسب', 2000);
+        $doctor = $this->createEmployee('الطبيب', 1000);
+
+        // قبل الترحيل: الراتب الأساسي ولا يوجد مبلغ مرحّل
+        $preview = $this->getJson('/api/payroll-runs/preview?period=2026-12')->assertOk();
+        $this->assertNull($preview->json('data.employees.0.posted_amount'));
+        $this->assertSame(3000.0, (float) $preview->json('data.total_salaries'));
+
+        // ترحيل المحاسب بأقل من راتبه الأساسي، ثم إيقافه وحذف الطبيب وإضافة موظف جديد
+        $run = $this->postJson('/api/payroll-runs', $this->runPayload([[$accountant, 1250], [$doctor, 1000]]))->assertCreated();
+        $accountant->update(['is_active' => false]);
+        $doctor->delete();
+        $newEmployee = $this->createEmployee('موظف جديد', 500);
+
+        // الشهر المرحّل ثابت: موظفوه ومبالغه كما رُحّلت دون الموظف المضاف بعده
+        $posted = $this->getJson('/api/payroll-runs/preview?period=2026-12')->assertOk();
+        $this->assertTrue($posted->json('data.already_posted'));
+        $this->assertEquals(
+            [$accountant->id => 1250, $doctor->id => 1000],
+            collect($posted->json('data.employees'))->pluck('posted_amount', 'employee_id')->all()
+        );
+        $this->assertSame(2250.0, (float) $posted->json('data.total_salaries'));
+
+        // الشهر التالي والشهر بعد إلغاء ترحيله: الموظفون النشطون فقط برواتبهم الأساسية
+        $this->deleteJson('/api/payroll-runs/' . $run->json('data.id'))->assertOk();
+        foreach (['2027-01', '2026-12'] as $period) {
+            $open = $this->getJson("/api/payroll-runs/preview?period={$period}")->assertOk();
+            $this->assertFalse($open->json('data.already_posted'));
+            $this->assertSame([$newEmployee->id], collect($open->json('data.employees'))->pluck('employee_id')->all());
+            $this->assertSame(500.0, (float) $open->json('data.total_salaries'));
+        }
+    }
+
     public function test_purchases_after_run_date_are_not_deducted(): void
     {
         $employee = $this->createEmployee('مازن', 1000);

@@ -34,19 +34,25 @@ class PayrollService
     }
 
     /**
-     * معاينة ترحيل شهر: الموظفون النشطون برواتبهم وأرصدتهم الحالية والصافي المتوقع بعد الترحيل
+     * معاينة ترحيل شهر: الموظفون النشطون برواتبهم وأرصدتهم الحالية والصافي المتوقع بعد الترحيل.
+     * الشهر المرحّل يُعرض من أسطر الترحيل نفسها: موظفوه ومبالغه المرحّلة ولو أُوقف الموظف أو حُذف بعدها.
      */
     public function preview(string $period, ?string $runDate = null): array
     {
         $existingRun = PayrollRun::where('period', $period)->first();
+        $postedAmounts = $existingRun?->lines()->pluck('amount', 'employee_id');
         $asOfDate = $runDate ?: $this->periodEndDate($period);
 
         $employees = Employee::query()
-            ->active()
+            ->when(
+                $existingRun,
+                fn ($query) => $query->withTrashed()->whereIn('id', $postedAmounts->keys()),
+                fn ($query) => $query->active()
+            )
             ->with(['costCenter:id,name', 'customer:id,name,current_balance'])
             ->orderBy('name')
             ->get()
-            ->map(function (Employee $employee) use ($asOfDate, $existingRun) {
+            ->map(function (Employee $employee) use ($asOfDate, $existingRun, $postedAmounts) {
                 $salary = round((float) $employee->basic_salary, 2);
                 $balance = round((float) $employee->current_balance, 2);
                 $purchasesDue = $employee->customer ? $this->purchasesDueAsOf($employee->customer, $asOfDate) : 0.00;
@@ -60,6 +66,8 @@ class PayrollService
                     'customer_id'      => $employee->customer_id,
                     'customer_name'    => $employee->customer?->name,
                     'basic_salary'     => $salary,
+                    // المبلغ المرحّل فعلاً لهذا الشهر (null قبل الترحيل)
+                    'posted_amount'    => $existingRun ? round((float) $postedAmounts[$employee->id], 2) : null,
                     'current_balance'  => $balance,
                     'purchases_due'    => $purchasesDue,
                     // الشهر المرحّل: راتبه وخصم مشترياته أصبحا ضمن الرصيد الحالي فلا يُحسبان مرة ثانية
@@ -76,7 +84,7 @@ class PayrollService
             'already_posted'  => $existingRun !== null,
             'run_id'          => $existingRun?->id,
             'employees'       => $employees,
-            'total_salaries'  => round((float) $employees->sum('basic_salary'), 2),
+            'total_salaries'  => round((float) $employees->sum($existingRun ? 'posted_amount' : 'basic_salary'), 2),
             'total_purchases' => round((float) $employees->sum('purchases_due'), 2),
         ];
     }
