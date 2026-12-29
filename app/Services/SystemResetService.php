@@ -411,6 +411,7 @@ class SystemResetService
             'bank_id'                 => null,
             'cost_center_id'          => null,
             'sales_representative_id' => null,
+            'employee_id'             => null,
             'opening_balance'         => 0.0000,
             'current_balance'         => 0.0000,
             'updated_at'              => now(),

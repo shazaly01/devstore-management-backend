@@ -23,7 +23,7 @@ class UserController extends Controller
     {
         $perPage = $request->get('per_page', 15);
 
-        $users = User::with(['roles', 'store', 'treasury', 'bank', 'costCenter', 'salesRepresentative'])
+        $users = User::with(['roles', 'store', 'treasury', 'bank', 'costCenter', 'salesRepresentative', 'employee'])
             ->when($request->filled('type'), function ($query) use ($request) {
                 $query->where('type', $request->type);
             })
@@ -51,6 +51,7 @@ class UserController extends Controller
                 'bank_id'                 => $validated['bank_id'] ?? null,
                 'cost_center_id'          => $validated['cost_center_id'] ?? null,
                 'sales_representative_id' => $validated['sales_representative_id'] ?? null,
+                'employee_id'             => $validated['employee_id'] ?? null,
                 'price_list_id'           => $validated['price_list_id'] ?? null,
                 'stock_control'           => (bool) ($validated['stock_control'] ?? false),
             ];
@@ -60,7 +61,7 @@ class UserController extends Controller
             $user->assignRole($validated['roles']);
             DB::commit();
 
-            return new UserResource($user->load(['roles', 'store', 'treasury', 'bank', 'costCenter', 'salesRepresentative']));
+            return new UserResource($user->load(['roles', 'store', 'treasury', 'bank', 'costCenter', 'salesRepresentative', 'employee']));
         } catch (\Exception $e) {
             DB::rollBack();
             return response()->json(['message' => 'Failed to create user.', 'error' => $e->getMessage()], 500);
@@ -69,7 +70,7 @@ class UserController extends Controller
 
     public function show(User $user)
     {
-        return new UserResource($user->load(['roles', 'store', 'treasury', 'bank', 'costCenter', 'salesRepresentative']));
+        return new UserResource($user->load(['roles', 'store', 'treasury', 'bank', 'costCenter', 'salesRepresentative', 'employee']));
     }
 
     public function update(UpdateUserRequest $request, User $user)
@@ -93,6 +94,9 @@ class UserController extends Controller
                 'sales_representative_id' => array_key_exists('sales_representative_id', $validated)
                     ? $validated['sales_representative_id']
                     : $user->sales_representative_id,
+                'employee_id'    => array_key_exists('employee_id', $validated)
+                    ? $validated['employee_id']
+                    : $user->employee_id,
                 'price_list_id'  => array_key_exists('price_list_id', $validated)
                     ? $validated['price_list_id']
                     : $user->price_list_id,
@@ -110,7 +114,7 @@ class UserController extends Controller
             $user->syncRoles($validated['roles']);
             DB::commit();
 
-            return new UserResource($user->fresh()->load(['roles', 'store', 'treasury', 'bank', 'costCenter', 'salesRepresentative']));
+            return new UserResource($user->fresh()->load(['roles', 'store', 'treasury', 'bank', 'costCenter', 'salesRepresentative', 'employee']));
         } catch (\Exception $e) {
             DB::rollBack();
             return response()->json(['message' => 'Failed to update user.', 'error' => $e->getMessage()], 500);

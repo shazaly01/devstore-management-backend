@@ -48,6 +48,12 @@ class StoreUserRequest extends FormRequest
                 // مستخدم واحد فقط لكل مندوب لضمان وضوح المسؤولية عن المسودات والنقد المحصّل
                 Rule::unique('users', 'sales_representative_id')->whereNull('deleted_at'),
             ],
+            'employee_id'             => [
+                'nullable',
+                'integer',
+                Rule::exists('employees', 'id')->whereNull('deleted_at'),
+                Rule::unique('users', 'employee_id')->whereNull('deleted_at'),
+            ],
 
             // ضبط التحكم بالمخزون
             'stock_control'  => 'nullable|boolean',
@@ -61,6 +67,8 @@ class StoreUserRequest extends FormRequest
     {
         return [
             'sales_representative_id.unique' => 'هذا المندوب مرتبط بمستخدم آخر بالفعل. لكل مندوب حساب مستخدم واحد فقط.',
+            'employee_id.unique'             => 'هذا الموظف مرتبط بمستخدم آخر بالفعل. لكل موظف حساب مستخدم واحد فقط.',
+            'employee_id.exists'             => 'الموظف المختار غير موجود.',
         ];
     }
 

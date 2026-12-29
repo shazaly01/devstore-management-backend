@@ -32,6 +32,7 @@ use App\Http\Controllers\Api\SaleInstallmentController;
 use App\Http\Controllers\Api\CustomerController;
 use App\Http\Controllers\Api\SupplierController;
 use App\Http\Controllers\Api\EmployeeController;
+use App\Http\Controllers\Api\MyAccountController;
 use App\Http\Controllers\Api\PayrollRunController;
 use App\Http\Controllers\Api\SalesRepresentativeController;
 
@@ -172,7 +173,16 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('suppliers', SupplierController::class);
     Route::get('employees/{employee}/statement', [EmployeeController::class, 'statement'])
         ->name('employees.statement');
+    Route::get('employees/{employee}/purchases/{sale}', [EmployeeController::class, 'purchaseInvoice'])
+        ->whereNumber('sale')
+        ->name('employees.purchases.show');
     Route::apiResource('employees', EmployeeController::class);
+
+    // حسابي: كشف حساب الموظف المرتبط بالمستخدم المسجّل (الموظف يُستنتج من المستخدم ولا يُقبل من المدخلات)
+    Route::get('my-account/statement', [MyAccountController::class, 'statement'])->name('my-account.statement');
+    Route::get('my-account/purchases/{sale}', [MyAccountController::class, 'purchaseInvoice'])
+        ->whereNumber('sale')
+        ->name('my-account.purchases.show');
 
     // ترحيل رواتب الموظفين الشهرية وصرفها جماعياً
     Route::get('payroll-runs/preview', [PayrollRunController::class, 'preview'])->name('payroll-runs.preview');

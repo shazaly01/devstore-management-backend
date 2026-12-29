@@ -63,8 +63,9 @@ class EmployeeResource extends JsonResource
             'salary_period'     => $salaryPeriod,
             'salary_due'        => $salaryDue,
             // مشتريات بانتظار الخصم والصافي المتوقع للموظف بعد إضافة راتبه وخصمها في الترحيل القادم
-            'pending_purchases' => $this->whenLoaded('customer', fn () => $this->pendingPurchasesAmount()),
-            'expected_balance'  => $this->whenLoaded('customer', fn () => $this->netAfterPayroll($salaryDue, $this->pendingPurchasesAmount())),
+            // (relationLoaded وليس whenLoaded: الأخيرة تعيد null للموظف الذي لا عميل مرتبطاً به فيظهر صافيه صفراً)
+            'pending_purchases' => $this->when($this->resource->relationLoaded('customer'), fn () => $this->pendingPurchasesAmount()),
+            'expected_balance'  => $this->when($this->resource->relationLoaded('customer'), fn () => $this->netAfterPayroll($salaryDue, $this->pendingPurchasesAmount())),
             'account'         => $this->whenLoaded('account', function () {
                 return [
                     'id'              => $this->account->id,

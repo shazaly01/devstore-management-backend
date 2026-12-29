@@ -36,6 +36,7 @@ class User extends Authenticatable
         'bank_id',
         'cost_center_id',
         'sales_representative_id',
+        'employee_id',
         'price_list_id',
         'stock_control',
     ];
@@ -62,6 +63,7 @@ class User extends Authenticatable
             'password'                => 'hashed',
             'cost_center_id'          => 'integer',
             'sales_representative_id' => 'integer',
+            'employee_id'             => 'integer',
             'stock_control'           => 'boolean',
         ];
     }
@@ -108,6 +110,14 @@ class User extends Authenticatable
     public function salesRepresentative(): BelongsTo
     {
         return $this->belongsTo(SalesRepresentative::class, 'sales_representative_id');
+    }
+
+    /**
+     * ملف الموظف المرتبط بالمستخدم (اختياري) لعرض كشف حسابه الشخصي فقط
+     */
+    public function employee(): BelongsTo
+    {
+        return $this->belongsTo(Employee::class, 'employee_id');
     }
 
     /**

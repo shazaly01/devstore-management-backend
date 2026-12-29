@@ -274,6 +274,7 @@ class SystemResetTest extends TestCase
             'bank_id'                 => $bank->id,
             'cost_center_id'          => $childCostCenter->id,
             'sales_representative_id' => $rep->id,
+            'employee_id'             => $employee->id,
             'opening_balance'         => 100.00,
             'current_balance'         => 350.00,
         ])->save();
@@ -1007,6 +1008,7 @@ class SystemResetTest extends TestCase
         $this->assertNull($actorFresh->bank_id);
         $this->assertNull($actorFresh->cost_center_id);
         $this->assertNull($actorFresh->sales_representative_id);
+        $this->assertNull($actorFresh->employee_id);
         $this->assertEquals(0.0, (float) $actorFresh->opening_balance);
         $this->assertEquals(0.0, (float) $actorFresh->current_balance);
 

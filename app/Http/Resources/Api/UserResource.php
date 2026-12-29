@@ -26,6 +26,7 @@ class UserResource extends JsonResource
             'bank_id'                 => $this->bank_id,
             'cost_center_id'          => $this->cost_center_id,
             'sales_representative_id' => $this->sales_representative_id,
+            'employee_id'             => $this->employee_id,
             'price_list_id'           => $this->price_list_id,
             'stock_control'           => (bool) $this->stock_control,
             'created_at'              => $this->created_at?->toDateTimeString(),
@@ -36,6 +37,8 @@ class UserResource extends JsonResource
             'bank'                    => $this->whenLoaded('bank'),
             'cost_center'             => $this->whenLoaded('costCenter'),
             'sales_representative'    => $this->whenLoaded('salesRepresentative'),
+            // الاسم فقط: صلاحية عرض المستخدمين لا تكشف راتب الموظف أو رصيده
+            'employee'                => $this->whenLoaded('employee', fn () => $this->employee?->only(['id', 'name'])),
             'roles'                   => RoleResource::collection($this->whenLoaded('roles')),
         ];
     }
