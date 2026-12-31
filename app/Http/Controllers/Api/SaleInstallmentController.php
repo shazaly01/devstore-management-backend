@@ -8,10 +8,12 @@ use App\Http\Resources\Api\SaleInstallmentResource;
 use App\Http\Resources\Api\VoucherResource;
 use App\Models\SaleInstallment;
 use App\Services\InstallmentService;
+use App\Services\WeeklyDebtReportPdfService;
 use Exception;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 
@@ -84,6 +86,26 @@ class SaleInstallmentController extends Controller
         return response()->json([
             'success' => true,
             'data'    => $report,
+        ]);
+    }
+
+    /**
+     * تقرير المديونيات الأسبوعي كملف PDF لكل العملاء ضمن نطاق المستخدم (يتجاهل البحث حتى لا يُرسل ناقصاً)
+     */
+    public function weeklyDebtReportPdf(Request $request, WeeklyDebtReportPdfService $pdfService): Response
+    {
+        Gate::authorize('viewAny', SaleInstallment::class);
+
+        $user = $request->user();
+        $report = $this->installmentService->getWeeklyDebtReport([
+            'cost_center_id' => $user?->scopedCostCenterId(),
+            'store_id'       => $user?->scopedStoreId(),
+        ]);
+
+        return response($pdfService->render($report), 200, [
+            'Content-Type'        => 'application/pdf',
+            'Content-Disposition' => 'inline; filename="weekly-installments-' . $report['report_date'] . '.pdf"',
+            'Cache-Control'       => 'no-store, private',
         ]);
     }
 

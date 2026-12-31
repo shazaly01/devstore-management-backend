@@ -294,6 +294,7 @@ Route::middleware(['auth:sanctum', EnsurePasswordChanged::class])->group(functio
         Route::get('/', [SaleInstallmentController::class, 'index'])->name('index');
         Route::get('/summary', [SaleInstallmentController::class, 'summary'])->name('summary');
         Route::get('/weekly-debt-report', [SaleInstallmentController::class, 'weeklyDebtReport'])->name('weekly_debt_report');
+        Route::get('/weekly-debt-report/pdf', [SaleInstallmentController::class, 'weeklyDebtReportPdf'])->name('weekly_debt_report_pdf');
         Route::get('/customer/{customerId}', [SaleInstallmentController::class, 'byCustomer'])->name('by_customer');
         Route::get('/{installment}', [SaleInstallmentController::class, 'show'])->name('show');
         Route::post('/{installment}/collect', [SaleInstallmentController::class, 'collect'])->name('collect');

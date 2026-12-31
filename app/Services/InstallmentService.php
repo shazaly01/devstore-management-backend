@@ -725,7 +725,6 @@ class InstallmentService
                     $overdueAmount += $rem;
                 } elseif ($dueStr === $todayStr) {
                     $dueTodayAmount += $rem;
-                    $dueThisWeekAmount += $rem;
                 } elseif ($dueStr <= $weekEndStr) {
                     $dueThisWeekAmount += $rem;
                 } else {
