@@ -1,10 +1,12 @@
 <?php
 
+use App\Http\Middleware\EnsurePasswordChanged;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 // --- استيراد الـ Controllers القائمة سابقاً ---
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\AccountPasswordController;
 use App\Http\Controllers\Api\UserController;
 use App\Http\Controllers\Api\RoleController;
 use App\Http\Controllers\Api\BackupController;
@@ -92,7 +94,7 @@ Route::prefix('license')->group(function () {
 });
 
 // --- المسارات المحمية (Protected Routes) ---
-Route::middleware('auth:sanctum')->group(function () {
+Route::middleware(['auth:sanctum', EnsurePasswordChanged::class])->group(function () {
 
     // 1. لوحة التحكم (الإحصائيات)
     Route::get('/manager/dashboard/stats', [DashboardController::class, 'getStats']);
@@ -144,6 +146,7 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     // 3. إدارة المستخدمين والأدوار
+    Route::post('users/{user}/reset-password', [UserController::class, 'resetPassword'])->name('users.reset-password');
     Route::apiResource('users', UserController::class);
     Route::get('roles/permissions', [RoleController::class, 'getAllPermissions'])->name('roles.permissions');
     Route::apiResource('roles', RoleController::class);
@@ -432,7 +435,13 @@ Route::middleware('auth:sanctum')->group(function () {
             'bank:id,name,is_active'
         );
         return response()->json($user);
-    });
-    Route::post('/logout', [AuthController::class, 'logout']);
+    })->withoutMiddleware(EnsurePasswordChanged::class);
+
+    // تغيير المستخدم لكلمة مروره بنفسه (بلا صلاحية)، وهو المتاح وحده مع الخروج لصاحب الكلمة المؤقتة
+    Route::put('/account/password', [AccountPasswordController::class, 'update'])
+        ->withoutMiddleware(EnsurePasswordChanged::class)
+        ->middleware('throttle:10,1')
+        ->name('account.password.update');
+    Route::post('/logout', [AuthController::class, 'logout'])->withoutMiddleware(EnsurePasswordChanged::class);
 
 });

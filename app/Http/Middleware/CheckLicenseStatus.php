@@ -29,6 +29,8 @@ class CheckLicenseStatus
         $exemptRoutes = [
             'login',
             'logout',
+            'account/password',
+            'users/*/reset-password',
             'license/activate',
             'whatsapp/webhook',
             'whatsapp-gateway/*',

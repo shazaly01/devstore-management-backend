@@ -45,6 +45,8 @@ class UserController extends Controller
                 'email'                   => $validated['email'] ?? null,
                 'phone'                   => $validated['phone'] ?? null,
                 'password'                => Hash::make($validated['password']),
+                // المدير يعرف الكلمة الأولى، فيختار المستخدم كلمته الخاصة عند أول دخول
+                'must_change_password'    => true,
                 'type'                    => $validated['type'],
                 'store_id'                => $validated['store_id'] ?? null,
                 'treasury_id'             => $validated['treasury_id'] ?? null,
@@ -105,11 +107,19 @@ class UserController extends Controller
                     : (bool) $user->stock_control,
             ];
 
-            if (!empty($validated['password'])) {
-                $userData['password'] = Hash::make($validated['password']);
+            $passwordChanged = !empty($validated['password']);
+            $isSelf          = $request->user()->is($user);
+
+            if ($passwordChanged) {
+                $userData['password']             = Hash::make($validated['password']);
+                $userData['must_change_password'] = !$isSelf;
             }
 
             $user->update($userData);
+
+            if ($passwordChanged) {
+                $isSelf ? $request->user()->revokeOtherTokens() : $user->tokens()->delete();
+            }
 
             $user->syncRoles($validated['roles']);
             DB::commit();
@@ -119,6 +129,25 @@ class UserController extends Controller
             DB::rollBack();
             return response()->json(['message' => 'Failed to update user.', 'error' => $e->getMessage()], 500);
         }
+    }
+
+    /**
+     * إعادة تعيين كلمة مرور مستخدم نسيها: كلمة مؤقتة تظهر للمدير مرة واحدة فقط
+     */
+    public function resetPassword(Request $request, User $user)
+    {
+        $this->authorize('update', $user);
+
+        if ($request->user()->is($user)) {
+            return response()->json([
+                'message' => 'لتغيير كلمة مرورك استخدم «تغيير كلمة المرور» من قائمة حسابك.',
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+
+        return response()->json([
+            'message'            => 'تمت إعادة تعيين كلمة المرور.',
+            'temporary_password' => $user->resetToTemporaryPassword(),
+        ]);
     }
 
     public function destroy(User $user)

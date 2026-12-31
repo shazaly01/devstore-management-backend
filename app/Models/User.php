@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Laravel\Sanctum\HasApiTokens;
+use Laravel\Sanctum\PersonalAccessToken;
 use Spatie\Permission\Traits\HasRoles;
 
 class User extends Authenticatable
@@ -30,6 +31,7 @@ class User extends Authenticatable
         'email',
         'phone',
         'password',
+        'must_change_password',
         'type',
         'store_id',
         'treasury_id',
@@ -61,6 +63,7 @@ class User extends Authenticatable
         return [
             'email_verified_at'       => 'datetime',
             'password'                => 'hashed',
+            'must_change_password'    => 'boolean',
             'cost_center_id'          => 'integer',
             'sales_representative_id' => 'integer',
             'employee_id'             => 'integer',
@@ -126,6 +129,37 @@ class User extends Authenticatable
     public function priceList(): BelongsTo
     {
         return $this->belongsTo(PriceList::class, 'price_list_id');
+    }
+
+    /**
+     * تعيين كلمة مرور مؤقتة من 6 أرقام تُغيَّر إجبارياً عند أول دخول، مع إنهاء كل جلسات المستخدم
+     */
+    public function resetToTemporaryPassword(): string
+    {
+        $temporaryPassword = (string) random_int(100000, 999999);
+
+        $this->update([
+            'password'             => $temporaryPassword,
+            'must_change_password' => true,
+        ]);
+        $this->tokens()->delete();
+
+        return $temporaryPassword;
+    }
+
+    /**
+     * إنهاء جلسات المستخدم الأخرى مع إبقاء جلسته الحالية
+     */
+    public function revokeOtherTokens(): void
+    {
+        $currentToken = $this->currentAccessToken();
+        $otherTokens  = $this->tokens();
+
+        if ($currentToken instanceof PersonalAccessToken) {
+            $otherTokens->whereKeyNot($currentToken->getKey());
+        }
+
+        $otherTokens->delete();
     }
 
     /**

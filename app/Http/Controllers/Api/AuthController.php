@@ -7,10 +7,14 @@ use App\Models\User;
 use App\Services\LicenseService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Str;
 use Spatie\Permission\Models\Permission;
 
 class AuthController extends Controller
 {
+    private const MAX_LOGIN_ATTEMPTS = 5;
+
     public function __construct(
         protected LicenseService $licenseService
     ) {}
@@ -18,15 +22,30 @@ class AuthController extends Controller
     public function login(Request $request)
     {
         $request->validate([
-            'username' => 'required',
-            'password' => 'required',
+            'username' => 'required|string',
+            'password' => 'required|string',
         ]);
+
+        // المحاولات الخاطئة فقط تُحسب، ولكل اسم مستخدم على حدة حتى لا يتعطل بقية أجهزة المحل على نفس الشبكة
+        $throttleKey = 'login:' . sha1(Str::lower($request->username) . '|' . $request->ip());
+
+        if (RateLimiter::tooManyAttempts($throttleKey, self::MAX_LOGIN_ATTEMPTS)) {
+            $seconds = RateLimiter::availableIn($throttleKey);
+
+            return response()->json([
+                'message' => "محاولات دخول خاطئة كثيرة. حاول مرة أخرى بعد {$seconds} ثانية.",
+            ], 429);
+        }
 
         $user = User::where('username', $request->username)->first();
 
         if (! $user || ! Hash::check($request->password, $user->password)) {
+            RateLimiter::hit($throttleKey, 60);
+
             return response()->json(['message' => 'بيانات الدخول غير صحيحة'], 401);
         }
+
+        RateLimiter::clear($throttleKey);
 
         // --- تحميل الصلاحيات وبيانات الربط التشغيلي (مركز التكلفة، المخزن، الخزينة، البنك) ---
         $user->load([
