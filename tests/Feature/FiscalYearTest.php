@@ -773,7 +773,7 @@ class FiscalYearTest extends TestCase
         $this->assertSame(-250.0, $balances($fy2027Id)[Account::CODE_RETAINED_EARNINGS]);
     }
 
-    public function test_closing_preview_and_close_block_all_pending_draft_types(): void
+    public function test_pending_drafts_warn_in_preview_without_blocking_close(): void
     {
         $fyId = $this->postJson('/api/fiscal-years', [
             'name'       => '2026 (فترة انتقالية)',
@@ -868,9 +868,9 @@ class FiscalYearTest extends TestCase
             'user_id'         => $this->admin->id,
         ]);
 
-        $this->getJson("/api/fiscal-years/{$fyId}/closing-preview")
+        $previewResponse = $this->getJson("/api/fiscal-years/{$fyId}/closing-preview")
             ->assertOk()
-            ->assertJsonPath('data.can_close', false)
+            ->assertJsonPath('data.can_close', true)
             ->assertJsonPath('data.has_next_year', false)
             ->assertJsonPath('data.pending_drafts.purchases', 1)
             ->assertJsonPath('data.pending_drafts.sales', 1)
@@ -879,20 +879,31 @@ class FiscalYearTest extends TestCase
             ->assertJsonPath('data.pending_drafts.stock_adjustments', 1)
             ->assertJsonPath('data.pending_drafts.stock_transfers', 1)
             ->assertJsonPath('data.pending_drafts.total', 6)
-            ->assertJsonCount(1, 'data.blockers')
-            ->assertJsonCount(2, 'data.warnings');
+            ->assertJsonCount(0, 'data.blockers')
+            ->assertJsonCount(3, 'data.warnings');
 
-        $closeResponse = $this->postJson("/api/fiscal-years/{$fyId}/close")
-            ->assertStatus(422)
-            ->assertJsonValidationErrors(['fiscal_year']);
-
-        $message = implode(' ', $closeResponse->json('errors.fiscal_year'));
+        $message = implode(' ', $previewResponse->json('data.warnings'));
         $this->assertStringContainsString('فواتير مشتريات', $message);
         $this->assertStringContainsString('فواتير مبيعات', $message);
         $this->assertStringContainsString('سندات مالية', $message);
         $this->assertStringContainsString('مستندات بضاعة أول مدة', $message);
         $this->assertStringContainsString('تسويات جردية', $message);
         $this->assertStringContainsString('تحويلات مخزنية', $message);
+
+        $this->postJson("/api/fiscal-years/{$fyId}/close")
+            ->assertOk()
+            ->assertJsonPath('data.status', FiscalYear::STATUS_CLOSED);
+
+        // المسودات تبقى محفوظة كما هي بعد الإقفال
+        foreach ([Purchase::class, Sale::class, Voucher::class, OpeningStock::class, StockAdjustment::class, StockTransfer::class] as $model) {
+            $this->assertSame(1, $model::where('status', 'draft')->count(), $model);
+        }
+
+        // ولا يمكن اعتماد مسودة بتاريخ السنة المغلقة
+        $voucher = Voucher::firstOrFail();
+        $this->postJson("/api/vouchers/{$voucher->id}/confirm")->assertStatus(422);
+        $this->assertTrue($voucher->fresh()->isDraft());
+        $this->assertNull($voucher->fresh()->journal_entry_id);
     }
 
     public function test_close_fiscal_year_aborts_when_pre_close_backup_fails(): void

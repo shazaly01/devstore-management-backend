@@ -442,7 +442,7 @@ class FiscalYearService
         $totalPendingDrafts = array_sum($pendingDrafts);
         if ($totalPendingDrafts > 0) {
             $details = $this->formatPendingDraftsSummary($pendingDrafts);
-            $blockers[] = "لا يمكن إقفال السنة المالية ({$fiscalYear->name}) لوجود مستندات في وضع المسودة داخل نطاقها: ({$details})؛ يرجى اعتمادها أو حذفها أو تعديل تاريخها أولاً.";
+            $warnings[] = "توجد مستندات في وضع المسودة داخل نطاق السنة: ({$details})؛ لن تدخل في نتيجة السنة وستبقى محفوظة كما هي، ولا يمكن اعتمادها بعد الإقفال إلا بتعديل تاريخها إلى سنة مفتوحة أو إعادة فتح هذه السنة.";
         }
 
         $entriesCount = JournalEntry::query()
@@ -564,7 +564,7 @@ class FiscalYearService
     }
 
     /**
-     * التحقق من جاهزية السنة المالية للإغلاق (عدم وجود سنة سابقة مفتوحة أو حركات أرباح وخسائر غير مغطاة أو مسودات معلقة)
+     * التحقق من جاهزية السنة المالية للإغلاق (عدم وجود سنة سابقة مفتوحة أو حركات أرباح وخسائر غير مغطاة)؛ المسودات المعلقة تنبيه في المعاينة ولا تمنع الإغلاق
      *
      * @throws ValidationException
      */
@@ -586,16 +586,6 @@ class FiscalYearService
             throw ValidationException::withMessages([
                 'fiscal_year' => [
                     "توجد حركات إيرادات أو مصروفات سابقة غير مغطاة بسنة مالية منذ ({$earliestDate})؛ يرجى إنشاء سنة مالية للفترة السابقة وإغلاقها أولاً أو تعديل تاريخ البداية ليشملها."
-                ],
-            ]);
-        }
-
-        $pendingDrafts = $this->collectPendingDraftCounts($fiscalYear);
-        if (array_sum($pendingDrafts) > 0) {
-            $details = $this->formatPendingDraftsSummary($pendingDrafts);
-            throw ValidationException::withMessages([
-                'fiscal_year' => [
-                    "لا يمكن إقفال السنة المالية ({$fiscalYear->name}) لوجود مستندات في وضع المسودة داخل نطاقها: ({$details})؛ يرجى اعتمادها أو حذفها أو تعديل تاريخها أولاً."
                 ],
             ]);
         }
